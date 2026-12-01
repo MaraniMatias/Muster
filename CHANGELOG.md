@@ -6,7 +6,7 @@ the part a reader should read and the generated list is the part they can skip. 
 under `Unreleased` and rename that heading to the version when you tag it; a version with no section
 here still gets its generated notes.
 
-## Unreleased
+## 1.4.3
 
 - **A selection reaches the end of the scrollback.** Dragging a selection past
   the bottom edge of the terminal scrolls the history while the button is held,
