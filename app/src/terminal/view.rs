@@ -76,6 +76,8 @@ const SELECTION_COLOR: (u8, u8, u8, u8) = (0x74, 0xad, 0xe8, 0x3d);
 const SCROLLBAR_WIDTH: Pixels = px(6.);
 const SCROLLBAR_INSET: Pixels = px(4.);
 const MIN_SCROLLBAR_THUMB: f32 = 48.;
+const SELECTION_SCROLL_INTERVAL: Duration = Duration::from_millis(40);
+const SELECTION_SCROLL_LINES: i32 = 3;
 
 /// Where this app's scrollbar thumb sits on a track of a known height.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -661,6 +663,7 @@ pub struct TerminalView {
     gesture_size: (u16, u16),
     scroll_remainder: f32,
     drag_point: (usize, usize),
+    selection_scroll_task: Option<(i32, Task<()>)>,
     blink_visible: bool,
     blink_enabled: bool,
     blink_deadline: std::time::Instant,
@@ -803,6 +806,7 @@ impl TerminalView {
             gesture_size: (0, 0),
             scroll_remainder: 0.0,
             drag_point: (0, 0),
+            selection_scroll_task: None,
             blink_visible: true,
             blink_enabled: false,
             blink_deadline: std::time::Instant::now() + Duration::from_millis(500),
@@ -1254,6 +1258,7 @@ impl TerminalView {
             self.left_mouse = Some((event.position.x.as_f32(), event.position.y.as_f32()));
             self.click_origin = Some(point);
             self.drag_point = point;
+            self.selection_scroll_task = None;
             self.dragged = false;
             self.dragging = false;
             self.modified_click = event.modifiers.shift
@@ -1277,7 +1282,7 @@ impl TerminalView {
     fn on_mouse_move(
         &mut self,
         event: &gpui_kit::MouseMoveEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(origin) = self
@@ -1292,6 +1297,8 @@ impl TerminalView {
             self.drag_point = point;
             if self.dragging || self.click_count > 1 || self.dragged {
                 self.session.update_selection(point);
+                let lines = self.selection_scroll_lines(event.position.y);
+                self.schedule_selection_scroll(lines, window, cx);
             }
             cx.notify();
             cx.stop_propagation();
@@ -1302,6 +1309,53 @@ impl TerminalView {
                 self.mouse_cell = Some((point.0, point.1, button));
                 self.report_mouse(event.position, button, false, true, event.modifiers);
             }
+        }
+    }
+
+    fn selection_scroll_lines(&self, y: Pixels) -> i32 {
+        let Some(cell) = self.cell else {
+            return 0;
+        };
+        let height = cell.height * f32::from(self.applied.get().1);
+        let y = y - self.canvas_origin.get().y;
+        let edge = (cell.height / 2.).min(height / 4.);
+        if y < edge {
+            SELECTION_SCROLL_LINES
+        } else if y > height - edge {
+            -SELECTION_SCROLL_LINES
+        } else {
+            0
+        }
+    }
+
+    fn schedule_selection_scroll(&mut self, lines: i32, window: &Window, cx: &mut Context<Self>) {
+        if lines == 0 || self.gesture_screen {
+            self.selection_scroll_task = None;
+        } else if !self
+            .selection_scroll_task
+            .as_ref()
+            .is_some_and(|(pending, _)| *pending == lines)
+        {
+            let timer = cx.background_executor().timer(SELECTION_SCROLL_INTERVAL);
+            self.selection_scroll_task = Some((
+                lines,
+                cx.spawn_in(window, async move |view, cx| {
+                    timer.await;
+                    let _ = view.update_in(cx, |view, window, cx| {
+                        view.selection_scroll_task = None;
+                        if view.click_origin.is_some()
+                            && view.gesture_size == view.applied.get()
+                            && view.focus_state(window).accepts_input()
+                            && window.is_visible()
+                            && view.session.scroll_selection_by(lines, view.drag_point)
+                        {
+                            view.dragging = true;
+                            cx.notify();
+                            view.schedule_selection_scroll(lines, window, cx);
+                        }
+                    });
+                }),
+            ));
         }
     }
 
@@ -1338,6 +1392,7 @@ impl TerminalView {
             cx.stop_propagation();
         }
         self.left_mouse = None;
+        self.selection_scroll_task = None;
         self.dragged = false;
         self.dragging = false;
         self.modified_click = false;
@@ -1361,7 +1416,13 @@ impl TerminalView {
         let lines = self.scroll_remainder.trunc().clamp(-100.0, 100.0) as i32;
         self.scroll_remainder -= lines as f32;
         let (alt_screen, mouse_tracking, alternate_scroll) = self.session.mouse_state();
-        if mouse_tracking && !event.modifiers.shift {
+        let selecting = self.click_origin.is_some()
+            && alt_screen == self.gesture_screen
+            && mouse_tracking == self.gesture_tracking;
+        if selecting {
+            self.drag_point = self.point_at(event.position);
+            self.dragging |= self.session.scroll_selection_by(lines, self.drag_point);
+        } else if mouse_tracking && !event.modifiers.shift {
             for _ in 0..lines.unsigned_abs() {
                 self.report_mouse(
                     event.position,
@@ -1392,9 +1453,6 @@ impl TerminalView {
             }
         } else {
             self.session.scroll_by(lines);
-            if self.click_origin.is_some() {
-                self.session.update_selection(self.drag_point);
-            }
         }
         cx.notify();
         cx.stop_propagation();
@@ -2155,6 +2213,7 @@ impl Render for TerminalView {
         {
             self.click_origin = None;
             self.left_mouse = None;
+            self.selection_scroll_task = None;
             self.mouse_buttons = [false; 3];
             self.mouse_cell = None;
             self.last_click = None;
@@ -2211,6 +2270,7 @@ impl Render for TerminalView {
         let applied = Rc::clone(&self.applied);
         let cell = self.cell;
         let input_view = cx.entity();
+        let drag_view = self.click_origin.map(|_| cx.weak_entity());
         let input_focus = self.focus.clone();
         let composition = self.marked_text.clone();
         let (columns, rows) = self.applied.get();
@@ -2340,6 +2400,25 @@ impl Render for TerminalView {
                         }
                     },
                     move |bounds, state, window, cx| {
+                        // The element's move listener only runs inside its hitbox.
+                        // An active selection also needs moves beyond the grid edge.
+                        if let Some(drag_view) = drag_view {
+                            window.on_mouse_event(
+                                move |event: &gpui_kit::MouseMoveEvent, phase, window, cx| {
+                                    if phase == gpui_kit::DispatchPhase::Capture {
+                                        let _ = drag_view.update(cx, |view, cx| {
+                                            if view.click_origin.is_some()
+                                                && event.pressed_button == Some(MouseButton::Left)
+                                            {
+                                                view.on_mouse_move(event, window, cx);
+                                            } else {
+                                                view.selection_scroll_task = None;
+                                            }
+                                        });
+                                    }
+                                },
+                            );
+                        }
                         window.handle_input(
                             &input_focus,
                             gpui_kit::ElementInputHandler::new(bounds, input_view),
@@ -4150,15 +4229,17 @@ mod tests {
         let _ = session.close().wait();
     }
 
-    #[gpui_kit::test]
-    fn wheel_scrolls_history_and_typing_returns_to_the_live_view(
+    fn scrollback_view(
         cx: &mut gpui_kit::TestAppContext,
+    ) -> (
+        gpui_kit::Entity<TerminalView>,
+        &mut gpui_kit::VisualTestContext,
     ) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::install(cx);
         });
-        let session = script_session("i=0; while [ $i -lt 200 ]; do printf 'history-%s\\n' \"$i\"; i=$((i+1)); done; printf Z; cat");
+        let session = script_session("i=0; while [ $i -lt 200 ]; do printf 'history-%s\\r\\n' \"$i\"; i=$((i+1)); done; printf Z; cat");
         let (view, cx) = cx.add_window_view(|_, cx| {
             TerminalView::new(
                 session,
@@ -4169,12 +4250,109 @@ mod tests {
                 cx,
             )
         });
-        let session = view.read_with(cx, |v, _| Arc::clone(v.session()));
         cx.update(|window, _| window.activate_window());
         for _ in 0..3 {
             cx.update(|window, cx| window.render_frame(cx));
         }
+        let session = view.read_with(cx, |v, _| Arc::clone(v.session()));
         assert!(wait_for_char(&session, 'Z'));
+        (view, cx)
+    }
+
+    #[gpui_kit::test]
+    fn holding_a_selection_at_the_bottom_edge_extends_it_through_scrollback(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (view, cx) = scrollback_view(cx);
+        let (session, origin, cell, rows) = view.read_with(cx, |v, _| {
+            (
+                Arc::clone(v.session()),
+                v.canvas_origin.get(),
+                v.cell.unwrap(),
+                v.applied.get().1,
+            )
+        });
+        let start = point(origin.x + px(1.), origin.y + cell.height / 2.);
+        // Outside the terminal hitbox, as when the drag overshoots the window.
+        let edge = point(
+            origin.x + cell.width,
+            origin.y + cell.height * f32::from(rows) + cell.height,
+        );
+        let history = session.snapshot().history_size;
+        assert!(history > usize::from(rows));
+        session.set_display_offset(history);
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(edge, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        for _ in 0..history.div_ceil(SELECTION_SCROLL_LINES as usize) {
+            cx.executor().advance_clock(SELECTION_SCROLL_INTERVAL);
+            cx.run_until_parked();
+        }
+        assert_eq!(session.snapshot().display_offset, 0);
+        let selected = session
+            .selection_text()
+            .expect("the drag still selects text");
+        assert!(selected.starts_with("history-0\n"));
+        assert!(selected.contains('Z'));
+        cx.simulate_mouse_up(edge, MouseButton::Left, Default::default());
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some(selected.as_str())
+        );
+        let _ = session.close().wait();
+    }
+
+    #[gpui_kit::test]
+    fn scrolling_with_the_button_held_counts_as_a_selection_drag(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (view, cx) = scrollback_view(cx);
+        let (session, origin, cell) = view.read_with(cx, |v, _| {
+            (
+                Arc::clone(v.session()),
+                v.canvas_origin.get(),
+                v.cell.unwrap(),
+            )
+        });
+        let position = point(origin.x + px(1.), origin.y + cell.height * 2.5);
+        session.set_display_offset(3);
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.simulate_mouse_down(position, MouseButton::Left, Default::default());
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui_kit::ScrollWheelEvent {
+                    position,
+                    delta: gpui_kit::ScrollDelta::Lines(point(0., -3.)),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+        });
+        assert_eq!(session.snapshot().display_offset, 0);
+        let selected = session
+            .selection_text()
+            .expect("scrolling extended the selection");
+        cx.simulate_mouse_up(position, MouseButton::Left, Default::default());
+        assert_eq!(session.selection_text().as_deref(), Some(selected.as_str()));
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some(selected.as_str())
+        );
+        let _ = session.close().wait();
+    }
+
+    #[gpui_kit::test]
+    fn wheel_scrolls_history_and_typing_returns_to_the_live_view(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (view, cx) = scrollback_view(cx);
+        let session = view.read_with(cx, |v, _| Arc::clone(v.session()));
         let (origin, cell) = view.read_with(cx, |v, _| (v.canvas_origin.get(), v.cell.unwrap()));
         let position = point(origin.x + cell.width * 2.5, origin.y + cell.height * 0.5);
         cx.simulate_click(position, Default::default());

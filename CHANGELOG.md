@@ -6,6 +6,14 @@ the part a reader should read and the generated list is the part they can skip. 
 under `Unreleased` and rename that heading to the version when you tag it; a version with no section
 here still gets its generated notes.
 
+## Unreleased
+
+- **A selection reaches the end of the scrollback.** Dragging a selection past
+  the bottom edge of the terminal scrolls the history while the button is held,
+  so the selection keeps the text it started on and grows to the live view.
+  Scrolling with the wheel or a trackpad while the button is held extends the
+  selection the same way, and releasing the button copies it.
+
 ## 1.4.2
 
 - **Remove missing worktrees from the sidebar.** If `git worktree remove` deletes

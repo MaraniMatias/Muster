@@ -1874,6 +1874,21 @@ impl TerminalSession {
         }
     }
 
+    /// Move the viewport and the selection endpoint against the same grid state.
+    pub(crate) fn scroll_selection_by(&self, lines: i32, point: (usize, usize)) -> bool {
+        let mut core = self.inner.shared().core();
+        if lines == 0 || core.is_alt_screen() {
+            return false;
+        }
+        let offset = core.display_offset();
+        core.scroll_by(lines);
+        if core.display_offset() == offset {
+            return false;
+        }
+        core.update_selection(point);
+        true
+    }
+
     pub fn set_display_offset(&self, offset: usize) {
         let mut core = self.inner.shared().core();
         if !core.is_alt_screen() {
