@@ -1447,7 +1447,7 @@ impl TerminalWindow {
                         drag_rows.clone(),
                     ));
                 }
-                if folded || checkout.is_missing {
+                if folded || (checkout.is_missing && checkout.sessions.is_empty()) {
                     rows.push(row.into_any_element());
                     if folded_append_marker {
                         if let Some(SidebarDropTarget::Terminal { checkout_id, index }) = self
@@ -1466,6 +1466,26 @@ impl TerminalWindow {
                     continue;
                 }
                 let checkout_row = row.into_any_element();
+                let checkout_group =
+                    |children: Vec<AnyElement>, new_terminal_row: Option<AnyElement>| {
+                        let group =
+                            SharedString::from(format!("checkout-children-{}", checkout.id));
+                        let guide = div()
+                            .ml(px(14.))
+                            .border_l_1()
+                            .border_color(roles.surface)
+                            .group_hover(group.clone(), |style| style.border_color(roles.border))
+                            .children(children);
+                        div()
+                            .group(group)
+                            .flex()
+                            .flex_col()
+                            .w_full()
+                            .child(checkout_row)
+                            .child(guide)
+                            .children(new_terminal_row)
+                            .into_any_element()
+                    };
                 let mut checkout_children = Vec::<AnyElement>::new();
                 // What the centre pane is showing, if it is showing one of this
                 // window's items. It is one question asked once per workdir: a
@@ -1579,7 +1599,7 @@ impl TerminalWindow {
                         session_row_label(&title, agent_suffix.as_deref(), state_note);
                     let closing = self.closing_sessions.contains(&id);
                     let renaming = self.editing.as_ref().is_some_and(|edit| edit.id == id);
-                    let row_clickable = !closing && !renaming;
+                    let row_clickable = !checkout.is_missing && !closing && !renaming;
                     let content = if let Some(editing) =
                         self.editing.as_ref().filter(|edit| edit.id == id)
                     {
@@ -1736,8 +1756,8 @@ impl TerminalWindow {
                                     .aria_selected(selected)
                                     .resting_tooltip(state_label.clone())
                                     .accessibility_label(state_label)
-                                    .disabled(closing)
-                                    .when(dragging && !closing, |button| {
+                                    .disabled(closing || checkout.is_missing)
+                                    .when(dragging && row_clickable, |button| {
                                         button.cursor(gpui_kit::CursorStyle::ClosedHand)
                                     })
                                     .on_mouse_down(
@@ -1796,6 +1816,10 @@ impl TerminalWindow {
                                     app.request_close_terminal(&close_id, window, cx)
                                 })),
                         );
+                    if checkout.is_missing {
+                        checkout_children.push(row.into_any_element());
+                        continue;
+                    }
                     let marker_before = self.sidebar_drag.as_ref().is_some_and(|drag| {
                         drag.started
                             && !drag.carries_terminal(&session.id)
@@ -1838,6 +1862,12 @@ impl TerminalWindow {
                         .context_menu(self.terminal_menu(id, weak.clone()))
                         .into_any_element(),
                     );
+                }
+                // An external removal leaves live sessions behind. Keep their close
+                // controls reachable without offering actions on the missing directory.
+                if checkout.is_missing {
+                    rows.push(checkout_group(checkout_children, None));
+                    continue;
                 }
                 // The work this workdir is in the middle of, named in the workdir
                 // it belongs to: what is being typed here, and what is being
@@ -2175,29 +2205,7 @@ impl TerminalWindow {
                         )),
                     )
                     .into_any_element();
-                let guide = div()
-                    .ml(px(14.))
-                    .border_l_1()
-                    .border_color(roles.surface)
-                    .group_hover(
-                        SharedString::from(format!("checkout-children-{}", checkout.id)),
-                        |style| style.border_color(roles.border),
-                    )
-                    .children(checkout_children);
-                rows.push(
-                    div()
-                        .group(SharedString::from(format!(
-                            "checkout-children-{}",
-                            checkout.id
-                        )))
-                        .flex()
-                        .flex_col()
-                        .w_full()
-                        .child(checkout_row)
-                        .child(guide)
-                        .child(new_terminal_row)
-                        .into_any_element(),
-                );
+                rows.push(checkout_group(checkout_children, Some(new_terminal_row)));
             }
             rows.push(div().h(px(8.)).into_any_element());
         }

@@ -6,6 +6,13 @@ the part a reader should read and the generated list is the part they can skip. 
 under `Unreleased` and rename that heading to the version when you tag it; a version with no section
 here still gets its generated notes.
 
+## Unreleased
+
+- **Remove missing worktrees from the sidebar.** If `git worktree remove` deletes
+  a worktree with an open terminal, the terminal stays visible under the missing
+  checkout. Close it, then choose **Remove checkout** to clear the row without
+  deleting the branch.
+
 ## 1.4.1
 
 - **A worktree that holds a submodule can be removed.** Git keeps a linked

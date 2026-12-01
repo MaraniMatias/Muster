@@ -4861,6 +4861,75 @@ async fn a_worktree_with_nothing_to_start_from_is_refused_before_git_is_asked(
 }
 
 #[gpui_kit::test]
+async fn a_worktree_removed_by_git_can_be_hidden_after_closing_its_terminal(
+    cx: &mut TestAppContext,
+) {
+    let fixture = open_git(cx);
+    let (id, path) = add_worktree(&fixture, cx);
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            app.request_terminal(&id, window, cx);
+        });
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture
+            .view
+            .read(cx)
+            .navigation
+            .checkout(&id)
+            .is_some_and(|checkout| !checkout.sessions.is_empty())
+    })
+    .await;
+    let terminal_id = fixture.view.read_with(cx, |app, _| {
+        app.navigation.checkout(&id).unwrap().sessions[0].id.clone()
+    });
+
+    run_git(
+        &fixture.root,
+        &["worktree", "remove", path.to_str().unwrap()],
+    );
+    let refreshed = navigation::open_directory(&fixture.root).unwrap();
+    assert!(!refreshed
+        .repo
+        .checkouts
+        .iter()
+        .any(|checkout| checkout.id == id));
+    fixture.view.update(cx, |app, cx| {
+        app.navigation.merge(refreshed, false);
+        cx.notify();
+    });
+
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(format!("new-terminal-{id}")).is_none());
+        window.hover(format!("select-session-{terminal_id}"), cx);
+        window.click(format!("close-session-{terminal_id}"), cx);
+    })
+    .unwrap();
+    if confirmation_open(fixture.handle, cx) {
+        answer_confirmation(fixture.handle, "Close terminal", cx);
+    }
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        !fixture.view.read(cx).terminals.contains_key(&terminal_id)
+    })
+    .await;
+
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.hover(format!("fold-checkout-{id}"), cx);
+        window.click(format!("dismiss-missing-{id}"), cx);
+    })
+    .unwrap();
+    answer_confirmation(fixture.handle, "Remove checkout", cx);
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(format!("fold-checkout-{id}")).is_none());
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
 async fn dismissed_missing_worktrees_stay_hidden_and_only_available_worktrees_restore(
     cx: &mut TestAppContext,
 ) {
