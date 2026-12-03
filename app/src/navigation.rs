@@ -137,12 +137,17 @@ impl Navigation {
         let Some(session) = self.session(id) else {
             return false;
         };
-        let checkout = session.checkout_id.clone();
-        if !self.select_checkout(&checkout) {
+        let checkout = &session.checkout_id;
+        if self.archived.contains(checkout) {
             return false;
         }
+        // An attached terminal can outlive its directory. Selecting it does
+        // not make that directory available for checkout-level actions.
+        let checkout = checkout.clone();
+        self.active_checkout = Some(checkout.clone());
         self.active_session = Some(id.into());
         self.selected_by_checkout.insert(checkout, id.into());
+        self.revision += 1;
         true
     }
 

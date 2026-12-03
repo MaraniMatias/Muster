@@ -4861,10 +4861,23 @@ async fn a_worktree_with_nothing_to_start_from_is_refused_before_git_is_asked(
 }
 
 #[gpui_kit::test]
-async fn a_worktree_removed_by_git_can_be_hidden_after_closing_its_terminal(
+async fn a_worktree_removed_by_git_keeps_its_terminal_accessible_until_closed(
     cx: &mut TestAppContext,
 ) {
     let fixture = open_git(cx);
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            app.request_terminal(&fixture.checkout, window, cx);
+        });
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture.view.read(cx).navigation.active_session.is_some()
+    })
+    .await;
+    let other = fixture
+        .view
+        .read_with(cx, |app, _| app.navigation.active_session.clone().unwrap());
     let (id, path) = add_worktree(&fixture, cx);
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
@@ -4881,8 +4894,11 @@ async fn a_worktree_removed_by_git_can_be_hidden_after_closing_its_terminal(
             .is_some_and(|checkout| !checkout.sessions.is_empty())
     })
     .await;
-    let terminal_id = fixture.view.read_with(cx, |app, _| {
-        app.navigation.checkout(&id).unwrap().sessions[0].id.clone()
+    let (terminal_id, terminal_view) = fixture.view.read_with(cx, |app, _| {
+        let terminal_id = app.navigation.checkout(&id).unwrap().sessions[0].id.clone();
+        assert_eq!(app.navigation.active_session.as_ref(), Some(&terminal_id));
+        let terminal_view = app.terminals[&terminal_id].view.entity_id();
+        (terminal_id, terminal_view)
     });
 
     run_git(
@@ -4897,12 +4913,24 @@ async fn a_worktree_removed_by_git_can_be_hidden_after_closing_its_terminal(
         .any(|checkout| checkout.id == id));
     fixture.view.update(cx, |app, cx| {
         app.navigation.merge(refreshed, false);
+        assert!(app.navigation.checkout(&id).unwrap().is_missing);
+        assert!(!app.navigation.select_checkout(&id));
         cx.notify();
     });
 
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find(format!("new-terminal-{id}")).is_none());
+        window.click(format!("select-session-{other}"), cx);
+        fixture.view.read_with(cx, |app, _| {
+            assert_eq!(app.navigation.active_session.as_ref(), Some(&other));
+        });
+        window.click(format!("select-session-{terminal_id}"), cx);
+        fixture.view.read_with(cx, |app, _| {
+            assert_eq!(app.navigation.active_checkout.as_ref(), Some(&id));
+            assert_eq!(app.navigation.active_session.as_ref(), Some(&terminal_id));
+            assert_eq!(app.terminal().unwrap().entity_id(), terminal_view);
+        });
         window.hover(format!("select-session-{terminal_id}"), cx);
         window.click(format!("close-session-{terminal_id}"), cx);
     })

@@ -1599,7 +1599,8 @@ impl TerminalWindow {
                         session_row_label(&title, agent_suffix.as_deref(), state_note);
                     let closing = self.closing_sessions.contains(&id);
                     let renaming = self.editing.as_ref().is_some_and(|edit| edit.id == id);
-                    let row_clickable = !checkout.is_missing && !closing && !renaming;
+                    let row_clickable = !closing && !renaming;
+                    let directory_available = !checkout.is_missing;
                     let content = if let Some(editing) =
                         self.editing.as_ref().filter(|edit| edit.id == id)
                     {
@@ -1725,7 +1726,7 @@ impl TerminalWindow {
                                         app.suppress_sidebar_click = false;
                                         return;
                                     }
-                                    if event.click_count() == 2 {
+                                    if directory_available && event.click_count() == 2 {
                                         app.start_rename(&row_click_id, window, cx);
                                     } else {
                                         let id = row_click_id.clone();
@@ -1756,14 +1757,23 @@ impl TerminalWindow {
                                     .aria_selected(selected)
                                     .resting_tooltip(state_label.clone())
                                     .accessibility_label(state_label)
-                                    .disabled(closing || checkout.is_missing)
-                                    .when(dragging && row_clickable, |button| {
-                                        button.cursor(gpui_kit::CursorStyle::ClosedHand)
-                                    })
+                                    .disabled(closing)
+                                    .when(
+                                        dragging && row_clickable && directory_available,
+                                        |button| button.cursor(gpui_kit::CursorStyle::ClosedHand),
+                                    )
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |app, event: &MouseDownEvent, _, cx| {
-                                            app.begin_sidebar_drag(&drag_id, event.position, cx);
+                                            if directory_available {
+                                                app.begin_sidebar_drag(
+                                                    &drag_id,
+                                                    event.position,
+                                                    cx,
+                                                );
+                                            } else {
+                                                app.suppress_sidebar_click = false;
+                                            }
                                         }),
                                     )
                                     .on_click(cx.listener(
@@ -1773,7 +1783,7 @@ impl TerminalWindow {
                                                 app.suppress_sidebar_click = false;
                                                 return;
                                             }
-                                            if event.click_count() == 2 {
+                                            if directory_available && event.click_count() == 2 {
                                                 app.start_rename(&click_id, window, cx);
                                             } else {
                                                 let id = click_id.clone();
@@ -1863,8 +1873,8 @@ impl TerminalWindow {
                         .into_any_element(),
                     );
                 }
-                // An external removal leaves live sessions behind. Keep their close
-                // controls reachable without offering actions on the missing directory.
+                // An external removal leaves live sessions behind. Keep them
+                // reachable without offering actions on the missing directory.
                 if checkout.is_missing {
                     rows.push(checkout_group(checkout_children, None));
                     continue;
