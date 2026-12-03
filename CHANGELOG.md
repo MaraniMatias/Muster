@@ -6,7 +6,7 @@ the part a reader should read and the generated list is the part they can skip. 
 under `Unreleased` and rename that heading to the version when you tag it; a version with no section
 here still gets its generated notes.
 
-## Unreleased
+## 1.4.4
 
 - **A terminal stays reachable when its directory is gone.** If the directory a
   terminal was opened in is deleted -- from that terminal or from another one --
