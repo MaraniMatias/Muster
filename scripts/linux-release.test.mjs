@@ -263,7 +263,7 @@ test('a release carries a build for every supported target', () => {
   // in a package is the one that runner's toolchain made.
   assert.match(workflow, /arch: amd64\n {12}runner: ubuntu-24\.04/);
   assert.match(workflow, /arch: arm64\n {12}runner: ubuntu-24\.04-arm/);
-  assert.match(workflow, /arch: arm64\n {12}runner: macos-latest/);
+  assert.match(workflow, /arch: arm64\n {12}runner: macos-15/);
   assert.match(workflow, /arch: x86_64\n {12}runner: macos-15-intel/);
   const publish = workflow.slice(workflow.indexOf('\n  publish:'));
   assert.match(publish, /\[\[ \$\{#files\[@\]\} == 8 \]\]/);

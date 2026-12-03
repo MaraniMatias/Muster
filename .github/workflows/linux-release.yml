@@ -127,12 +127,15 @@ jobs:
     # Apple Silicon and Intel are two builds, not one universal one: the
     # bundle carries one binary, and each architecture is built on a runner of
     # its own so the Mach-O it carries is the one the runner's toolchain made.
+    # The Apple Silicon runner is named, not `macos-latest`: the app's floor
+    # is macOS 15, and `macos-latest` moves to a newer image, which then
+    # builds a bundle the floor does not describe.
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: arm64
-            runner: macos-latest
+            runner: macos-15
           - arch: x86_64
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
