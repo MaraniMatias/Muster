@@ -6,6 +6,14 @@ the part a reader should read and the generated list is the part they can skip. 
 under `Unreleased` and rename that heading to the version when you tag it; a version with no section
 here still gets its generated notes.
 
+## Unreleased
+
+- **A terminal stays reachable when its directory is gone.** If the directory a
+  terminal was opened in is deleted -- from that terminal or from another one --
+  the row is still in the sidebar and can be selected again: the session keeps
+  running and keeps its scrollback. The workdir is still marked as missing, so
+  it cannot open files, show changes or start a new terminal there.
+
 ## 1.4.3
 
 - **A selection reaches the end of the scrollback.** Dragging a selection past
