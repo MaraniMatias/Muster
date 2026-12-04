@@ -426,6 +426,33 @@ pub fn install(cx: &mut App) {
                 "",
             ),
         );
+        // A delimited file is three dialects of one grammar, and a file's
+        // extension says which: `.tsv` and `.psv` are written with a character a
+        // `.csv` would have to guess at. The grammar and the queries come from
+        // the same crate, so they always answer for each other, and each dialect
+        // is registered under the name `syntax_language` reaches it by.
+        for (name, language, query) in [
+            (
+                "csv",
+                tree_sitter_csv::LANGUAGE_CSV,
+                tree_sitter_csv::HIGHLIGHTS_QUERY_CSV,
+            ),
+            (
+                "psv",
+                tree_sitter_csv::LANGUAGE_PSV,
+                tree_sitter_csv::HIGHLIGHTS_QUERY_PSV,
+            ),
+            (
+                "tsv",
+                tree_sitter_csv::LANGUAGE_TSV,
+                tree_sitter_csv::HIGHLIGHTS_QUERY_TSV,
+            ),
+        ] {
+            registry.register(
+                name,
+                &LanguageConfig::new(name, language.into(), Vec::new(), query, "", ""),
+            );
+        }
         // Dotenv is shell-style assignments; reuse the installed Bash parser
         // and query under Dotenv's own selectable name.
         let mut dotenv = registry.language("bash").expect("Bash grammar enabled");
@@ -1991,5 +2018,53 @@ mod tests {
         assert_eq!(property, number);
         assert_eq!(property, boolean);
         assert_eq!(property, null);
+    }
+
+    /// A delimited file is read with the grammar of its dialect, and a cell
+    /// wears the colour of what it holds.
+    ///
+    /// A `.csv` opened as source is a table written one record per line, so
+    /// what the grammar says is what a cell is: a text cell is a string, a
+    /// number is a number, and the character between two cells is punctuation.
+    /// Each dialect answers for itself, so a `.tsv` read with the comma grammar
+    /// would paint nothing at all.
+    #[gpui_kit::test]
+    fn a_delimited_file_is_painted_with_the_cells_it_holds(cx: &mut TestAppContext) {
+        use gpui_kit::component::input::Rope;
+
+        dark(cx);
+        for (language, source, needle) in [
+            ("csv", "name,age\nAda,36\n", "Ada"),
+            ("tsv", "name\tage\nAda\t36\n", "Ada"),
+            ("psv", "name|age\nAda|36\n", "Ada"),
+        ] {
+            cx.update(|cx| {
+                let mut highlighter =
+                    gpui_kit::component::highlighter::SyntaxHighlighter::new(language);
+                assert!(
+                    highlighter.update(None, &Rope::from(source), None),
+                    "{language} accepted its own dialect"
+                );
+                let theme = gpui_kit::component::Theme::global(cx);
+                let styles = highlighter.styles(&(0..source.len()), theme.highlight_theme.as_ref());
+                let painted = |needle: &str| {
+                    let at = source.find(needle).expect("the source has the needle");
+                    styles
+                        .iter()
+                        .find(|(range, _)| range.start <= at && at < range.end)
+                        .and_then(|(_, style)| style.color)
+                };
+                assert_eq!(
+                    painted(needle),
+                    Some(legacy("syntax-token-string")),
+                    "{language} paints a text cell as a string"
+                );
+                assert_eq!(
+                    painted("36"),
+                    Some(legacy("syntax-token-constant")),
+                    "{language} paints a number cell as a constant"
+                );
+            });
+        }
     }
 }

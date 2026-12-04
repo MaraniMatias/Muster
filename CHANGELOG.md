@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Read CSV, TSV and PSV files as tables.** The source stays editable and
+  syntax-highlighted, and a file's diff can be read either as its patch or as a
+  table that marks changed cells. Delimiters are detected for CSV and taken
+  from the extension for TSV and PSV.
+
 One section per released version, newest first. The release workflow prepends the section matching
 the version it is publishing to the notes GitHub generates from the commits, so a section here is
 the part a reader should read and the generated list is the part they can skip. Keep the newest work

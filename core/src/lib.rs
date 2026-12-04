@@ -13,6 +13,11 @@ pub mod workspace;
 /// mutations, and the application's persisted navigation state.
 pub mod navigation;
 
+/// A delimited text file read as the table it is, and the comparison of two
+/// readings of one file, so a window can draw a `.csv` as a grid and say which
+/// of its cells a change touched.
+pub mod csv;
+
 /// Safe, bounded checkout file listing and previews, and the writes a document
 /// save and a review export go through. Reading a file and replacing one are the
 /// same path policy on purpose, so there is one of them.

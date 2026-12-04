@@ -12,6 +12,10 @@ pub mod about;
 /// writes through `muster_core::files`.
 pub mod document;
 
+/// A delimited file drawn as the grid it is: the reading a `.csv` opens on, and
+/// the preview its diff is drawn as.
+pub mod table;
+
 /// Cross-platform confirmation dialogs.
 mod confirmation;
 

@@ -96,6 +96,10 @@ tree-sitter-ini = "1.4.0"
 # The toolkit has no SVG parser. SVG is XML, so this pinned upstream XML grammar
 # reads it; the app registers it under SVG's own name in `theme::install`.
 tree-sitter-xml = "0.7.0"
+# The toolkit has no CSV parser. The published crate's binding asks for a parser
+# runtime older than the one this workspace links, so the vendored copy carries
+# a binding for the runtime that is here; see `vendor/tree-sitter-csv-1.2.0/PATCHES.md`.
+tree-sitter-csv = { path = "../vendor/tree-sitter-csv-1.2.0" }
 # Already in the graph through the toolkit. Needed because a toolkit
 # `ThemeStyle`'s colour field is private, so a highlight theme is installed by
 # deserializing the theme literal rather than by assigning fields.

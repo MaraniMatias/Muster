@@ -1,0 +1,27 @@
+# Muster's copy of the published grammar, with the Rust binding rewritten for
+# this workspace's tree-sitter. See PATCHES.md; do not edit by hand.
+
+[package]
+edition = "2021"
+name = "tree-sitter-csv"
+version = "1.2.0"
+build = "bindings/rust/build.rs"
+links = "tree-sitter-csv"
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "CSV, PSV, & TSV grammar for tree-sitter."
+license = "MIT"
+repository = "https://github.com/amaanq/tree-sitter-csv"
+
+[lib]
+name = "tree_sitter_csv"
+path = "bindings/rust/lib.rs"
+
+[dependencies.tree-sitter-language]
+version = "0.1.8"
+
+[build-dependencies.cc]
+version = "~1.2.1"

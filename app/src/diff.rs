@@ -26,9 +26,12 @@ use gpui_kit::{
     IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription,
     TestSupportExt,
 };
+use muster_core::csv;
 use muster_core::navigation::DiffOrigin;
 use muster_core::review::{self, AnchorOutcome, ReviewSide};
 use muster_core::workspace::{Repo, RepoKind};
+
+use crate::table::{grid_element, Grid, GridRow, RowTone};
 
 pub(crate) const MAX_RETAINED_PATCH_BYTES: usize = 32 * 1024 * 1024;
 
@@ -641,7 +644,214 @@ impl TerminalWindow {
         self.git_diff_errors.retain(|key, _| wanted(key));
     }
 
+    /// The centre pane's change set, as a patch or — for a delimited file — as
+    /// the table it is.
+    ///
+    /// The patch is what the pane has always drawn. A `.csv` gets the other
+    /// reading beside it, the way a Markdown document does: the same change set
+    /// measured cell by cell instead of line by line, with the strip above it
+    /// naming the file and offering the other view.
     pub(crate) fn diff_element(
+        &mut self,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let target = self.table_diff_target();
+        let showing = match (&self.diff_table_preview, &target) {
+            (Some(current), Some((_, path, _))) => current == path,
+            _ => false,
+        };
+        if showing {
+            let (checkout, path, sources) = target?;
+            return Some(self.table_diff_element(&checkout, &path, &sources, window, cx));
+        }
+        let patch = self.diff_patch_element(window, cx)?;
+        let Some((_, path, _)) = target else {
+            return Some(patch);
+        };
+        Some(
+            div()
+                .size_full()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(self.table_toggle_strip(&path, false, cx))
+                .child(div().flex_1().min_h_0().child(patch))
+                .into_any_element(),
+        )
+    }
+
+    /// The delimited file whose diff can be read as a table: its checkout, its
+    /// path, and the two sources the change set carries for it.
+    ///
+    /// A diff holds the whole text of both sides, which is what a table needs
+    /// and a patch does not: a patch is the lines that changed, and a table is
+    /// the records that did not change as much as the ones that did.
+    fn table_diff_target(&self) -> Option<(String, String, [std::sync::Arc<str>; 2])> {
+        let (checkout, selected) = self.open_diff.clone()?;
+        let path = selected?;
+        if !crate::document::is_delimited(&path) {
+            return None;
+        }
+        let diff = self.git_diff.get(&(checkout.clone(), path.clone()))?;
+        if diff.is_binary || diff.too_large {
+            return None;
+        }
+        let sources = diff.syntax_sources.clone()?;
+        Some((checkout, path, sources))
+    }
+
+    /// The strip above a delimited file's diff: the file it is, and the button
+    /// that offers the other reading of it.
+    fn table_toggle_strip(
+        &self,
+        path: &str,
+        showing_table: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let roles = Roles::of(cx);
+        let path = path.to_owned();
+        let (label, accessibility, tooltip) = if showing_table {
+            ("Patch", "Read this change as its patch", "Read the patch")
+        } else {
+            ("Table", "Read this change as its table", "Read the table")
+        };
+        div()
+            .id("diff-table-strip")
+            .test_support()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .border_b_1()
+            .border_color(roles.border)
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_size(px(DIFF_CHROME_PX))
+                    .text_color(roles.text_muted)
+                    .child(path.clone()),
+            )
+            .child(
+                Button::new("diff-toggle-table")
+                    .text()
+                    .cursor_default()
+                    .small()
+                    .compact()
+                    .label(label)
+                    .accessibility_label(accessibility)
+                    .resting_tooltip(tooltip)
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.diff_table_preview = if showing_table {
+                            None
+                        } else {
+                            Some(path.clone())
+                        };
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// A delimited file's change drawn as a table: the records of the new side,
+    /// each against the record it stands in for, with the cells that differ
+    /// marked on it.
+    fn table_diff_element(
+        &mut self,
+        checkout: &str,
+        path: &str,
+        sources: &[std::sync::Arc<str>; 2],
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let revision = self
+            .git_diff
+            .get(&(checkout.to_owned(), path.to_owned()))
+            .map(|diff| diff.revision.clone())
+            .unwrap_or_default();
+        let key = format!("{checkout}\0{path}\0{revision}");
+        if self.diff_table_key != key || self.diff_table_comparison.is_none() {
+            let hint = csv::Delimiter::from_extension(
+                path.rsplit(['/', '\\'])
+                    .next()
+                    .and_then(|name| name.rsplit_once('.'))
+                    .map(|(_, extension)| extension)
+                    .unwrap_or_default(),
+            );
+            let old = csv::parse(&sources[0], hint, csv::MAX_DIFF_ROWS);
+            let new = csv::parse(&sources[1], hint, csv::MAX_DIFF_ROWS);
+            let columns = if new.columns.is_empty() {
+                old.columns.clone()
+            } else {
+                new.columns.clone()
+            };
+            self.diff_table_comparison =
+                Some((columns, std::sync::Arc::new(csv::diff(&old, &new))));
+            self.diff_table_key = key;
+            self.diff_table_grid = Grid::new();
+        }
+        let Some((columns, compared)) = self.diff_table_comparison.clone() else {
+            return div().into_any_element();
+        };
+        let rows = compared
+            .rows
+            .iter()
+            .map(|row| GridRow {
+                cells: row
+                    .new
+                    .as_ref()
+                    .or(row.old.as_ref())
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
+                tone: match row.change {
+                    csv::RowChange::Unchanged => RowTone::Plain,
+                    csv::RowChange::Modified => RowTone::Modified,
+                    csv::RowChange::Added => RowTone::Added,
+                    csv::RowChange::Removed => RowTone::Removed,
+                },
+                changed: &row.changed_columns,
+            })
+            .collect::<Vec<_>>();
+        let mut notice = compared.truncated.then(|| {
+            format!(
+                "Compared the first {rows} records of each side. Read the patch for the whole change.",
+                rows = csv::MAX_DIFF_ROWS
+            )
+        });
+        if compared.columns_changed && notice.is_none() {
+            notice = Some(
+                "The columns were renamed or reordered; the rows are read as they now stand."
+                    .into(),
+            );
+        }
+        let grid = self.diff_table_grid.clone();
+        div()
+            .id("diff-table")
+            .test_support()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(self.table_toggle_strip(path, true, cx))
+            .child(div().flex_1().min_h_0().child(grid_element(
+                "diff-table-grid",
+                &grid,
+                &columns,
+                &rows,
+                notice,
+                window,
+                cx,
+            )))
+            .into_any_element()
+    }
+
+    fn diff_patch_element(
         &mut self,
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,

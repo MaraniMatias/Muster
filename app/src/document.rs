@@ -1,5 +1,6 @@
 //! The central document: read as a reading, edited as its source.
 use crate::app::TerminalWindow;
+use crate::table::{grid_element, Grid, GridRow, RowTone};
 use crate::theme::Roles;
 use crate::tooltip::RestingTooltip;
 use gpui_kit::assets::IconName;
@@ -15,6 +16,7 @@ use gpui_kit::{
     Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage,
     TestSupportExt, Window,
 };
+use muster_core::csv;
 use muster_core::files::FilePreview;
 use muster_core::workspace::{Checkout, Repo};
 use std::ffi::{OsStr, OsString};
@@ -39,9 +41,10 @@ pub(crate) mod assets;
 
 /// The reading of a document that is not its source.
 ///
-/// A Markdown file is read as a document and an SVG file as a drawing, and each
-/// is beside its source rather than instead of it. A file that is neither has
-/// no second reading: the pane draws its source and nothing else.
+/// A Markdown file is read as a document, an SVG file as a drawing and a
+/// delimited file as the table it is, and each is beside its source rather than
+/// instead of it. A file that is none of the three has no second reading: the
+/// pane draws its source and nothing else.
 #[derive(Clone)]
 pub(crate) enum Reading {
     /// A Markdown file's reading, parsed by the toolkit's own text view.
@@ -52,6 +55,15 @@ pub(crate) enum Reading {
     /// holds it is what the keyboard talks to.
     Picture {
         image: Arc<Image>,
+        focus: FocusHandle,
+    },
+    /// A delimited file's table, parsed from the text the file holds.
+    ///
+    /// The grid keeps its own scroll offsets and its measured column widths, so
+    /// scrolling a table and coming back to it is where the reader left it.
+    Table {
+        table: Arc<csv::Table>,
+        grid: Grid,
         focus: FocusHandle,
     },
 }
@@ -240,6 +252,7 @@ impl DocumentView {
             match self.reading.as_ref() {
                 Some(Reading::Markdown(preview)) => Some(preview.read(cx).focus_handle().clone()),
                 Some(Reading::Picture { focus, .. }) => Some(focus.clone()),
+                Some(Reading::Table { focus, .. }) => Some(focus.clone()),
                 None => None,
             }
         } else {
@@ -293,6 +306,25 @@ pub(crate) fn is_markdown(path: &str) -> bool {
     })
 }
 
+/// The extension a path names, lowercased, when it names one.
+///
+/// A directory may hold a dot and a file may hold none, so the extension is
+/// read from the last path segment only.
+fn extension_of(path: &str) -> Option<String> {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    name.rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+}
+
+/// Whether a path names a delimited file this window reads as a table.
+///
+/// The three names are the ones the file icons already answer for and the ones
+/// the grammars are registered under; a file that is none of them is opened as
+/// whatever its extension says it is.
+pub(crate) fn is_delimited(path: &str) -> bool {
+    extension_of(path).is_some_and(|extension| matches!(extension.as_str(), "csv" | "tsv" | "psv"))
+}
+
 /// Whether a path names an SVG file.
 ///
 /// The one file this window draws as a picture and also reads as its source: a
@@ -305,9 +337,9 @@ pub(crate) fn is_svg(path: &str) -> bool {
 
 /// The reading of a file, when it has one, built from the text it holds.
 ///
-/// A Markdown file is read as a document and an SVG file as a drawing, and both
-/// are a parse of the text as it was read: a file that is neither is its source
-/// and only its source.
+/// A Markdown file is read as a document, an SVG file as a drawing and a
+/// delimited file as a table, and all three are a parse of the text as it was
+/// read: a file that is none of them is its source and only its source.
 fn build_reading(path: &str, text: &str, cx: &mut App) -> Option<Reading> {
     if is_markdown(path) {
         Some(Reading::Markdown(
@@ -319,6 +351,16 @@ fn build_reading(path: &str, text: &str, cx: &mut App) -> Option<Reading> {
                 ImageFormat::Svg,
                 text.as_bytes().to_vec(),
             )),
+            focus: cx.focus_handle(),
+        })
+    } else if is_delimited(path) {
+        Some(Reading::Table {
+            table: Arc::new(csv::parse(
+                text,
+                csv::Delimiter::from_extension(extension_of(path).as_deref().unwrap_or_default()),
+                csv::MAX_ROWS,
+            )),
+            grid: Grid::new(),
             focus: cx.focus_handle(),
         })
     } else {
@@ -372,6 +414,9 @@ pub(crate) fn syntax_language(path: &str) -> &'static str {
         "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" => "cpp",
         "cs" => "csharp",
         "cmake" => "cmake",
+        "csv" => "csv",
+        "psv" => "psv",
+        "tsv" => "tsv",
         "diff" | "patch" => "diff",
         "ejs" => "ejs",
         "erb" => "erb",
@@ -1200,6 +1245,8 @@ fn document_body(
         + Send
         + Sync
         + 'static,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
     let body = match reading {
         Some(Reading::Markdown(preview)) => {
@@ -1248,6 +1295,42 @@ fn document_body(
                     .size_full(),
             )
             .into_any_element(),
+        // A delimited file is the table it was written as. The reading says how
+        // much of the file it kept, so a file too long to draw whole says so
+        // rather than looking like a file that ends where the grid does.
+        Some(Reading::Table { table, grid, focus }) => {
+            let rows = table
+                .rows
+                .iter()
+                .map(|cells| GridRow {
+                    cells,
+                    tone: RowTone::Plain,
+                    changed: &[],
+                })
+                .collect::<Vec<_>>();
+            let notice = table.truncated.then(|| {
+                format!(
+                    "Showing the first {} of {} records. Read the source for the whole file.",
+                    table.rows.len(),
+                    table.total_rows
+                )
+            });
+            div()
+                .id("document-table")
+                .test_support()
+                .size_full()
+                .track_focus(&focus)
+                .child(grid_element(
+                    "document-table-grid",
+                    &grid,
+                    &table.columns,
+                    &rows,
+                    notice,
+                    window,
+                    cx,
+                ))
+                .into_any_element()
+        }
         None => Editor::new(state)
             .readonly(false)
             .bordered(false)
@@ -2041,7 +2124,7 @@ impl TerminalWindow {
                 // UI thread, and ask for a frame of their own when they do.
                 media.prepare(cx.entity().downgrade(), cx);
             }
-            document_body(&state, reading, media, link_handler)
+            document_body(&state, reading, media, link_handler, window, cx)
         } else if let Some(error) = self.document_errors.get(&key) {
             let retry_path = path.clone();
             let retry_checkout = checkout_id.clone();
@@ -2150,6 +2233,12 @@ impl TerminalWindow {
                 "Read this document as its preview",
                 "Read the preview",
             ),
+            Reading::Table { .. } if rendered => (
+                "Source",
+                "Read this document as its source",
+                "Read the delimited source",
+            ),
+            Reading::Table { .. } => ("Table", "Read this document as its table", "Read the table"),
         });
         // The changes this file has, in Git's own words: a file with none offers
         // nothing to see, and one whose change set has not been read is not a file
@@ -2628,6 +2717,8 @@ mod tests {
                     rendered,
                     None,
                     |_, _, _, _| {},
+                    window,
+                    cx,
                 )))
                 .into_any_element()
         }
@@ -2735,6 +2826,7 @@ mod tests {
             match reading {
                 Reading::Markdown(preview) => preview,
                 Reading::Picture { .. } => unreachable!("a Markdown reading"),
+                Reading::Table { .. } => unreachable!("a Markdown reading"),
             }
         });
         assert!(

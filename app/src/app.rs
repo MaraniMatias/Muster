@@ -587,6 +587,26 @@ pub struct TerminalWindow {
     /// is on rather than leaving a terminal marked while a file is read.
     pub(crate) view_pin: Option<ViewPin>,
     pub(crate) expanded_diffs: HashSet<(String, String)>,
+    /// The delimited file whose diff is read as a table rather than as a patch.
+    ///
+    /// The diff of a `.csv` is a patch of lines that are whole records, so it
+    /// reads as a wall of wrapped text in which no column lines up. The path is
+    /// here rather than a flag because a flag would follow the pane from one file
+    /// to the next, and a file that is not a table has no table to show.
+    pub(crate) diff_table_preview: Option<String>,
+    /// The grid the table diff keeps its offsets and measured widths in.
+    pub(crate) diff_table_grid: crate::table::Grid,
+    /// What the grid and the comparison below were built for, so a newer change
+    /// set starts a fresh grid rather than scrolling one that describes another
+    /// file.
+    pub(crate) diff_table_key: String,
+    /// The comparison the table diff draws, and the columns it draws it under.
+    ///
+    /// Aligning two tables is the expensive part of reading a change as a table,
+    /// and it is the same answer for the same two sources: computing it again
+    /// for every frame would be the work repeated for a result already known.
+    pub(crate) diff_table_comparison:
+        Option<(Vec<String>, std::sync::Arc<muster_core::csv::TableDiff>)>,
     pub(crate) file_request: HashMap<(String, String), u64>,
     pub(crate) document_request: u64,
     pub(crate) inspector_tab: InspectorTab,
@@ -827,6 +847,10 @@ impl TerminalWindow {
             open_diff: None,
             view_pin: None,
             expanded_diffs: HashSet::new(),
+            diff_table_preview: None,
+            diff_table_grid: crate::table::Grid::new(),
+            diff_table_key: String::new(),
+            diff_table_comparison: None,
             file_request: HashMap::new(),
             document_request: 0,
             inspector_tab: InspectorTab::Files,

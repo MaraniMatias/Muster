@@ -561,6 +561,47 @@ Four rules the row depends on, each pinned by a test in
 - **The row closes what it names.** `the_view_row_closes_what_it_names`, and
   `a_change_set_is_a_diff_row` for the other kind.
 
+## A delimited file read as a table
+
+A `.csv`, `.tsv` or `.psv` file has two readings, the way a Markdown file has:
+**its source**, which is what a person edits, and **its table**, which is what
+the file is. The table is parsed from the text the file holds, so the two views
+are one document and a save rebuilds the table from the text that was saved.
+
+`core/src/csv.rs` is the reading, and it is in `core` because no window needs
+it: RFC 4180 quotes, a doubled quote, a line break inside a quoted field, and a
+delimiter that `.tsv` and `.psv` state by their extension while `.csv` is
+detected from the shape of its first records. A reading stops at `MAX_ROWS` and
+says how many records the file holds; a comparison stops at `MAX_DIFF_ROWS`,
+because aligning two tables costs the product of their lengths.
+
+`app/src/table.rs` draws the grid: a header that stays at the top while the
+records scroll under it, columns measured once from the header and the first
+records, and rows windowed the way the Files tree's are, so a file of twenty
+thousand records costs the same to draw as one of twenty.
+
+**A change of a delimited file is read both ways too.** The diff already holds
+the whole text of both sides, so the two tables are parsed from what Git
+compared and never from the checkout a second time. The patch stays the reading
+the pane opens on, and a strip above it offers the other one.
+
+Three rules it depends on, each pinned by a test:
+
+- **A delimited file opens as its table, and its source is one click away.**
+  `a_delimited_file_opens_as_its_table_and_reads_as_source_on_request` in
+  `app/src/inspector_tests.rs`.
+- **A delimited file's change is read as a table and as its patch.**
+  `a_delimited_files_change_is_read_as_a_table_and_as_its_patch` in
+  `app/src/inspector_tests.rs`.
+- **A cell wears the colour of what it holds**, in each of the three dialects.
+  `a_delimited_file_is_painted_with_the_cells_it_holds` in `app/src/theme.rs`.
+
+The grammar is `vendor/tree-sitter-csv-1.2.0`, registered per dialect in
+`theme::install` and hash-pinned by `scripts/patched-csv.mjs`. The published
+crate's binding asks for a parser runtime older than the one this workspace
+links, so the vendored copy carries a binding written against
+`tree-sitter-language`; `vendor/tree-sitter-csv-1.2.0/PATCHES.md` says so.
+
 ## The file tree
 
 `app/src/inspector.rs` owns the Files tree: a scrolling box with a window of

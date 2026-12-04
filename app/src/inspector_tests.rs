@@ -23,6 +23,7 @@ fn reading(fixture: &GitFixture, cx: &mut TestAppContext) -> String {
             .and_then(|reading| match reading {
                 crate::document::Reading::Markdown(preview) => Some(preview),
                 crate::document::Reading::Picture { .. } => None,
+                crate::document::Reading::Table { .. } => None,
             })
             .map(|preview| {
                 preview.read_with(cx, |preview, _| preview.rendered_text().as_str().to_owned())
@@ -3712,6 +3713,7 @@ async fn an_svg_file_opens_as_its_drawing_and_reads_as_source_on_request(cx: &mu
         {
             crate::document::Reading::Picture { focus, .. } => focus,
             crate::document::Reading::Markdown(_) => unreachable!("a drawing"),
+            crate::document::Reading::Table { .. } => unreachable!("a drawing"),
         }
     });
     cx.update_window(fixture.handle, |_, window, _cx| {
@@ -3748,6 +3750,180 @@ async fn an_svg_file_opens_as_its_drawing_and_reads_as_source_on_request(cx: &mu
         window.render_frame(cx);
         window.render_frame(cx);
         assert!(window.try_find("document-picture").is_some());
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+/// A delimited file opens as its table, and its source is one click away.
+///
+/// The two readings are one document's two views, the way a Markdown file's
+/// are: the table is what the file is, and the source is what it says. The table
+/// is parsed from the text that was read, so the source beside it is the same
+/// text and the source is what a person edits.
+#[gpui_kit::test]
+async fn a_delimited_file_opens_as_its_table_and_reads_as_source_on_request(
+    cx: &mut TestAppContext,
+) {
+    let fixture = open_git(cx);
+    let source = "name,age\nAda,36\nGrace,45\n";
+    std::fs::write(fixture.root.join("data.csv"), source).unwrap();
+    fixture.view.update(cx, |app, _| {
+        app.navigation.active_checkout = Some(fixture.checkout.clone());
+    });
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            let repo = app.navigation.repos[0].clone();
+            let checkout = app.navigation.checkout(&fixture.checkout).unwrap().clone();
+            app.request_document(repo, checkout, "data.csv".into(), window, cx);
+        });
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
+        fixture
+            .view
+            .read(cx)
+            .open_document
+            .as_ref()
+            .is_some_and(|(_, preview)| preview.path() == "data.csv")
+    })
+    .await;
+
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("document-table").is_some(),
+            "a delimited file is read as the table it is"
+        );
+        assert!(
+            window.try_find("document-table-grid-row-0").is_some(),
+            "the records under the header are drawn"
+        );
+        assert_eq!(
+            window.find("document-toggle-reading").label(),
+            Some("Read this document as its source"),
+            "and the header offers the source it is not on"
+        );
+        // The source is still there, whole, for the other reading.
+        let state = fixture
+            .view
+            .read(cx)
+            .document_view
+            .as_ref()
+            .expect("a view")
+            .state
+            .clone();
+        assert_eq!(state.read(cx).text().to_string(), source);
+    })
+    .unwrap();
+
+    // The table holds the keyboard: a grid has no caret, so the region that
+    // holds it is what the keyboard talks to.
+    let focus = fixture.view.read_with(cx, |app, _| {
+        match app
+            .document_view
+            .as_ref()
+            .expect("a view")
+            .reading
+            .clone()
+            .expect("a reading")
+        {
+            crate::document::Reading::Table { focus, .. } => focus,
+            crate::document::Reading::Markdown(_) => unreachable!("a table"),
+            crate::document::Reading::Picture { .. } => unreachable!("a table"),
+        }
+    });
+    cx.update_window(fixture.handle, |_, window, _cx| {
+        assert!(
+            focus.is_focused(window),
+            "the table is on screen and the keyboard is somewhere else"
+        );
+    })
+    .unwrap();
+
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.click("document-toggle-reading", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("document-table").is_none(),
+            "the source reading is the editor"
+        );
+        assert!(
+            window.try_find("document-grammar").is_some(),
+            "the source reading offers a grammar selector"
+        );
+        assert_eq!(
+            window.find("document-toggle-reading").label(),
+            Some("Read this document as its table"),
+            "and the header offers the table it is not on"
+        );
+        window.click("document-toggle-reading", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("document-table").is_some());
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+/// A delimited file's change is read as a table, and the patch is one click
+/// away.
+///
+/// A record is a line, so the patch of a `.csv` is a wall of wrapped text in
+/// which no column lines up with the one above it. The table reads the same
+/// change set as the two tables it compares, which is what says which cell
+/// moved rather than which line did.
+#[gpui_kit::test]
+async fn a_delimited_files_change_is_read_as_a_table_and_as_its_patch(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    std::fs::write(
+        fixture.root.join("data.csv"),
+        "name,age\nAda,36\nGrace,45\n",
+    )
+    .unwrap();
+    fixture.view.update(cx, |app, cx| {
+        app.open_changes(&fixture.checkout, Some("data.csv".into()), cx)
+    });
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture
+            .view
+            .read(cx)
+            .git_diff
+            .contains_key(&(fixture.checkout.clone(), "data.csv".into()))
+    })
+    .await;
+
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("diff-table-strip").is_some(),
+            "a delimited file's diff offers the other reading"
+        );
+        assert!(
+            window.try_find("diff-table").is_none(),
+            "and opens on the patch, which is the reading the pane always drew"
+        );
+        window.click("diff-toggle-table", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("diff-table").is_some(),
+            "the change is read as the table it is"
+        );
+        assert!(
+            window.try_find("diff-table-grid-row-0").is_some(),
+            "the records of the new side are drawn"
+        );
+        window.click("diff-toggle-table", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("diff-table").is_none(),
+            "and the patch is still the other reading"
+        );
     })
     .unwrap();
     close(&fixture, cx);
@@ -3798,6 +3974,7 @@ async fn the_keyboard_follows_the_reading_that_is_on_screen(cx: &mut TestAppCont
         let preview = match view.reading.clone().expect("a reading") {
             crate::document::Reading::Markdown(preview) => preview,
             crate::document::Reading::Picture { .. } => unreachable!("a Markdown reading"),
+            crate::document::Reading::Table { .. } => unreachable!("a Markdown reading"),
         };
         (view.state.clone(), preview)
     });
