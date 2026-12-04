@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5.0
 
 - **Read CSV, TSV and PSV files as tables.** The source stays editable and
   syntax-highlighted, and a file's diff can be read either as its patch or as a
