@@ -6,7 +6,7 @@ the part a reader should read and the generated list is the part they can skip. 
 under `Unreleased` and rename that heading to the version when you tag it; a version with no section
 here still gets its generated notes.
 
-## Unreleased
+## 1.4.5
 
 - **An HTML file is coloured all the way down.** The Vue grammar the app
   registers shipped a copy of the HTML grammar's scanner and exported the HTML
