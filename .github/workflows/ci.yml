@@ -8,6 +8,8 @@ on:
 
 # Nothing here writes to the repository. The token is read-only by default, and
 # every job repeats it explicitly so a job added later cannot inherit more.
+# `retry-starved` is the one exception, and it holds `actions: write` alone:
+# it checks out no source and runs none of it.
 permissions:
   contents: read
 
@@ -54,6 +56,38 @@ jobs:
       # release build that cannot be bundled is a release build that would ship
       # without an identity.
       - run: scripts/bundle-macos.sh
+
+  # A macOS arm64 runner is sometimes not there to be acquired at all, and the
+  # job then fails with no step of its own ever having run -- the annotation
+  # says the runner was never acquired, and a step cannot retry that because no
+  # step runs. The answer is to ask for this run's failed jobs to be run again,
+  # which is what this job does. `run_attempt` bounds it: a re-run that starves
+  # again is not re-run again forever, it gets two more attempts and then the
+  # run stays red.
+  retry-starved:
+    needs: [checks, linux-build]
+    if: failure() && github.run_attempt < 3
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Run this run's failed jobs again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if gh api -X POST "repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs"; then
+              exit 0
+            fi
+            # The run is still finishing its other jobs, so the API may refuse
+            # until it is in a state it can be re-run from.
+            sleep 30
+          done
+          echo "Could not ask for a re-run of $RUN_ID" >&2
+          exit 1
 
   # macOS never compiles the Linux branches of the code, so nothing above would notice them
   # rotting. GPUI Kit has real Linux targets; building them is the point of this job. The core

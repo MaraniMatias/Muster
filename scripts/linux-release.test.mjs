@@ -340,13 +340,23 @@ test('every workflow action is pinned to a commit and every job states its permi
     for (const [, tail] of workflow.matchAll(/uses:\s*actions\/checkout@[0-9a-f]{40}[^\n]*\n((?: {8,}[^\n]*\n)+)/g)) {
       assert.match(tail, /persist-credentials: false/, `${file} leaves checkout credentials persisted`);
     }
-    const jobs = [...workflow.slice(workflow.indexOf('\njobs:\n')).matchAll(/^ {2}([A-Za-z0-9_-]+):$/gm)];
+    // A job's body is read out of the `jobs:` section itself: the indexes the
+    // match gives are offsets into that section, not into the whole file.
+    const section = workflow.slice(workflow.indexOf('\njobs:\n'));
+    const jobs = [...section.matchAll(/^ {2}([A-Za-z0-9_-]+):$/gm)];
     assert.ok(jobs.length > 0, `${file} declares no job`);
     for (const [index, job] of jobs.entries()) {
-      const body = workflow.slice(job.index, jobs[index + 1]?.index ?? workflow.length);
+      const body = section.slice(job.index, jobs[index + 1]?.index ?? section.length);
       const declared = /^ {4}permissions:\n {6}contents: (read|write)$/m.exec(body);
       assert.ok(declared, `${file}: job ${job[1]} does not declare its permissions`);
       assert.equal(declared[1], job[1] === 'publish' ? 'write' : 'read', `${file}: job ${job[1]} has the wrong permissions`);
+      // Re-running a starved run's failed jobs is the one thing besides
+      // publication that needs a write scope, and it belongs to that job alone.
+      const actions = /^ {6}actions: write$/m.test(body);
+      assert.equal(actions, job[1] === 'retry-starved', `${file}: job ${job[1]} holds the wrong actions permission`);
+      if (actions) {
+        assert.doesNotMatch(body, /uses: actions\/checkout/, `${file}: job ${job[1]} checks out source while holding a write scope`);
+      }
     }
   }
 });
