@@ -188,6 +188,18 @@ picker says SVG and the file is read as one. The query is the XML one, so the
 names it emits that this theme holds no key for -- `markup` and its family, and
 `error` -- are answered by `CAPTURE_ALIASES`.
 
+**Two grammars that share a symbol name share one scanner.** The Vue grammar
+ships a copy of the HTML grammar's scanner and compiles it into itself, and
+that copy exported the HTML grammar's own five entry points. The app links
+both grammars, so the link decided which scanner the HTML parser got, and the
+two scanners do not number their tokens alike: the parser then read a grammar
+the scanner does not produce, and an HTML file was coloured from its first two
+lines and nothing after them. The bundled copy is vendored with its entry
+points renamed -- `vendor/tree-sitter-vue-updated-0.1.0/PATCHES.md`, hash-pinned
+by `scripts/patched-vue.mjs` -- and
+`document::tests::an_html_file_is_coloured_all_the_way_down` pins the file
+that was half-coloured.
+
 ### File icons: their own palette, and their own generator
 
 `theme::Ink` is the second contract that is not the app's chrome. A file icon is

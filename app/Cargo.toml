@@ -82,7 +82,9 @@ tree-sitter-swift = "0.7.4"
 # crate here, so they always agree.
 tree-sitter-c-sharp = "0.24"
 # The toolkit exposes no Vue grammar feature. Register the grammar and its
-# queries in the toolkit's existing highlighter through `theme::install`.
+# queries in the toolkit's existing highlighter through `theme::install`. The
+# crate itself is vendored: its bundled copy of the HTML scanner exported the
+# HTML grammar's own symbols, and the two grammars are linked into one binary.
 tree-sitter-vue-updated = "0.1.0"
 # The toolkit has no Gitignore parser. This pinned upstream grammar is built with
 # the workspace's compatible cc release; its tree hash is checked by the RustSec audit.

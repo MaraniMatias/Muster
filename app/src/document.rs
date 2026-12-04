@@ -3102,6 +3102,57 @@ mod tests {
         });
     }
 
+    /// An HTML file is coloured all the way down.
+    ///
+    /// The Vue grammar the app registers ships a copy of the HTML grammar's
+    /// scanner and exported the HTML grammar's own five entry points. Both
+    /// grammars are linked into one binary, so the link decided which scanner
+    /// the HTML parser got, and the two scanners do not number their tokens
+    /// alike: the parser then read a grammar the scanner does not produce, and
+    /// an HTML file was coloured from its first two lines and nothing after
+    /// them. Every tag in the file is asked for here, so a file that is
+    /// coloured at the top and plain below it fails.
+    #[gpui_kit::test]
+    fn an_html_file_is_coloured_all_the_way_down(cx: &mut TestAppContext) {
+        let (window, harness) = open(cx);
+        let source = "<!doctype html>\n<html lang=\"es\">\n  <head>\n    <meta charset=\"UTF-8\" />\n    <meta name=\"viewport\" content=\"width=device-width\" />\n    <title>Muster</title>\n  </head>\n  <body>\n    <div id=\"app\"></div>\n    <script type=\"module\" src=\"/main.js\"></script>\n  </body>\n</html>\n";
+        harness.update(cx, |h, cx| {
+            h.document = Some(("index.html".into(), source.into()));
+            cx.notify();
+        });
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        let state = editor(cx, &harness);
+        cx.update(|cx| {
+            let mut highlighter =
+                gpui_kit::component::highlighter::SyntaxHighlighter::new(syntax_language("index.html"));
+            let text = state.read(cx).text().clone();
+            assert!(highlighter.update(None, &text, None), "html");
+            let theme = gpui_kit::component::Theme::global(cx);
+            let styles = highlighter.styles(&(0..source.len()), theme.highlight_theme.as_ref());
+            for tag in [
+                "html",
+                "head",
+                "meta",
+                "title",
+                "body",
+                "div",
+                "script",
+            ] {
+                let at = source.find(tag).unwrap_or_else(|| panic!("the file has a {tag} tag"));
+                let painted = styles
+                    .iter()
+                    .filter(|(range, _)| range.start < at + tag.len() && range.end > at)
+                    .filter_map(|(_, style)| style.color)
+                    .collect::<Vec<_>>();
+                assert!(
+                    !painted.is_empty(),
+                    "the {tag} tag is not coloured: the file is coloured at the top and plain below it"
+                );
+            }
+        });
+    }
+
     #[gpui_kit::test]
     fn json_grammar_really_produces_different_token_styles(cx: &mut TestAppContext) {
         let (window, harness) = open(cx);

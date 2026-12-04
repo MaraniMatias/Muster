@@ -16,6 +16,13 @@ default-members = ["app", "core"]
 # `scripts/patched-alacritty.mjs` hash-pins the whole tree.
 [patch.crates-io]
 alacritty_terminal = { path = "vendor/alacritty_terminal-0.26.0" }
+# The Vue grammar ships a copy of the HTML grammar's scanner and compiles it
+# into itself, exporting the HTML grammar's own five entry points. The app
+# links the HTML grammar too, so the link used to decide which scanner the HTML
+# parser got, and an HTML file was coloured from its first two lines and
+# nothing after them. The bundled copy's entry points are renamed; see
+# `vendor/tree-sitter-vue-updated-0.1.0/PATCHES.md` and `scripts/patched-vue.mjs`.
+tree-sitter-vue-updated = { path = "vendor/tree-sitter-vue-updated-0.1.0" }
 # Keep annotations out of source selection and highlight complete diff sources
 # with injected languages. See the vendored PATCHES.md and its tree hash pin.
 gpui-component = { path = "vendor/gpui-component-0.8.0" }

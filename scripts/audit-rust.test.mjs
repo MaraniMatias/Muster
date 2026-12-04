@@ -42,6 +42,13 @@ import {
   PATCHED_GPUI_COMPONENT_TREE_SHA256,
   patchedGpuiComponentTreeSha256,
 } from "./patched-gpui-component.mjs";
+import {
+  auditedPatchedVue,
+  PATCHED_VUE_ARCHIVE_SHA256,
+  PATCHED_VUE_DIR,
+  PATCHED_VUE_TREE_SHA256,
+  patchedVueTreeSha256,
+} from "./patched-vue.mjs";
 
 function response(results, ok = true, status = 200) {
   return { ok, status, json: async () => ({ results }) };
@@ -103,6 +110,22 @@ function patchedGherkinPackage() {
         id: `path+file://${manifestPath}#tree-sitter-gherkin@0.0.1`,
         name: "tree-sitter-gherkin",
         version: "0.0.1",
+        source: null,
+        manifest_path: manifestPath,
+      },
+    ],
+  })[0];
+}
+
+function patchedVuePackage() {
+  const manifestPath = join(PATCHED_VUE_DIR, "Cargo.toml");
+  return parseCargoMetadata({
+    workspace_members: [APP_ID],
+    packages: [
+      {
+        id: `path+file://${manifestPath}#tree-sitter-vue-updated@0.1.0`,
+        name: "tree-sitter-vue-updated",
+        version: "0.1.0",
         source: null,
         manifest_path: manifestPath,
       },
@@ -273,6 +296,50 @@ test("editing the vendored Gherkin grammar breaks its pinned hash", (t) => {
   const patched = join(copy, "src/parser.c");
   writeFileSync(patched, `${readFileSync(patched, "utf8")}\n/* quiet edit */\n`);
   assert.notEqual(patchedGherkinTreeSha256(copy), PATCHED_GHERKIN_TREE_SHA256);
+});
+
+test("the Vue grammar is accepted only with its pinned source tree", () => {
+  assert.equal(patchedVueTreeSha256(), PATCHED_VUE_TREE_SHA256);
+  assert.match(PATCHED_VUE_ARCHIVE_SHA256, /^[0-9a-f]{64}$/);
+
+  const grammar = patchedVuePackage();
+  assert.equal(grammar.name, "tree-sitter-vue-updated");
+  assert.equal(grammar.version, "0.1.0");
+  assert.equal(grammar.source, null);
+});
+
+test("editing the vendored Vue grammar breaks its pinned hash", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "muster-vendored-vue-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const copy = join(directory, "vue");
+  cpSync(PATCHED_VUE_DIR, copy, { recursive: true });
+  assert.equal(patchedVueTreeSha256(copy), PATCHED_VUE_TREE_SHA256);
+
+  const patched = join(copy, "src/tree_sitter_html/scanner.cc");
+  writeFileSync(patched, `${readFileSync(patched, "utf8")}\n/* quiet edit */\n`);
+  assert.notEqual(patchedVueTreeSha256(copy), PATCHED_VUE_TREE_SHA256);
+});
+
+test("the vendored Vue grammar answers for its own directory only", () => {
+  const manifestPath = join(PATCHED_VUE_DIR, "Cargo.toml");
+  const pkg = {
+    id: "path+file:///fixture#tree-sitter-vue-updated@0.1.0",
+    name: "tree-sitter-vue-updated",
+    version: "0.1.0",
+    source: null,
+    manifest_path: manifestPath,
+  };
+  for (const override of [
+    { version: "0.2.0" },
+    { name: "tree-sitter-vue" },
+    { manifest_path: "/external/vue/Cargo.toml" },
+  ]) {
+    assert.equal(auditedPatchedVue({ ...pkg, ...override }), null);
+    assert.throws(
+      () => parseCargoMetadata({ workspace_members: [APP_ID], packages: [{ ...pkg, ...override }] }),
+      /unsupported external path dependency/,
+    );
+  }
 });
 
 test("a registry-sourced alacritty_terminal is not the patched package", () => {

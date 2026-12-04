@@ -6,6 +6,16 @@ the part a reader should read and the generated list is the part they can skip. 
 under `Unreleased` and rename that heading to the version when you tag it; a version with no section
 here still gets its generated notes.
 
+## Unreleased
+
+- **An HTML file is coloured all the way down.** The Vue grammar the app
+  registers shipped a copy of the HTML grammar's scanner and exported the HTML
+  grammar's own symbols, so the link decided which scanner the HTML parser
+  got. An HTML file was coloured from its first two lines and nothing after
+  them, and a `<style>` block in a diff was plain. The bundled copy is
+  vendored with its entry points renamed, and the editor and the diff read an
+  HTML file with its colours again.
+
 ## 1.4.4
 
 - **A terminal stays reachable when its directory is gone.** If the directory a
