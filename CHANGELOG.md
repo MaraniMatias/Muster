@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.0
 
 - **Hide the Files and Changes panel on its own.** The sidebar and central view
   stay open; the title-bar control and shortcut bring both side panels back.
