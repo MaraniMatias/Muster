@@ -279,6 +279,12 @@ panel would go: `PanelBottom` while the panel is beside the body, `PanelRight`
 while it is under the sidebar. It is not a preference and it is not in the
 settings panel: it is the way between two shapes of the same window.
 
+**The panel can be hidden on its own.** The adjacent Close icon points to its
+current position. The sidebar stays visible and takes the full column height
+when the panel was below it. The title-bar toggle and its shortcut restore
+both panels when either is hidden. Hiding the panel does not change its saved
+width, split or position, and visibility is not written to disk.
+
 **The panel's own edge follows the shape.** The border that separates it from
 the body is drawn only while it is beside the body; under the sidebar the
 divider between them is the group's own handle, and a border there would draw a

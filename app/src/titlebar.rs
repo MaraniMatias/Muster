@@ -35,9 +35,9 @@ use crate::theme::Roles;
 use crate::tooltip::RestingTooltip;
 
 #[cfg(target_os = "macos")]
-const TOGGLE_PANELS_TOOLTIP: &str = "Toggle side panels — ⌘/";
+const TOGGLE_PANELS_SHORTCUT: &str = "⌘/";
 #[cfg(not(target_os = "macos"))]
-const TOGGLE_PANELS_TOOLTIP: &str = "Toggle side panels — Ctrl+/";
+const TOGGLE_PANELS_SHORTCUT: &str = "Ctrl+/";
 fn crumb_separator(cx: &App) -> AnyElement {
     div()
         .font_family(UI_FONT_FAMILY)
@@ -929,29 +929,23 @@ impl TerminalWindow {
                 })
                 .into_any_element(),
         );
+        let (panels_icon, panels_label) = if self.all_panels_visible() {
+            (IconName::PanelLeftClose, "Hide side panels")
+        } else {
+            (IconName::PanelLeftOpen, "Show side panels")
+        };
         bar.push(
             Button::new("toggle-panels")
                 .ghost()
                 .small()
                 .compact()
-                .icon(IconName::PanelLeftClose)
-                .accessibility_label("Toggle side panels")
-                .resting_tooltip(TOGGLE_PANELS_TOOLTIP)
+                .icon(panels_icon)
+                .accessibility_label(panels_label)
+                .resting_tooltip(format!("{panels_label} — {TOGGLE_PANELS_SHORTCUT}"))
                 // The bar moves the window from the press; a press on an action
                 // is the action, not a drag that starts one.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|app, _, window, cx| {
-                    app.navigation.panels_visible = !app.navigation.panels_visible;
-                    // Same rule as the shortcut it mirrors: a central view owns
-                    // the keyboard, so hiding the panels must not take it.
-                    if app.open_document.is_none()
-                        && app.document_target.is_none()
-                        && app.open_diff.is_none()
-                    {
-                        app.focus_terminal(window, cx);
-                    }
-                    cx.notify();
-                }))
+                .on_click(cx.listener(|app, _, window, cx| app.toggle_panels(window, cx)))
                 .into_any_element(),
         );
         let close = view.clone();

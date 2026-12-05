@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Hide the Files and Changes panel on its own.** The sidebar and central view
+  stay open; the title-bar control and shortcut bring both side panels back.
+
 ## 1.5.0
 
 - **Read CSV, TSV and PSV files as tables.** The source stays editable and

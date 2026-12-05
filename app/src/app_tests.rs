@@ -1710,6 +1710,42 @@ fn the_files_panel_can_be_moved_under_the_sidebar(cx: &mut TestAppContext) {
     close(&fixture, cx);
 }
 
+#[gpui_kit::test]
+fn the_files_panel_can_be_hidden_on_its_own_in_either_layout(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let width = window.find("inspector-panel").bounds().size.width;
+
+        window.click("inspector-hide", cx);
+        assert!(window.try_find("inspector-panel").is_none());
+        assert!(window.find("navigation-panel").visible());
+        window.click("toggle-panels", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("inspector-panel").bounds().size.width, width);
+
+        window.click("inspector-layout", cx);
+        window.render_frame(cx);
+        let sidebar = window.find("navigation-panel").bounds();
+        let inspector = window.find("inspector-panel").bounds();
+        window.click("inspector-hide", cx);
+        assert!(window.try_find("inspector-panel").is_none());
+        assert!(window.find("navigation-panel").bounds().bottom() > sidebar.bottom());
+
+        let shortcut = if cfg!(target_os = "macos") {
+            "cmd-/"
+        } else {
+            "ctrl-/"
+        };
+        window.press(shortcut, cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("inspector-panel").bounds(), inspector);
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
 /// The panels are drawn at the sizes the workspace file keeps.
 ///
 /// The Files and Changes panel is a column of its own or a share of the column

@@ -724,6 +724,8 @@ pub struct TerminalWindow {
     /// The vertical group inside that column: the sidebar above, the Files
     /// panel below it.
     pub(crate) column_resize: Entity<ResizableState>,
+    workspace_focus: gpui_kit::FocusHandle,
+    pub(crate) files_panel_focus: gpui_kit::FocusHandle,
     pub(crate) scroll: ScrollHandle,
     /// The window's tooltips: what a trigger waited for, and what it wears.
     pub(crate) tooltips: Entity<Tooltips>,
@@ -903,6 +905,8 @@ impl TerminalWindow {
             resize: cx.new(|_| ResizableState::default()),
             merged_resize: cx.new(|_| ResizableState::default()),
             column_resize: cx.new(|_| ResizableState::default()),
+            workspace_focus: cx.focus_handle(),
+            files_panel_focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             tooltips: cx.new(Tooltips::new),
             files_scroll: ScrollHandle::new(),
@@ -1190,6 +1194,42 @@ impl TerminalWindow {
         cx.notify();
     }
 
+    pub(crate) fn hide_files_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigation.files_panel_visible = false;
+        self.reset_panel_sizes(cx);
+        self.focus_terminal_without_central_view(window, cx);
+        // A focused control can disappear with the panel. Keep window shortcuts
+        // reachable without taking focus from a document or diff.
+        if window.focused(cx).is_none() || self.files_panel_focus.contains_focused(window, cx) {
+            self.workspace_focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn all_panels_visible(&self) -> bool {
+        self.navigation.panels_visible && self.navigation.files_panel_visible
+    }
+
+    pub(crate) fn toggle_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let show = !self.all_panels_visible();
+        self.navigation.panels_visible = show;
+        if show && !self.navigation.files_panel_visible {
+            self.navigation.files_panel_visible = true;
+            self.reset_panel_sizes(cx);
+        }
+        self.focus_terminal_without_central_view(window, cx);
+        cx.notify();
+    }
+
+    fn focus_terminal_without_central_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_document.is_none()
+            && self.document_target.is_none()
+            && self.open_diff.is_none()
+        {
+            self.focus_terminal(window, cx);
+        }
+    }
+
     /// Draw the panels at the sizes the navigation holds.
     ///
     /// A resizable group remembers the size it measured, so a size that
@@ -1216,6 +1256,9 @@ impl TerminalWindow {
     /// slots without regard for the limits the panels declare, so the size it
     /// holds can be one the panel may not take.
     fn record_panel_widths(&mut self, cx: &mut Context<Self>) {
+        if self.injected || !self.navigation.panels_visible {
+            return;
+        }
         let (sidebar, panel) = match self.navigation.panel_layout {
             PanelLayout::Side => {
                 let sizes = self.resize.read(cx).sizes();
@@ -3738,13 +3781,8 @@ impl TerminalWindow {
         cx.stop_propagation();
         match shortcut {
             Shortcut::Panels => {
-                self.navigation.panels_visible = !self.navigation.panels_visible;
-                if self.open_document.is_none()
-                    && self.document_target.is_none()
-                    && self.open_diff.is_none()
-                {
-                    self.focus_terminal(window, cx);
-                }
+                self.toggle_panels(window, cx);
+                return;
             }
             Shortcut::Terminal => {
                 if let Some(id) = self
@@ -3893,7 +3931,10 @@ impl Render for TerminalWindow {
             .into_any_element();
         let content = if !self.injected && self.navigation.panels_visible {
             let sidebar = self.sidebar(window, cx);
-            let inspector = self.files_inspector(window, cx);
+            let inspector = self
+                .navigation
+                .files_panel_visible
+                .then(|| self.files_inspector(window, cx));
             // The panels take the room the title bar leaves, and not the whole
             // window: a group sized to the window is a group that hangs a
             // title bar's height below the window's edge, and a panel whose
@@ -3917,13 +3958,15 @@ impl Render for TerminalWindow {
                                     .child(sidebar),
                             )
                             .child(resizable_panel().child(body))
-                            .child(
-                                resizable_panel()
-                                    .flex_none()
-                                    .size(px(self.navigation.panel_width))
-                                    .size_range(px(200.)..px(480.))
-                                    .child(inspector),
-                            )
+                            .when_some(inspector, |group, inspector| {
+                                group.child(
+                                    resizable_panel()
+                                        .flex_none()
+                                        .size(px(self.navigation.panel_width))
+                                        .size_range(px(200.)..px(480.))
+                                        .child(inspector),
+                                )
+                            })
                             .on_resize(cx.listener(
                                 |app, state: &Entity<ResizableState>, _, cx| {
                                     let sizes = state.read(cx).sizes();
@@ -3960,8 +4003,9 @@ impl Render for TerminalWindow {
                                         .flex_none()
                                         .size(px(self.navigation.sidebar_width))
                                         .size_range(px(240.)..px(500.))
-                                        .child(
-                                            v_resizable("workspace-column")
+                                        .child(match inspector {
+                                            None => sidebar,
+                                            Some(inspector) => v_resizable("workspace-column")
                                                 .with_state(&self.column_resize)
                                                 .child(
                                                     resizable_panel()
@@ -3998,8 +4042,9 @@ impl Render for TerminalWindow {
                                                             }
                                                         }
                                                     },
-                                                )),
-                                        ),
+                                                ))
+                                                .into_any_element(),
+                                        }),
                                 )
                                 .child(resizable_panel().child(body))
                                 .on_resize(cx.listener(
@@ -4063,6 +4108,7 @@ impl Render for TerminalWindow {
         // is a pass-through on the ones that do not.
         div()
             .id("workspace-root")
+            .track_focus(&self.workspace_focus)
             .relative()
             .size_full()
             .flex()

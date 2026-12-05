@@ -269,8 +269,8 @@ fn inspector_tab(
                 .test_support()
                 .flex()
                 .items_center()
-                .gap(px(6.))
-                .px(px(6.))
+                .gap_1()
+                .px_1()
                 .py(px(7.))
                 .mb(px(-1.))
                 .border_b_1()
@@ -1405,6 +1405,7 @@ impl TerminalWindow {
         let mut panel = div()
             .id("inspector-panel")
             .test_support()
+            .track_focus(&self.files_panel_focus)
             .w_full()
             .min_w_0()
             .h_full()
@@ -1484,30 +1485,42 @@ impl TerminalWindow {
                     ),
             );
         }
-        // The room between the tabs and the button is the strip's own, and the
-        // button is the way from one layout to the other: the glyph it wears
-        // is the place the panel would go, not the place it is in.
-        let (glyph, label) = match layout {
+        // Move points to the destination; Hide points to the current position.
+        let (move_icon, move_label, hide_icon) = match layout {
             PanelLayout::Side => (
                 IconName::PanelBottom,
                 "Move Files and Changes below the sidebar",
+                IconName::PanelRightClose,
             ),
             PanelLayout::Below => (
                 IconName::PanelRight,
                 "Move Files and Changes to its own panel",
+                IconName::PanelBottomClose,
             ),
         };
-        tabs = tabs.child(div().flex_1().min_w(px(8.)));
-        tabs = tabs.child(
-            Button::new("inspector-layout")
-                .ghost()
-                .small()
-                .compact()
-                .icon(glyph)
-                .accessibility_label(label)
-                .resting_tooltip(label)
-                .on_click(cx.listener(|app, _, _, cx| app.toggle_panel_layout(cx))),
-        );
+        let hide_label = "Hide Files and Changes";
+        tabs = tabs
+            .child(div().flex_1().min_w_0())
+            .child(
+                Button::new("inspector-layout")
+                    .ghost()
+                    .xsmall()
+                    .compact()
+                    .icon(move_icon)
+                    .accessibility_label(move_label)
+                    .resting_tooltip(move_label)
+                    .on_click(cx.listener(|app, _, _, cx| app.toggle_panel_layout(cx))),
+            )
+            .child(
+                Button::new("inspector-hide")
+                    .ghost()
+                    .xsmall()
+                    .compact()
+                    .icon(hide_icon)
+                    .accessibility_label(hide_label)
+                    .resting_tooltip(hide_label)
+                    .on_click(cx.listener(|app, _, window, cx| app.hide_files_panel(window, cx))),
+            );
         panel = panel.child(tabs);
         if !files_tab {
             if repo.kind != RepoKind::Git {

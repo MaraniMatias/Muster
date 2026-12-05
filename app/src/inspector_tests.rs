@@ -1584,7 +1584,7 @@ fn the_changes_panel_can_choose_the_origin_before_opening_a_diff(cx: &mut TestAp
     close(&fixture, cx);
 }
 
-/// The panel's own width holds the chooser and the button that moves it.
+/// The panel's own width holds the chooser and both panel actions.
 ///
 /// The strip is the panel's width, and the panel may be as narrow as it may
 /// be drawn: a control that would not fit in the strip is one the panel's own
@@ -1604,10 +1604,12 @@ fn the_changes_panel_keeps_its_chooser_inside_its_own_width(cx: &mut TestAppCont
         let panel = window.find("inspector-panel").bounds();
         let chooser = window.find("inspector-origin-select").bounds();
         let move_panel = window.find("inspector-layout").bounds();
+        let hide_panel = window.find("inspector-hide").bounds();
         assert!(
-            move_panel.right() <= panel.right() && chooser.right() <= move_panel.left(),
-            "the strip's own controls are inside the panel: {chooser:?} {move_panel:?} \
-             against {panel:?}"
+            chooser.right() <= move_panel.left()
+                && move_panel.right() <= hide_panel.left()
+                && hide_panel.right() <= panel.right(),
+            "the strip's controls fit: {chooser:?} {move_panel:?} {hide_panel:?} in {panel:?}"
         );
     })
     .unwrap();

@@ -34,6 +34,7 @@ pub(crate) struct Navigation {
     pub column_sidebar_share: f32,
     pub review_storage: ReviewStorage,
     pub panels_visible: bool,
+    pub files_panel_visible: bool,
     /// Where the Files and Changes panel sits: its own column, or under the
     /// sidebar in the sidebar's own column.
     pub panel_layout: PanelLayout,
@@ -46,6 +47,7 @@ impl Navigation {
             panel_width: 280.,
             column_sidebar_share: 0.6,
             panels_visible: true,
+            files_panel_visible: true,
             panel_layout: PanelLayout::default(),
             ..Self::default()
         }
