@@ -141,6 +141,16 @@ as the release left it and the run is dispatched again against the same
 commit. It refuses a version the manifest and the lock file do not carry, and
 a tag that already exists.
 
+After the workflow succeeds, verify the published GitHub release and its assets.
+Then remove the local build artifacts and confirm the checkout is clean:
+
+```sh
+rm -rf target
+git status --short --branch
+```
+
+`target/` is generated build output; remove it only after publication is verified.
+
 Publication must be dispatched from `main`, for a commit on `main`, and the new
 tag must equal the manifest/lock version. Supported policy is `v0.minor.patch`
 or `v1.minor.patch`, the second with an optional `-rc.N`. The final `v1.0.0`
