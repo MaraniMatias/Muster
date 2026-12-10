@@ -482,6 +482,80 @@ fn every_preference_has_a_row_and_nothing_else_does(cx: &mut TestAppContext) {
     dispose(&panel.fixture, cx);
 }
 
+/// The shortcut reference is read-only content of Interface, with labels for this platform.
+#[gpui_kit::test]
+fn keyboard_shortcuts_are_listed_in_interface_with_platform_labels(cx: &mut TestAppContext) {
+    let panel = open_panel(cx);
+    assert_eq!(
+        selected_section(cx, &panel),
+        0,
+        "the shortcut reference belongs to Interface"
+    );
+    let expected = if cfg!(target_os = "macos") {
+        [
+            (
+                "settings-shortcut-command-palette",
+                "Open command palette — ⌘⇧P",
+            ),
+            ("settings-shortcut-toggle-panels", "Toggle panels — ⌘/"),
+            ("settings-shortcut-new-terminal", "New terminal — ⌘N"),
+            (
+                "settings-shortcut-focus-terminal",
+                "Focus terminal — ⌘⇧Escape. When a terminal is visible.",
+            ),
+            (
+                "settings-shortcut-save-document",
+                "Save document edits — ⌘S. Only when the document has unsaved edits.",
+            ),
+            (
+                "settings-shortcut-save-review",
+                "Save review note — ⌘Return. When the review composer is focused.",
+            ),
+        ]
+    } else {
+        [
+            (
+                "settings-shortcut-command-palette",
+                "Open command palette — Ctrl+Shift+P",
+            ),
+            ("settings-shortcut-toggle-panels", "Toggle panels — Ctrl+/"),
+            ("settings-shortcut-new-terminal", "New terminal — Ctrl+N"),
+            (
+                "settings-shortcut-focus-terminal",
+                "Focus terminal — Ctrl+Shift+Escape. When a terminal is visible.",
+            ),
+            (
+                "settings-shortcut-save-document",
+                "Save document edits — Ctrl+S. Only when the document has unsaved edits.",
+            ),
+            (
+                "settings-shortcut-save-review",
+                "Save review note — Ctrl+Return. When the review composer is focused.",
+            ),
+        ]
+    };
+
+    cx.update_window(panel.fixture.handle, |_, window, _| {
+        let shortcuts = window.find("settings-shortcuts");
+        assert!(shortcuts.visible());
+        assert_eq!(shortcuts.label(), Some("Keyboard shortcuts"));
+        for (id, expected_label) in expected {
+            assert_eq!(window.find(id).label(), Some(expected_label), "{id}");
+        }
+    })
+    .unwrap();
+
+    select_section(cx, &panel, 1);
+    cx.update_window(panel.fixture.handle, |_, window, _| {
+        assert!(
+            window.try_find("settings-shortcuts").is_none(),
+            "the shortcut reference is not a fifth settings section"
+        );
+    })
+    .unwrap();
+    dispose(&panel.fixture, cx);
+}
+
 /// The sidebar of sections stands beside the rows, not above them.
 ///
 /// The panel is a card with the sections on the left and the rows of the one

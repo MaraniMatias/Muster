@@ -40,6 +40,7 @@ use gpui_kit::component::{
     dialog::{Dialog, DialogFooter},
     input::{Input, InputState},
     select::{Select, SelectEvent, SelectState},
+    text::TextView,
     Disableable, IndexPath, Sizable,
 };
 use gpui_kit::{
@@ -403,6 +404,135 @@ fn settings_actions(
                 .gap(px(8.))
                 .justify_end()
                 .children(actions),
+        )
+        .into_any_element()
+}
+
+#[cfg(target_os = "macos")]
+const APP_SHORTCUT_MODIFIER: &str = "⌘";
+#[cfg(not(target_os = "macos"))]
+const APP_SHORTCUT_MODIFIER: &str = "Ctrl+";
+
+/// A read-only shortcut row: both labels are selectable text, not controls.
+fn settings_shortcut_row(
+    id: &'static str,
+    action: &'static str,
+    shortcut: String,
+    description: Option<&'static str>,
+    roles: Roles,
+) -> AnyElement {
+    let accessible_name = match description {
+        Some(description) => format!("{action} — {shortcut}. {description}"),
+        None => format!("{action} — {shortcut}"),
+    };
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(accessible_name)
+        .flex()
+        .items_start()
+        .justify_between()
+        .gap_3()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    TextView::markdown(format!("{id}-action"), action)
+                        .selectable(true)
+                        .text_size(px(12.))
+                        .text_color(roles.text),
+                )
+                .when_some(description, |text, description| {
+                    text.child(
+                        div()
+                            .mt_1()
+                            .text_size(px(11.))
+                            .line_height(px(15.))
+                            .text_color(roles.text_muted)
+                            .child(description),
+                    )
+                }),
+        )
+        .child(
+            TextView::markdown(format!("{id}-shortcut"), shortcut)
+                .selectable(true)
+                .text_size(px(12.))
+                .text_color(roles.text_muted),
+        )
+        .into_any_element()
+}
+
+/// The app shortcuts that can be read from the Interface settings section.
+fn settings_shortcuts(roles: Roles) -> AnyElement {
+    let shift = if cfg!(target_os = "macos") {
+        "⇧"
+    } else {
+        "Shift+"
+    };
+    let shortcuts = [
+        (
+            "settings-shortcut-command-palette",
+            "Open command palette",
+            format!("{APP_SHORTCUT_MODIFIER}{shift}P"),
+            None,
+        ),
+        (
+            "settings-shortcut-toggle-panels",
+            "Toggle panels",
+            format!("{APP_SHORTCUT_MODIFIER}/"),
+            None,
+        ),
+        (
+            "settings-shortcut-new-terminal",
+            "New terminal",
+            format!("{APP_SHORTCUT_MODIFIER}N"),
+            None,
+        ),
+        (
+            "settings-shortcut-focus-terminal",
+            "Focus terminal",
+            format!("{APP_SHORTCUT_MODIFIER}{shift}Escape"),
+            Some("When a terminal is visible."),
+        ),
+        (
+            "settings-shortcut-save-document",
+            "Save document edits",
+            format!("{APP_SHORTCUT_MODIFIER}S"),
+            Some("Only when the document has unsaved edits."),
+        ),
+        (
+            "settings-shortcut-save-review",
+            "Save review note",
+            format!("{APP_SHORTCUT_MODIFIER}Return"),
+            Some("When the review composer is focused."),
+        ),
+    ];
+
+    div()
+        .id("settings-shortcuts")
+        .test_support()
+        .aria_label("Keyboard shortcuts")
+        .mt_3()
+        .border_t_1()
+        .border_color(roles.border)
+        .pt_3()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(roles.text)
+                .child("Keyboard shortcuts"),
+        )
+        .children(
+            shortcuts
+                .into_iter()
+                .map(|(id, action, shortcut, description)| {
+                    settings_shortcut_row(id, action, shortcut, description, roles)
+                }),
         )
         .into_any_element()
 }
@@ -1043,6 +1173,9 @@ impl TerminalWindow {
                         .text_color(roles.status.danger_text)
                         .child(error),
                 )
+            })
+            .when(draft.selected_section == 0, |content| {
+                content.child(settings_shortcuts(roles))
             })
             .into_any_element()
     }

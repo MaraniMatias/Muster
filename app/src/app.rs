@@ -20,7 +20,7 @@ use gpui_kit::component::{
     resizable::{h_resizable, resizable_panel, v_resizable, ResizableState},
     searchable_list::SearchableVec,
     select::SelectState,
-    Disableable, TitleBar,
+    Disableable, TitleBar, WindowExt,
 };
 use gpui_kit::{
     canvas, div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context,
@@ -690,6 +690,7 @@ pub struct TerminalWindow {
     pub(crate) settings: Option<crate::settings::SettingsDraft>,
     /// Why the panel has nowhere to write, when that is what stopped it opening.
     pub(crate) settings_error: Option<String>,
+    pub(crate) command_palette: Option<crate::command_palette::OpenPalette>,
     pub(crate) owner: Arc<SessionOwner>,
     pub(crate) toasts: crate::toast::ToastStack,
     pub(crate) opening: bool,
@@ -819,6 +820,7 @@ impl TerminalWindow {
             navigation: Navigation::new(),
             settings: None,
             settings_error: None,
+            command_palette: None,
             terminals: HashMap::new(),
             diff_totals: HashMap::new(),
             diff_refresh_running: false,
@@ -3758,11 +3760,37 @@ impl TerminalWindow {
         let Some(shortcut) = shortcut(&event.keystroke) else {
             return;
         };
+        if shortcut == Shortcut::CommandPalette {
+            if !self.opening
+                && !self.closing
+                && !dialog_open
+                && self.command_palette.is_none()
+                && self.sidebar_drag.is_none()
+                && self.editing.is_none()
+                && self.settings.is_none()
+                && self.open_directory.is_none()
+                && !self.document_grammar_open
+                && self.open_crumb.is_none()
+                && self.open_repo_menu.is_none()
+                && self.review.composer.is_none()
+                && self.review.delete_confirmation.is_none()
+                && !self.review.clear_confirmation
+                && !self.review.forget_confirmation
+                && self.review.opencode_choice.is_none()
+                && !window.has_active_dialog(cx)
+                && !window.has_active_sheet(cx)
+            {
+                crate::command_palette::open(self, window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         if shortcut == Shortcut::FocusTerminal {
             let overlay_open = self.editing.is_some()
                 || self.worktree.is_some()
                 || self.worktree_removal.is_some()
-                || self.document_grammar_open;
+                || self.document_grammar_open
+                || self.command_palette.is_some();
             let terminal_focused = self
                 .terminal()
                 .is_some_and(|terminal| terminal.read(cx).focus_handle(cx).is_focused(window));
@@ -3792,7 +3820,9 @@ impl TerminalWindow {
                     self.request_terminal(&id, window, cx);
                 }
             }
-            Shortcut::FocusTerminal => unreachable!("handled before the workspace shortcuts"),
+            Shortcut::FocusTerminal | Shortcut::CommandPalette => {
+                unreachable!("handled before the workspace shortcuts")
+            }
         }
         cx.notify();
     }
@@ -4165,8 +4195,18 @@ enum Shortcut {
     Panels,
     Terminal,
     FocusTerminal,
+    CommandPalette,
 }
 fn shortcut(key: &gpui_kit::Keystroke) -> Option<Shortcut> {
+    let expected_modifiers = gpui_kit::Modifiers {
+        control: !cfg!(target_os = "macos"),
+        shift: true,
+        platform: cfg!(target_os = "macos"),
+        ..Default::default()
+    };
+    if key.key.eq_ignore_ascii_case("p") && key.modifiers == expected_modifiers {
+        return Some(Shortcut::CommandPalette);
+    }
     let app_modifier = if cfg!(target_os = "macos") {
         key.modifiers.platform && !key.modifiers.control
     } else {

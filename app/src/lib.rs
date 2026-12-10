@@ -5,6 +5,8 @@
 /// The workspace window, retained terminal registry, and native sidebar.
 pub mod app;
 
+mod command_palette;
+
 /// The About panel the macOS app menu's first item opens.
 pub mod about;
 

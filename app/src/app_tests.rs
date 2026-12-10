@@ -361,6 +361,93 @@ fn chrome_focus_shortcut_returns_to_the_terminal_without_using_tab(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn command_palette_filters_commands_and_restores_terminal_focus(cx: &mut TestAppContext) {
+    let backend = Arc::new(TerminalBackend::default());
+    let session = session(&backend, "cat");
+    let (handle, view) = open(cx, size(px(800.), px(600.)), &backend, &session);
+    cx.update_window(handle, |_, window, _| window.activate_window())
+        .unwrap();
+    settle(cx, handle);
+
+    let (plain, shortcut) = if cfg!(target_os = "macos") {
+        ("cmd-p", "cmd-shift-p")
+    } else {
+        ("ctrl-p", "ctrl-shift-p")
+    };
+    let panels = view.read_with(cx, |app, _| app.all_panels_visible());
+    let prior_focus = cx
+        .update_window(handle, |_, window, cx| {
+            let prior_focus = window.focused(cx).expect("the terminal has focus");
+            window.press(plain, cx);
+            assert!(!window.has_active_dialog(cx));
+            window.press(shortcut, cx);
+            prior_focus
+        })
+        .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.find("command").visible());
+        assert!(window.has_active_dialog(cx));
+        assert!(!prior_focus.is_focused(window));
+        window.input("no such command", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.press("enter", cx);
+        assert!(window.has_active_dialog(cx), "no result can be confirmed");
+        window.press("escape", cx);
+        assert!(
+            !window.has_active_dialog(cx),
+            "Escape closes a filtered palette"
+        );
+        assert!(prior_focus.is_focused(window), "Escape restores focus");
+        window.press(shortcut, cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.input("toggle panels", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_ne!(
+        view.read_with(cx, |app, _| app.all_panels_visible()),
+        panels
+    );
+    cx.update_window(handle, |_, window, cx| {
+        assert!(!window.has_active_dialog(cx));
+        window.press(shortcut, cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| window.input("settings", cx))
+        .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.try_find("settings-content").is_some());
+        assert!(
+            !window.has_active_dialog(cx),
+            "Settings replaces the palette"
+        );
+        window.press(shortcut, cx);
+        assert!(
+            !window.has_active_dialog(cx),
+            "the palette must not stack over Settings"
+        );
+        window.remove_window();
+    })
+    .unwrap();
+    session.close().wait().unwrap();
+}
+
+#[gpui_kit::test]
 fn a_focused_terminal_sends_a_keystroke_to_the_shell(cx: &mut TestAppContext) {
     // `cat` echoes exactly what it is sent, so what lands back in the grid
     // is the child's answer rather than a copy of what the test wrote.
