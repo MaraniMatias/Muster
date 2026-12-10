@@ -981,7 +981,7 @@ impl TerminalWindow {
         .detach();
     }
 
-    pub(super) fn request_document(
+    pub(crate) fn request_document(
         &mut self,
         repo: Repo,
         checkout: Checkout,

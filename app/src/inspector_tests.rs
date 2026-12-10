@@ -4877,6 +4877,106 @@ async fn app_quit_waits_for_dirty_document_decisions(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn quick_find_searches_only_the_active_worktree(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    let path = "src/needle.txt";
+    let (worktree, worktree_path) = add_worktree(&fixture, cx);
+    std::fs::write(fixture.root.join("parent-only.txt"), "other checkout").unwrap();
+    std::fs::create_dir(worktree_path.join("src")).unwrap();
+    std::fs::write(worktree_path.join(path), "active checkout").unwrap();
+    let (shortcut, select_all) = if cfg!(target_os = "macos") {
+        ("cmd-shift-p", "cmd-a")
+    } else {
+        ("ctrl-shift-p", "ctrl-a")
+    };
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.activate_window();
+        window.render_frame(cx);
+        window.click(
+            SharedString::from(format!("select-checkout-{worktree}")),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            fixture.view.read(cx).navigation.active_checkout.as_deref(),
+            Some(worktree.as_str())
+        );
+        window.press(shortcut, cx);
+        assert!(
+            window.has_active_dialog(cx),
+            "open the workspace command palette"
+        );
+    })
+    .unwrap();
+    cx.update_window(fixture.handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.input("find files", cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        assert!(
+            window.has_active_dialog(cx),
+            "replace the palette with the file picker"
+        );
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |window, _| {
+        window
+            .try_find("quick-find-empty")
+            .is_some_and(|element| element.label() == Some("Type a file name or path."))
+    })
+    .await;
+
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.input("parent-only", cx)
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |window, _| {
+        window
+            .try_find("quick-find-empty")
+            .is_some_and(|element| element.label() == Some("No matching files."))
+    })
+    .await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.press("enter", cx);
+        assert!(window.has_active_dialog(cx));
+        window.press(select_all, cx);
+        window.input("SRC/NEEDLE", cx);
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |window, _| {
+        window.try_find("quick-find-empty").is_none()
+    })
+    .await;
+    cx.update_window(fixture.handle, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture
+            .view
+            .read(cx)
+            .open_document
+            .as_ref()
+            .is_some_and(|(checkout, file)| checkout == &worktree && file.path() == path)
+    })
+    .await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        assert!(!window.has_active_dialog(cx))
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
 async fn command_palette_new_terminal_respects_the_document_draft(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
     let path = "draft.txt";

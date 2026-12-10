@@ -54,6 +54,9 @@ use std::{
 use crate::review::ReviewStorage;
 use crate::workspace::{checkout_id_for_path, repo_id_for_path, Checkout, Repo};
 
+mod quick_find;
+pub use quick_find::{quick_find, QuickFindResults, QuickFindSnapshot, MAX_QUICK_FIND_RESULTS};
+
 /// The largest file that can be previewed. Anything larger is refused outright.
 pub const MAX_PREVIEW_BYTES: usize = 1024 * 1024;
 /// The largest local resource read whole for a document to show. Anything larger

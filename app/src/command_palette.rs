@@ -6,13 +6,18 @@ use gpui_kit::component::{
     command::{Command, CommandItem, CommandState},
     WindowExt,
 };
-use gpui_kit::{AppContext, Context, EntityId, Modifiers, ParentElement, Subscription, Window};
+use gpui_kit::{
+    App, AppContext, Context, Entity, EntityId, Modifiers, ParentElement, Subscription, Window,
+};
 
 use crate::app::TerminalWindow;
+
+mod files;
 
 pub(crate) struct OpenPalette {
     id: EntityId,
     _escape: Subscription,
+    scan: Option<files::Scan>,
 }
 
 #[derive(Clone, Copy)]
@@ -21,13 +26,15 @@ enum PaletteAction {
     TogglePanels,
     NewTerminal,
     FocusTerminal,
+    FindFiles,
 }
 
-const ACTIONS: [(PaletteAction, &str); 4] = [
+const ACTIONS: [(PaletteAction, &str); 5] = [
     (PaletteAction::Settings, "Settings"),
     (PaletteAction::TogglePanels, "Toggle panels"),
     (PaletteAction::NewTerminal, "New terminal"),
     (PaletteAction::FocusTerminal, "Focus terminal"),
+    (PaletteAction::FindFiles, "Find files…"),
 ];
 
 fn new_terminal_checkout(app: &TerminalWindow) -> Option<&str> {
@@ -78,6 +85,7 @@ fn available_actions(app: &TerminalWindow) -> Vec<(PaletteAction, &'static str)>
             PaletteAction::Settings | PaletteAction::TogglePanels => true,
             PaletteAction::NewTerminal => new_terminal_checkout(app).is_some(),
             PaletteAction::FocusTerminal => terminal_is_visible(app),
+            PaletteAction::FindFiles => files::active_source(app).is_some(),
         })
         .collect()
 }
@@ -108,6 +116,73 @@ pub(crate) fn open(
     let actions = Rc::new(available_actions(app));
     let state = cx.new(|cx| CommandState::new(window, cx));
     let id = state.entity_id();
+    let view = cx.weak_entity();
+    open_search_dialog(app, window, cx, state, "Commands", move |state, _, _| {
+        let view = view.clone();
+        let actions = actions.clone();
+        Command::new(state)
+            .placeholder("Search commands…")
+            .bordered(false)
+            .items(
+                actions
+                    .iter()
+                    .map(|&(_, label)| CommandItem::new().label(label)),
+            )
+            .on_confirm(move |index, window, cx| {
+                let Some(&(action, _)) = actions.get(index.row) else {
+                    return;
+                };
+                let _ = view.update(cx, |app, cx| {
+                    if let PaletteAction::FindFiles = action {
+                        if let Some((repo, checkout)) = files::active_source(app) {
+                            let (repo, checkout) = (repo.clone(), checkout.clone());
+                            if dismiss(app, id, window, cx) {
+                                files::open(app, repo, checkout, window, cx);
+                            }
+                        }
+                        return;
+                    }
+                    let checkout = match action {
+                        PaletteAction::NewTerminal => {
+                            let Some(checkout) = new_terminal_checkout(app) else {
+                                return;
+                            };
+                            Some(checkout.to_owned())
+                        }
+                        PaletteAction::FocusTerminal if !terminal_is_visible(app) => return,
+                        _ => None,
+                    };
+                    if !dismiss(app, id, window, cx) {
+                        return;
+                    }
+                    match action {
+                        PaletteAction::Settings => app.open_settings(window, cx),
+                        PaletteAction::TogglePanels => app.toggle_panels(window, cx),
+                        PaletteAction::NewTerminal => {
+                            if let Some(checkout) = checkout {
+                                app.request_terminal(&checkout, window, cx);
+                            }
+                        }
+                        PaletteAction::FocusTerminal => {
+                            app.focus_terminal(window, cx);
+                            cx.notify();
+                        }
+                        PaletteAction::FindFiles => unreachable!("handled before dismissal"),
+                    }
+                });
+            })
+    });
+}
+
+fn open_search_dialog(
+    app: &mut TerminalWindow,
+    window: &mut Window,
+    cx: &mut Context<TerminalWindow>,
+    state: Entity<CommandState>,
+    title: &'static str,
+    command: impl Fn(&Entity<CommandState>, &mut Window, &mut App) -> Command + 'static,
+) {
+    let id = state.entity_id();
     let handle = window.window_handle();
     let view = cx.weak_entity();
     let escape_view = view.clone();
@@ -128,17 +203,18 @@ pub(crate) fn open(
     app.command_palette = Some(OpenPalette {
         id,
         _escape: escape,
+        scan: None,
     });
 
+    let command = Rc::new(command);
     let focus_search = Rc::new(Cell::new(true));
     window.open_dialog(cx, move |dialog, _, _| {
         let state = state.clone();
         let focus_search = focus_search.clone();
-        let actions = actions.clone();
-        let view = view.clone();
+        let command = command.clone();
         let close_view = view.clone();
         dialog
-            .title("Commands")
+            .title(title)
             .overlay_closable(false)
             .content(move |content, window, cx| {
                 if focus_search.replace(false) {
@@ -147,53 +223,7 @@ pub(crate) fn open(
                         search.update(cx, |state, cx| state.focus(window, cx));
                     });
                 }
-                let view = view.clone();
-                let actions = actions.clone();
-                content.child(
-                    Command::new(&state)
-                        .placeholder("Search commands…")
-                        .bordered(false)
-                        .items(
-                            actions
-                                .iter()
-                                .map(|&(_, label)| CommandItem::new().label(label)),
-                        )
-                        .on_confirm(move |index, window, cx| {
-                            let Some(&(action, _)) = actions.get(index.row) else {
-                                return;
-                            };
-                            let _ = view.update(cx, |app, cx| {
-                                let checkout = match action {
-                                    PaletteAction::NewTerminal => {
-                                        let Some(checkout) = new_terminal_checkout(app) else {
-                                            return;
-                                        };
-                                        Some(checkout.to_owned())
-                                    }
-                                    PaletteAction::FocusTerminal if !terminal_is_visible(app) => {
-                                        return;
-                                    }
-                                    _ => None,
-                                };
-                                if !dismiss(app, id, window, cx) {
-                                    return;
-                                }
-                                match action {
-                                    PaletteAction::Settings => app.open_settings(window, cx),
-                                    PaletteAction::TogglePanels => app.toggle_panels(window, cx),
-                                    PaletteAction::NewTerminal => {
-                                        if let Some(checkout) = checkout {
-                                            app.request_terminal(&checkout, window, cx);
-                                        }
-                                    }
-                                    PaletteAction::FocusTerminal => {
-                                        app.focus_terminal(window, cx);
-                                        cx.notify();
-                                    }
-                                }
-                            });
-                        }),
-                )
+                content.child(command(&state, window, cx))
             })
             .on_close(move |_, _, cx| {
                 let _ = close_view.update(cx, |app, _| {
