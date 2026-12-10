@@ -335,7 +335,7 @@ pub(crate) fn change_marker(status: &str) -> String {
 ///
 /// The key names the row: an element id is a window-wide identity, so a letter
 /// alone would put the same id on every modified row in the list.
-fn status_chip(key: &str, marker: &str, roles: Roles) -> impl IntoElement {
+fn status_chip(key: &str, marker: &str, roles: Roles) -> impl IntoElement + use<> {
     div()
         .id(format!("row-{key}-status"))
         .test_support()
@@ -350,7 +350,7 @@ fn count_chips(
     key: &str,
     (added, removed): (Option<u64>, Option<u64>),
     roles: Roles,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     let count = |kind: &str, text: String, ink: gpui_kit::Hsla| {
         div()
             .id(format!("row-{key}-{kind}"))
@@ -1118,10 +1118,10 @@ impl TerminalWindow {
                             .retain(|(owner, path)| owner != &key || paths.contains(path.as_str()));
                         app.accept_git_status(&key, status);
                         app.prune_diff_cache();
-                        if let Some((owner, Some(path))) = app.open_diff.clone() {
-                            if owner == key {
-                                app.queue_file_diff(&owner, &path, true, cx);
-                            }
+                        if let Some((owner, Some(path))) = app.open_diff.clone()
+                            && owner == key
+                        {
+                            app.queue_file_diff(&owner, &path, true, cx);
                         }
                         // An expanded row only draws inside the central change
                         // set, so its diff is only worth reading there. Asking

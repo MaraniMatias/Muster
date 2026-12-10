@@ -922,12 +922,11 @@ impl TerminalWindow {
             );
             // One store read catches newly flushed deliveries in every checkout,
             // not only the diff on screen. History remains in the round store.
-            if changed {
-                if let Ok(rounds) =
+            if changed
+                && let Ok(rounds) =
                     RoundStore::open(&home).and_then(|store| store.eligible_dispatched())
-                {
-                    delivered.extend(rounds);
-                }
+            {
+                delivered.extend(rounds);
             }
             RoundMaintenance {
                 changed,

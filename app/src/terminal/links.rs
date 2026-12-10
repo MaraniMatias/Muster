@@ -127,16 +127,16 @@ fn spans(chars: &[char]) -> Vec<(usize, usize)> {
     let mut index = 0;
     while index < chars.len() {
         let quote = chars[index];
-        if quote == '"' || quote == '\'' {
-            if let Some(close) = (index + 1..chars.len()).find(|at| chars[*at] == quote) {
-                // The name is what is between the quotes.
-                spans.push((index + 1, close));
-                for mark in quoted.iter_mut().take(close + 1).skip(index) {
-                    *mark = true;
-                }
-                index = close + 1;
-                continue;
+        if (quote == '"' || quote == '\'')
+            && let Some(close) = (index + 1..chars.len()).find(|at| chars[*at] == quote)
+        {
+            // The name is what is between the quotes.
+            spans.push((index + 1, close));
+            for mark in quoted.iter_mut().take(close + 1).skip(index) {
+                *mark = true;
             }
+            index = close + 1;
+            continue;
         }
         index += 1;
     }

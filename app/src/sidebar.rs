@@ -304,15 +304,14 @@ impl TerminalWindow {
                 .document_view
                 .as_ref()
                 .is_some_and(|view| view.is_dirty())
+            && let Some((_, path)) = document.filter(|(id, _)| id.as_str() == checkout)
         {
-            if let Some((_, path)) = document.filter(|(id, _)| id.as_str() == checkout) {
-                items.push(OpenItem {
-                    checkout_id: checkout.to_owned(),
-                    kind: OpenKind::Document,
-                    path: path.to_owned(),
-                    count: 1,
-                });
-            }
+            items.push(OpenItem {
+                checkout_id: checkout.to_owned(),
+                kind: OpenKind::Document,
+                path: path.to_owned(),
+                count: 1,
+            });
         }
         items.extend(
             self.review
@@ -601,7 +600,7 @@ impl TerminalWindow {
         &self,
         id: String,
         view: gpui_kit::WeakEntity<Self>,
-    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu {
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
         let repo = self
             .navigation
             .repos
@@ -681,7 +680,7 @@ impl TerminalWindow {
         &self,
         id: String,
         view: gpui_kit::WeakEntity<Self>,
-    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu {
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
         let session = self.navigation.session(&id).expect("drawn session");
         let source = session.checkout_id.clone();
         let sessions = &self
@@ -1449,19 +1448,18 @@ impl TerminalWindow {
                 }
                 if folded || (checkout.is_missing && checkout.sessions.is_empty()) {
                     rows.push(row.into_any_element());
-                    if folded_append_marker {
-                        if let Some(SidebarDropTarget::Terminal { checkout_id, index }) = self
+                    if folded_append_marker
+                        && let Some(SidebarDropTarget::Terminal { checkout_id, index }) = self
                             .sidebar_drag
                             .as_ref()
                             .and_then(|drag| drag.target.clone())
-                        {
-                            rows.push(sidebar_drop_marker(
-                                cx,
-                                checkout_id,
-                                index,
-                                drag_rows.clone(),
-                            ));
-                        }
+                    {
+                        rows.push(sidebar_drop_marker(
+                            cx,
+                            checkout_id,
+                            index,
+                            drag_rows.clone(),
+                        ));
                     }
                     continue;
                 }
@@ -1840,19 +1838,18 @@ impl TerminalWindow {
                                             == self.sidebar_drop_slot(&checkout.id, session_index))
                             })
                     });
-                    if marker_before {
-                        if let Some(SidebarDropTarget::Terminal { checkout_id, index }) = self
+                    if marker_before
+                        && let Some(SidebarDropTarget::Terminal { checkout_id, index }) = self
                             .sidebar_drag
                             .as_ref()
                             .and_then(|drag| drag.target.clone())
-                        {
-                            checkout_children.push(sidebar_drop_marker(
-                                cx,
-                                checkout_id,
-                                index,
-                                drag_rows.clone(),
-                            ));
-                        }
+                    {
+                        checkout_children.push(sidebar_drop_marker(
+                            cx,
+                            checkout_id,
+                            index,
+                            drag_rows.clone(),
+                        ));
                     }
                     checkout_children.push(
                         row.when(
@@ -2149,19 +2146,18 @@ impl TerminalWindow {
                                     ))
                         })
                 });
-                if append_marker {
-                    if let Some(SidebarDropTarget::Terminal { checkout_id, index }) = self
+                if append_marker
+                    && let Some(SidebarDropTarget::Terminal { checkout_id, index }) = self
                         .sidebar_drag
                         .as_ref()
                         .and_then(|drag| drag.target.clone())
-                    {
-                        checkout_children.push(sidebar_drop_marker(
-                            cx,
-                            checkout_id,
-                            index,
-                            drag_rows.clone(),
-                        ));
-                    }
+                {
+                    checkout_children.push(sidebar_drop_marker(
+                        cx,
+                        checkout_id,
+                        index,
+                        drag_rows.clone(),
+                    ));
                 }
                 // Centred across the panel rather than on the terminal rows'
                 // glyph axis: it is the one row in a group that is not about one
@@ -2247,8 +2243,7 @@ impl TerminalWindow {
                 let name = match &drag.kind {
                     SidebarDragKind::Terminal { session_id, .. } => {
                         let session = self.navigation.session(session_id)?;
-                        let title = self
-                            .terminals
+                        self.terminals
                             .get(&session.id)
                             .map(|terminal| {
                                 let status = terminal.shell.session.status();
@@ -2261,8 +2256,7 @@ impl TerminalWindow {
                                     terminal.shell.session.title().as_deref(),
                                 )
                             })
-                            .unwrap_or_else(|| session.name.clone());
-                        title
+                            .unwrap_or_else(|| session.name.clone())
                     }
                     SidebarDragKind::Workdir { repo_id } => self
                         .navigation

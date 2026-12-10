@@ -1,7 +1,7 @@
 [package]
 name = "muster-core"
 version = "0.2.0"
-edition = "2021"
+edition = "2024"
 rust-version = "1.100.0"
 publish = false
 description = "Muster's backend: PTY processes, Git, checkout files, persistence and agent integrations. No GUI dependencies."

@@ -51,11 +51,12 @@ pub(crate) struct ToastStack {
 
 impl ToastStack {
     fn push(&mut self, message: String, level: Level) -> (u64, u64) {
-        if let Some(newest) = self.items.last_mut() {
-            if newest.message == message && newest.level == level {
-                newest.generation += 1;
-                return (newest.id, newest.generation);
-            }
+        if let Some(newest) = self.items.last_mut()
+            && newest.message == message
+            && newest.level == level
+        {
+            newest.generation += 1;
+            return (newest.id, newest.generation);
         }
 
         self.next_id += 1;

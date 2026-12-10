@@ -1671,17 +1671,17 @@ impl TerminalSession {
                         // bytes wait in the line discipline for it.
                         shared.start_child(&backend, &id).ok();
                         let result = backend.write(&id, bytes);
-                        if let Err(error) = &result {
-                            if !shared.closing.load(Ordering::Acquire) {
-                                shared
-                                    .protocol_error
-                                    .lock()
-                                    .expect("terminal protocol error poisoned")
-                                    .get_or_insert_with(|| {
-                                        format!("terminal PTY write failed: {error}")
-                                    });
-                                wake.signal();
-                            }
+                        if let Err(error) = &result
+                            && !shared.closing.load(Ordering::Acquire)
+                        {
+                            shared
+                                .protocol_error
+                                .lock()
+                                .expect("terminal protocol error poisoned")
+                                .get_or_insert_with(|| {
+                                    format!("terminal PTY write failed: {error}")
+                                });
+                            wake.signal();
                         }
                         result
                     }

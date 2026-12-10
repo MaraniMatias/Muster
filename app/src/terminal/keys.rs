@@ -173,10 +173,10 @@ fn encode_press(press: &KeyPress, modes: &TerminalModes) -> Option<Vec<u8>> {
         Key::F(number) => match number {
             1..=4 => {
                 let final_byte = ['P', 'Q', 'R', 'S'][(number - 1) as usize];
-                if modes.disambiguate_esc_codes {
-                    if let Some(modifier) = modifier {
-                        return Some(csi(&negotiated_parameters(Some(modifier)), final_byte));
-                    }
+                if modes.disambiguate_esc_codes
+                    && let Some(modifier) = modifier
+                {
+                    return Some(csi(&negotiated_parameters(Some(modifier)), final_byte));
                 }
                 Some(if modes.app_keypad {
                     format!("\x1bO{final_byte}").into_bytes()

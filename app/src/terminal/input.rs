@@ -99,10 +99,12 @@ pub fn press(keystroke: &Keystroke) -> Input {
     //
     // Ctrl with Option is not that: Ctrl is a modifier the child reads as a
     // control code, and macOS spells no character behind both.
-    if cfg!(target_os = "macos") && modifiers.alt && !modifiers.control {
-        if let Some(text) = produced(keystroke) {
-            return Input::Text(text);
-        }
+    if cfg!(target_os = "macos")
+        && modifiers.alt
+        && !modifiers.control
+        && let Some(text) = produced(keystroke)
+    {
+        return Input::Text(text);
     }
 
     let (key, text) = match named_key(&keystroke.key) {

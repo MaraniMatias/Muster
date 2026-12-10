@@ -112,17 +112,17 @@ pub fn parse_program_status(data: &str) -> Option<PiProgramStatus> {
     }
     // A program that names itself is naming itself: a status from anything
     // other than Pi is not a status about Pi.
-    if let Some((_, app)) = fields.iter().find(|(key, _)| *key == "app") {
-        if !muster_core::pi::is_pi(app) {
-            return None;
-        }
+    if let Some((_, app)) = fields.iter().find(|(key, _)| *key == "app")
+        && !muster_core::pi::is_pi(app)
+    {
+        return None;
     }
     // A kind is what a blocked turn is waiting for, and it means nothing
     // without the block.
-    if let Some((_, kind)) = fields.iter().find(|(key, _)| *key == "kind") {
-        if state != "blocked" || !KINDS.contains(kind) {
-            return None;
-        }
+    if let Some((_, kind)) = fields.iter().find(|(key, _)| *key == "kind")
+        && (state != "blocked" || !KINDS.contains(kind))
+    {
+        return None;
     }
     // The message is read for its shape and not for its content: it is a
     // blob Pi attaches, and the only thing this needs to know about it is

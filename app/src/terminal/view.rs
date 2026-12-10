@@ -1238,14 +1238,14 @@ impl TerminalView {
             // path or a page stays a click that selects nothing. Terminal output
             // is not the person's own text, so nothing in a build log opens a
             // browser on its own.
-            if event.modifiers.control || event.modifiers.platform {
-                if let Some(target) = self.link_at(point) {
-                    cx.emit(target);
-                    self.reset_blink();
-                    cx.notify();
-                    cx.stop_propagation();
-                    return;
-                }
+            if (event.modifiers.control || event.modifiers.platform)
+                && let Some(target) = self.link_at(point)
+            {
+                cx.emit(target);
+                self.reset_blink();
+                cx.notify();
+                cx.stop_propagation();
+                return;
             }
             let now = std::time::Instant::now();
             self.click_count = self
@@ -1365,11 +1365,11 @@ impl TerminalView {
         outside: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Some(button) = mouse_button(event.button) {
-            if std::mem::take(&mut self.mouse_buttons[button as usize]) {
-                self.report_mouse(event.position, button, true, false, event.modifiers);
-                cx.stop_propagation();
-            }
+        if let Some(button) = mouse_button(event.button)
+            && std::mem::take(&mut self.mouse_buttons[button as usize])
+        {
+            self.report_mouse(event.position, button, true, false, event.modifiers);
+            cx.stop_propagation();
         }
         if event.button != MouseButton::Left {
             return;
@@ -1383,10 +1383,11 @@ impl TerminalView {
                 self.copy_selection(cx);
             } else {
                 self.session.clear_selection();
-                if !outside && !self.modified_click {
-                    if let Err(error) = self.session.move_caret_to(point.0, point.1) {
-                        self.refuse("Prompt movement was refused", &error, cx);
-                    }
+                if !outside
+                    && !self.modified_click
+                    && let Err(error) = self.session.move_caret_to(point.0, point.1)
+                {
+                    self.refuse("Prompt movement was refused", &error, cx);
                 }
             }
             cx.stop_propagation();
@@ -1637,87 +1638,82 @@ impl Frame {
         }
         paint_graphics(bounds, snapshot, cell, 0..i32::MAX, window);
         // Images above text still belong below the caret.
-        if !snapshot.graphics.is_empty() {
-            if let Some((row, col)) = cursor {
-                if let Some(source) = snapshot.rows.get(row).and_then(|r| r.cells.get(col)) {
-                    let span = Bounds {
-                        origin: point(
-                            bounds.origin.x + col as f32 * cell.width,
-                            bounds.origin.y + row as f32 * cell.height,
-                        ),
-                        size: gpui_kit::size(source.width.max(1) as f32 * cell.width, cell.height),
-                    };
-                    let text: String = std::iter::once(source.c)
-                        .chain(source.zerowidth.iter().copied())
-                        .collect();
-                    self.paint_text_run(
-                        TextRun {
-                            bounds: span,
-                            cell: source,
-                            text: &text,
-                            at_cursor: true,
-                            selected: false,
-                        },
-                        snapshot,
-                        focus,
-                        window,
-                        cx,
-                    );
-                    paint_cursor(
-                        span,
-                        snapshot.cursor.shape,
-                        focus,
-                        snapshot.cursor.color.unwrap_or(self.palette.cursor),
-                        window,
-                    );
-                }
-            }
+        if !snapshot.graphics.is_empty()
+            && let Some((row, col)) = cursor
+            && let Some(source) = snapshot.rows.get(row).and_then(|r| r.cells.get(col))
+        {
+            let span = Bounds {
+                origin: point(
+                    bounds.origin.x + col as f32 * cell.width,
+                    bounds.origin.y + row as f32 * cell.height,
+                ),
+                size: gpui_kit::size(source.width.max(1) as f32 * cell.width, cell.height),
+            };
+            let text: String = std::iter::once(source.c)
+                .chain(source.zerowidth.iter().copied())
+                .collect();
+            self.paint_text_run(
+                TextRun {
+                    bounds: span,
+                    cell: source,
+                    text: &text,
+                    at_cursor: true,
+                    selected: false,
+                },
+                snapshot,
+                focus,
+                window,
+                cx,
+            );
+            paint_cursor(
+                span,
+                snapshot.cursor.shape,
+                focus,
+                snapshot.cursor.color.unwrap_or(self.palette.cursor),
+                window,
+            );
         }
         self.paint_scrollbar(bounds, snapshot, rows, window, cx);
-        if !composition.is_empty() {
-            if let Some((row, col)) = cursor {
-                if let (Some(source), Some(width_columns)) = (
-                    snapshot.rows.get(row).and_then(|r| r.cells.get(col)),
-                    composition_columns(columns as usize, col, composition),
-                ) {
-                    let mut source = source.clone();
-                    source.underline = true;
-                    source.inverse = false;
-                    let span = Bounds {
-                        origin: point(
-                            bounds.origin.x + cell.width * col as f32,
-                            bounds.origin.y + cell.height * row as f32,
-                        ),
-                        size: gpui_kit::size(cell.width * width_columns as f32, cell.height),
-                    };
-                    window.with_content_mask(
-                        Some(gpui_kit::ContentMask { bounds: span }),
-                        |window| {
-                            window.paint_quad(quad(
-                                span,
-                                px(0.0),
-                                self.palette.background(source.bg),
-                                px(0.0),
-                                gpui_kit::transparent_black(),
-                                Default::default(),
-                            ));
-                            self.paint_text_run(
-                                TextRun {
-                                    bounds: span,
-                                    cell: &source,
-                                    text: composition,
-                                    at_cursor: false,
-                                    selected: false,
-                                },
-                                snapshot,
-                                focus,
-                                window,
-                                cx,
-                            );
-                        },
-                    );
-                }
-            }
+        if !composition.is_empty()
+            && let Some((row, col)) = cursor
+            && let (Some(source), Some(width_columns)) = (
+                snapshot.rows.get(row).and_then(|r| r.cells.get(col)),
+                composition_columns(columns as usize, col, composition),
+            )
+        {
+            let mut source = source.clone();
+            source.underline = true;
+            source.inverse = false;
+            let span = Bounds {
+                origin: point(
+                    bounds.origin.x + cell.width * col as f32,
+                    bounds.origin.y + cell.height * row as f32,
+                ),
+                size: gpui_kit::size(cell.width * width_columns as f32, cell.height),
+            };
+            window.with_content_mask(Some(gpui_kit::ContentMask { bounds: span }), |window| {
+                window.paint_quad(quad(
+                    span,
+                    px(0.0),
+                    self.palette.background(source.bg),
+                    px(0.0),
+                    gpui_kit::transparent_black(),
+                    Default::default(),
+                ));
+                self.paint_text_run(
+                    TextRun {
+                        bounds: span,
+                        cell: &source,
+                        text: composition,
+                        at_cursor: false,
+                        selected: false,
+                    },
+                    snapshot,
+                    focus,
+                    window,
+                    cx,
+                );
+            });
         }
     }
 
@@ -1878,14 +1874,15 @@ impl Frame {
         // face draws across its whole line box -- fills the cell it is in.
         let paint_height = shaped.ascent + shaped.descent;
         let paint_origin = point(bounds.origin.x, bounds.origin.y);
-        if let Err(error) = shaped.paint(
+        let paint_result = shaped.paint(
             paint_origin,
             paint_height,
             TextAlign::Left,
             None,
             window,
             cx,
-        ) {
+        );
+        if let Err(error) = paint_result {
             log::warn!("muster: a text run was not painted: {error}");
         }
     }
@@ -1968,14 +1965,15 @@ fn paint_graphics(
             continue;
         }
         if let Some((visible, image_bounds)) = graphic_bounds(viewport, graphic, cell) {
-            if let Err(error) = window.paint_image(
+            let paint_result = window.paint_image(
                 visible,
                 image_bounds,
                 Default::default(),
                 Arc::clone(&graphic.image),
                 0,
                 false,
-            ) {
+            );
+            if let Err(error) = paint_result {
                 log::warn!("muster: terminal image could not be painted: {error}");
             }
         }

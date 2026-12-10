@@ -164,14 +164,14 @@ fn work_targets(name: &str, input: &serde_json::Value, origin: &Path) -> Vec<Pat
         .and_then(resolve)
         .into_iter()
         .collect();
-    if name == "lean-ctx.ctx_patch" {
-        if let Some(ops) = input["ops"].as_array() {
-            paths.extend(
-                ops.iter()
-                    .filter_map(|op| op["path"].as_str())
-                    .filter_map(resolve),
-            );
-        }
+    if name == "lean-ctx.ctx_patch"
+        && let Some(ops) = input["ops"].as_array()
+    {
+        paths.extend(
+            ops.iter()
+                .filter_map(|op| op["path"].as_str())
+                .filter_map(resolve),
+        );
     }
     paths
 }

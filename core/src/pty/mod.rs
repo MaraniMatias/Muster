@@ -681,13 +681,13 @@ fn terminate_session_with(
         .child
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if process.exit_code.is_none() {
-        if let Some(child) = process.child.as_mut() {
-            match child.try_wait() {
-                Ok(Some(status)) => process.exit_code = Some(status.exit_code()),
-                Ok(None) => {}
-                Err(error) => log::warn!("could not inspect terminal {id} before closing: {error}"),
-            }
+    if process.exit_code.is_none()
+        && let Some(child) = process.child.as_mut()
+    {
+        match child.try_wait() {
+            Ok(Some(status)) => process.exit_code = Some(status.exit_code()),
+            Ok(None) => {}
+            Err(error) => log::warn!("could not inspect terminal {id} before closing: {error}"),
         }
     }
 
@@ -702,10 +702,10 @@ fn terminate_session_with(
         ) {
             log::warn!("terminal {id} foreground TERM deferred: {error}");
         }
-        if process.exit_code.is_none() {
-            if let Err(error) = signal_shell_group(session, libc::SIGTERM, id) {
-                log::warn!("terminal {id} shell TERM failed; child kill remains armed: {error}");
-            }
+        if process.exit_code.is_none()
+            && let Err(error) = signal_shell_group(session, libc::SIGTERM, id)
+        {
+            log::warn!("terminal {id} shell TERM failed; child kill remains armed: {error}");
         }
     }
     #[cfg(not(unix))]
@@ -717,10 +717,10 @@ fn terminate_session_with(
         }
     }
 
-    if process.exit_code.is_none() {
-        if let Err(error) = wait_for_exit(&mut process, TERMINATE_GRACE) {
-            log::warn!("could not inspect terminal {id} during graceful close: {error}");
-        }
+    if process.exit_code.is_none()
+        && let Err(error) = wait_for_exit(&mut process, TERMINATE_GRACE)
+    {
+        log::warn!("could not inspect terminal {id} during graceful close: {error}");
     }
     #[cfg(unix)]
     let foreground_cleanup_error = signal_foreground_group(
@@ -732,12 +732,12 @@ fn terminate_session_with(
     )
     .err();
     #[cfg(unix)]
-    if process.exit_code.is_none() {
-        if let Err(error) = signal_shell_group(session, libc::SIGKILL, id) {
-            log::warn!(
-                "terminal {id} shell SIGKILL failed; portable child kill remains armed: {error}"
-            );
-        }
+    if process.exit_code.is_none()
+        && let Err(error) = signal_shell_group(session, libc::SIGKILL, id)
+    {
+        log::warn!(
+            "terminal {id} shell SIGKILL failed; portable child kill remains armed: {error}"
+        );
     }
 
     let child_result = finish_child(&mut process, id);
@@ -760,15 +760,15 @@ fn finish_child(process: &mut ChildState, id: &str) -> Result<(), String> {
         return Ok(());
     }
     if process.exit_code.is_none() {
-        if let Some(child) = process.child.as_mut() {
-            if let Err(error) = child.kill() {
-                log::warn!("could not kill terminal {id}: {error}");
-            }
+        if let Some(child) = process.child.as_mut()
+            && let Err(error) = child.kill()
+        {
+            log::warn!("could not kill terminal {id}: {error}");
         }
-        if process.child.is_some() {
-            if let Err(error) = wait_for_exit(process, TERMINATE_TIMEOUT) {
-                log::warn!("could not inspect terminal {id} after kill: {error}");
-            }
+        if process.child.is_some()
+            && let Err(error) = wait_for_exit(process, TERMINATE_TIMEOUT)
+        {
+            log::warn!("could not inspect terminal {id} after kill: {error}");
         }
     }
     if process.exit_code.is_some() {
@@ -806,10 +806,10 @@ fn start_child_reaper(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
-        if let Some(child) = child.as_mut() {
-            if let Err(error) = child.wait() {
-                log::warn!("terminal child reaper failed: {error}");
-            }
+        if let Some(child) = child.as_mut()
+            && let Err(error) = child.wait()
+        {
+            log::warn!("terminal child reaper failed: {error}");
         }
     });
     match spawn(reaper) {
@@ -1162,13 +1162,13 @@ fn read_output(
             }
             Ok(count) => {
                 // A disconnected renderer must not stop draining the PTY and deadlock its child.
-                if let Err(error) = output(&buffer[..count]) {
-                    if !reported {
-                        reported = true;
-                        log::warn!(
-                            "terminal output stopped being delivered, dropping the rest: {error}"
-                        );
-                    }
+                if let Err(error) = output(&buffer[..count])
+                    && !reported
+                {
+                    reported = true;
+                    log::warn!(
+                        "terminal output stopped being delivered, dropping the rest: {error}"
+                    );
                 }
             }
         }
@@ -1539,11 +1539,11 @@ mod tests {
 
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            if let Ok(status) = backend.status("binary") {
-                if status.state == TerminalProcessState::Exited {
-                    assert_eq!(status.exit_code, Some(7));
-                    break;
-                }
+            if let Ok(status) = backend.status("binary")
+                && status.state == TerminalProcessState::Exited
+            {
+                assert_eq!(status.exit_code, Some(7));
+                break;
             }
             assert!(Instant::now() < deadline, "shell exit status timed out");
             thread::sleep(Duration::from_millis(10));
@@ -2182,6 +2182,7 @@ mod tests {
                 .unwrap()
                 .process_group_leader()
                 .unwrap();
+            drop(sessions);
             group
         };
 

@@ -22,7 +22,7 @@ mod imp {
 
     use super::file_name;
 
-    extern "C" {
+    unsafe extern "C" {
         /// libproc, part of libSystem: the full path of the executable behind `pid`.
         ///
         /// Returns the bytes written, not counting the terminator, or 0 when the process is

@@ -322,15 +322,15 @@ impl Graphics {
                     .collect();
                 buffer.placements.retain(|p| p.id != id);
                 let old_image = buffer.images.insert(id, render);
-                if control.ch(b'a', b't')? == b'T' {
-                    if let Err(error) = buffer.place(&control, term, cell) {
-                        buffer.images.remove(&id);
-                        if let Some(image) = old_image {
-                            buffer.images.insert(id, image);
-                        }
-                        buffer.placements.extend(old_placements);
-                        return Err(error);
+                if control.ch(b'a', b't')? == b'T'
+                    && let Err(error) = buffer.place(&control, term, cell)
+                {
+                    buffer.images.remove(&id);
+                    if let Some(image) = old_image {
+                        buffer.images.insert(id, image);
                     }
+                    buffer.placements.extend(old_placements);
+                    return Err(error);
                 }
                 Ok(true)
             } else {

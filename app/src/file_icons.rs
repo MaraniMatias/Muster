@@ -113,13 +113,13 @@ fn rule<'a>(table: &'a [(&'static str, &'static str)], key: &str) -> Option<&'a 
 /// The layers lie on top of one another inside the box rather than beside each other, so an icon
 /// keeps its shape and its alignment in the row it sits in however many inks it paints with. It
 /// carries an id but no handler: the row that owns it is what answers the pointer.
-pub(crate) fn element(
-    id: impl Into<SharedString>,
+pub(crate) fn element<T: Into<SharedString>>(
+    id: T,
     name: &str,
     directory: bool,
     size: Pixels,
     roles: &Roles,
-) -> impl IntoElement {
+) -> impl IntoElement + use<T> {
     div()
         .id(id.into())
         .test_support()

@@ -163,10 +163,10 @@ pub(crate) fn cached_anchor_hashes(
     notes: &[ReviewNote],
 ) -> AnchorHashes {
     let key = (checkout_id.to_owned(), path.to_owned());
-    if let Some((cached_revision, hashes)) = state.anchor_hashes.get(&key) {
-        if cached_revision == revision {
-            return hashes.clone();
-        }
+    if let Some((cached_revision, hashes)) = state.anchor_hashes.get(&key)
+        && cached_revision == revision
+    {
+        return hashes.clone();
     }
     let lines = review::read_diff_lines(patch);
     let hashes: AnchorHashes = notes

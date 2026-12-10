@@ -254,15 +254,12 @@ pub(crate) fn run(
                 .directory
                 .as_deref()
                 .filter(|path| path.is_absolute())
-            {
-                if let Some((completed, targets)) =
+                && let Some((completed, targets)) =
                     read_work(&session.id, remembered.cursor, origin)
-                {
-                    if completed > remembered.cursor {
-                        remembered.cursor = completed;
-                        remembered.targets = Some(targets);
-                    }
-                }
+                && completed > remembered.cursor
+            {
+                remembered.cursor = completed;
+                remembered.targets = Some(targets);
             }
             let changed_at = if remembered.targets.is_some() {
                 remembered.cursor

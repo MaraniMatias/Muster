@@ -398,10 +398,8 @@ impl Navigation {
             self.active_session = None;
         }
         self.revision += 1;
-        if was_active {
-            if let Some(fallback) = fallback {
-                self.select_checkout(&fallback);
-            }
+        if was_active && let Some(fallback) = fallback {
+            self.select_checkout(&fallback);
         }
         Ok(())
     }
@@ -439,10 +437,8 @@ impl Navigation {
             self.active_session = None;
         }
         self.revision += 1;
-        if was_active {
-            if let Some(fallback) = fallback {
-                self.select_checkout(&fallback);
-            }
+        if was_active && let Some(fallback) = fallback {
+            self.select_checkout(&fallback);
         }
         Ok(())
     }
@@ -490,14 +486,13 @@ pub(crate) fn foreground_program(app: Option<&str>) -> Option<ForegroundProgram>
 }
 
 pub(crate) fn session_title(name: &str, app: Option<&str>, title: Option<&str>) -> String {
-    if foreground_program(app) == Some(ForegroundProgram::OpenCode) {
-        if let Some(title) = title
+    if foreground_program(app) == Some(ForegroundProgram::OpenCode)
+        && let Some(title) = title
             .and_then(|title| title.strip_prefix("OC | "))
             .map(str::trim)
             .filter(|title| !title.is_empty() && *title != "OpenCode")
-        {
-            return title.into();
-        }
+    {
+        return title.into();
     }
     // The name the operating system gives is the program's own, and a row that
     // said `pi` where the program says `Pi` would be the only place in the

@@ -518,10 +518,10 @@ impl TerminalCore {
                     self.osc_oversized = false;
                 }
                 if graphic_terminated {
-                    if !self.apc_oversized {
-                        if let Some(reply) = self.graphics.apply(&self.apc, &mut self.term) {
-                            self.pending.push(TerminalEvent::PtyWrite(reply));
-                        }
+                    if !self.apc_oversized
+                        && let Some(reply) = self.graphics.apply(&self.apc, &mut self.term)
+                    {
+                        self.pending.push(TerminalEvent::PtyWrite(reply));
                     }
                     self.apc.clear();
                 } else {
@@ -714,12 +714,13 @@ impl TerminalCore {
         let parked =
             std::mem::take(&mut *self.events.lock().expect("terminal event buffer poisoned"));
         for event in parked {
-            if let Event::Title(raw) = &event {
-                if raw.strip_prefix("133;").is_some() {
-                    continue;
-                }
+            if let Event::Title(raw) = &event
+                && raw.strip_prefix("133;").is_some()
+            {
+                continue;
             }
-            if let Some(event) = self.translate(event) {
+            let translated = self.translate(event);
+            if let Some(event) = translated {
                 self.pending.push(event);
             }
         }
@@ -785,10 +786,10 @@ impl TerminalCore {
             // are handed on with the reply attached, and a program that asked once
             // gets exactly one chance to be unblocked.
             Event::ColorRequest(index, format) => {
-                if index < COLOR_COUNT {
-                    if let Some(color) = self.term.colors()[index] {
-                        return Some(TerminalEvent::PtyWrite(format(color)));
-                    }
+                if index < COLOR_COUNT
+                    && let Some(color) = self.term.colors()[index]
+                {
+                    return Some(TerminalEvent::PtyWrite(format(color)));
                 }
                 Some(TerminalEvent::ColorRequested {
                     index,

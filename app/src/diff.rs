@@ -235,10 +235,10 @@ impl TerminalWindow {
     /// picker is drawn for one checkout, so it shows the origin that checkout is
     /// measured against rather than a branch it does not hold.
     pub(crate) fn effective_origin(&self, checkout: &str) -> DiffOrigin {
-        if let Some(status) = self.git_status.get(checkout) {
-            if status.requested_origin == self.diff_origin {
-                return status.origin.clone();
-            }
+        if let Some(status) = self.git_status.get(checkout)
+            && status.requested_origin == self.diff_origin
+        {
+            return status.origin.clone();
         }
         match &self.diff_origin {
             DiffOrigin::Branch(name) => {
@@ -1135,10 +1135,9 @@ impl TerminalWindow {
                     .get(&note.path)
                     .and_then(|hashes| hashes.get(&(note.side, note.line_start)))
                     .and_then(Option::as_ref)
+                    && current_hash != &note.code_hash
                 {
-                    if current_hash != &note.code_hash {
-                        note.outdated = true;
-                    }
+                    note.outdated = true;
                 }
             }
         }
@@ -2024,9 +2023,8 @@ impl TerminalWindow {
                         )
                 .child(div().flex_1().min_h_0()
                     .capture_any_mouse_down(cx.listener(|app, event: &gpui_kit::MouseDownEvent, _, _| {
-                        if event.button == gpui_kit::MouseButton::Left {
-                            if let Some(view) = app.diff_view.as_mut() { view.pointer_down = true; }
-                        }
+                        if event.button == gpui_kit::MouseButton::Left
+                            && let Some(view) = app.diff_view.as_mut() { view.pointer_down = true; }
                     }))
                     .on_mouse_up(gpui_kit::MouseButton::Left, cx.listener(|app, _, _, cx| {
                         if let Some(view) = app.diff_view.as_mut() { view.pointer_down = false; }

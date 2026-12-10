@@ -391,12 +391,11 @@ pub(crate) fn syntax_language(path: &str) -> &'static str {
     if let Some(language) = filename_language(&name) {
         return language;
     }
-    if let Some(dotfile) = name.strip_prefix('.') {
-        if let Some(dot) = dotfile.find('.').map(|dot| dot + 1) {
-            if let Some(language) = filename_language(&name[..dot]) {
-                return language;
-            }
-        }
+    if let Some(dotfile) = name.strip_prefix('.')
+        && let Some(dot) = dotfile.find('.').map(|dot| dot + 1)
+        && let Some(language) = filename_language(&name[..dot])
+    {
+        return language;
     }
     match name.rsplit_once('.').map_or("", |(_, extension)| extension) {
         "json" | "jsonc" => "json",
@@ -1875,13 +1874,12 @@ impl TerminalWindow {
             .is_some_and(|(active_checkout, active_path)| {
                 active_checkout == checkout && active_path == path
             })
+            && let Some(view) = self.document_view.as_ref()
         {
-            if let Some(view) = self.document_view.as_ref() {
-                let language = language.as_deref().unwrap_or_else(|| syntax_language(path));
-                view.state
-                    .update(cx, |state, cx| state.set_highlighter(language, cx));
-                view.state.read(cx).focus_handle(cx).focus(window, cx);
-            }
+            let language = language.as_deref().unwrap_or_else(|| syntax_language(path));
+            view.state
+                .update(cx, |state, cx| state.set_highlighter(language, cx));
+            view.state.read(cx).focus_handle(cx).focus(window, cx);
         }
         self.document_grammar_open = false;
         cx.notify();

@@ -189,7 +189,8 @@ impl Mock {
         let (seen, stop) = (Arc::clone(&requests), Arc::clone(&stopped));
         let server = Arc::new(Mutex::new(Some(thread::spawn(move || {
             while !stop.load(Ordering::SeqCst) {
-                match listener.accept() {
+                let accepted = listener.accept();
+                match accepted {
                     Ok((stream, _)) => {
                         stream
                             .set_nonblocking(false)
@@ -197,9 +198,12 @@ impl Mock {
                         let Ok(request) = read_request(&stream) else {
                             continue;
                         };
-                        seen.lock()
-                            .expect("the mock records should not be poisoned")
-                            .push(request.clone());
+                        {
+                            let mut requests = seen
+                                .lock()
+                                .expect("the mock records should not be poisoned");
+                            requests.push(request.clone());
+                        }
                         let answer = handler(&request);
                         let _ = write_reply(stream, &answer);
                     }

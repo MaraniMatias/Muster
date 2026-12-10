@@ -69,10 +69,10 @@ impl DocumentAssets {
             // Somebody else is still showing these bytes.
             return;
         }
-        if remaining == 0 {
-            if let Some((_, image)) = self.held.remove(&id) {
-                image.remove_asset(cx);
-            }
+        if remaining == 0
+            && let Some((_, image)) = self.held.remove(&id)
+        {
+            image.remove_asset(cx);
         }
     }
 

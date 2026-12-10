@@ -1471,17 +1471,17 @@ impl TerminalWindow {
                             // measured, and a shell that is never told a size
                             // never starts: the size this pane is drawn at is
                             // told here, and the shell begins.
-                            if let Some((columns, rows)) = measured {
-                                if let Err(error) = shell.session.start_at(columns, rows) {
-                                    app.push_error(error.to_string(), cx);
-                                    let owner = app.owner.clone();
-                                    cx.background_executor()
-                                        .spawn(async move {
-                                            let _ = owner.close_one(&id);
-                                        })
-                                        .detach();
-                                    return;
-                                }
+                            if let Some((columns, rows)) = measured
+                                && let Err(error) = shell.session.start_at(columns, rows)
+                            {
+                                app.push_error(error.to_string(), cx);
+                                let owner = app.owner.clone();
+                                cx.background_executor()
+                                    .spawn(async move {
+                                        let _ = owner.close_one(&id);
+                                    })
+                                    .detach();
+                                return;
                             }
                             app.attach_refusals(&terminal, cx);
                             app.attach_links(&terminal, &terminal_checkout_id, window, cx);
@@ -1757,14 +1757,12 @@ impl TerminalWindow {
                     if ticks.is_multiple_of(cadence.count_every) {
                         app.refresh_diff_totals(cx);
                     }
-                    if ticks.is_multiple_of(cadence.count_every) {
-                        if let Some(id) = app.navigation.active_checkout.clone() {
-                            if (app.navigation.panels_visible || app.open_diff.is_some())
-                                && !app.git_status_running.contains(&id)
-                            {
-                                app.request_git_status(&id, cx);
-                            }
-                        }
+                    if ticks.is_multiple_of(cadence.count_every)
+                        && let Some(id) = app.navigation.active_checkout.clone()
+                        && (app.navigation.panels_visible || app.open_diff.is_some())
+                        && !app.git_status_running.contains(&id)
+                    {
+                        app.request_git_status(&id, cx);
                     }
                     (
                         app.membership_revision,
@@ -1966,10 +1964,10 @@ impl TerminalWindow {
                 work.push((checkout.id.clone(), repo.clone(), checkout.clone()));
             }
         }
-        if let Some(open) = &self.navigation.active_checkout {
-            if let Some(index) = work.iter().position(|(id, ..)| id == open) {
-                work.swap(0, index);
-            }
+        if let Some(open) = &self.navigation.active_checkout
+            && let Some(index) = work.iter().position(|(id, ..)| id == open)
+        {
+            work.swap(0, index);
         }
         work
     }
@@ -2244,10 +2242,10 @@ impl TerminalWindow {
             return;
         };
         let name = edit.input.read(cx).value();
-        if !name.trim().is_empty() {
-            if let Err(error) = self.navigation.rename(&edit.id, &name) {
-                self.push_error(error, cx);
-            }
+        if !name.trim().is_empty()
+            && let Err(error) = self.navigation.rename(&edit.id, &name)
+        {
+            self.push_error(error, cx);
         }
         self.focus_terminal(window, cx);
         cx.notify();
@@ -2311,13 +2309,13 @@ impl TerminalWindow {
                 _ => {}
             }),
             cx.subscribe_in(&branch, window, |app, _, event, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    if let Some(draft) = app.worktree.as_mut() {
-                        if !draft.syncing_branch {
-                            draft.branch_edited = true;
-                        }
-                        cx.notify();
+                if matches!(event, InputEvent::Change)
+                    && let Some(draft) = app.worktree.as_mut()
+                {
+                    if !draft.syncing_branch {
+                        draft.branch_edited = true;
                     }
+                    cx.notify();
                 }
             }),
             cx.subscribe_in(&branch, window, |app, _, event, window, cx| {
@@ -4241,10 +4239,8 @@ fn restore_navigation(cwd: &Path) -> RestoredNavigation {
         Some(Err(error)) => errors.push(error),
         None => (),
     }
-    if !launched {
-        if let Some(home) = nav.home.clone() {
-            nav.select_checkout(&home);
-        }
+    if !launched && let Some(home) = nav.home.clone() {
+        nav.select_checkout(&home);
     }
     nav.restore_active_checkout(active_checkout_id.as_deref());
     RestoredNavigation {
