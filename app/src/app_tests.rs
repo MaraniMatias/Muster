@@ -389,13 +389,16 @@ fn command_palette_filters_commands_and_restores_terminal_focus(cx: &mut TestApp
         assert!(window.find("command").visible());
         assert!(window.has_active_dialog(cx));
         assert!(!prior_focus.is_focused(window));
-        window.input("no such command", cx);
+        window.input("new terminal", cx);
     })
     .unwrap();
     settle(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         window.press("enter", cx);
-        assert!(window.has_active_dialog(cx), "no result can be confirmed");
+        assert!(
+            window.has_active_dialog(cx),
+            "there is no New terminal action in an injected window"
+        );
         window.press("escape", cx);
         assert!(
             !window.has_active_dialog(cx),
@@ -420,6 +423,38 @@ fn command_palette_filters_commands_and_restores_terminal_focus(cx: &mut TestApp
     );
     cx.update_window(handle, |_, window, cx| {
         assert!(!window.has_active_dialog(cx));
+        let terminal_focus = view.read_with(cx, |app, cx| {
+            app.terminal()
+                .expect("the injected terminal is present")
+                .read(cx)
+                .focus_handle(cx)
+        });
+        if terminal_focus.is_focused(window) {
+            window.focus_next(cx);
+        }
+        assert!(!terminal_focus.is_focused(window));
+        window.press(shortcut, cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| window.input("focus terminal", cx))
+        .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        let terminal_focus = view.read_with(cx, |app, cx| {
+            app.terminal()
+                .expect("the injected terminal is present")
+                .read(cx)
+                .focus_handle(cx)
+        });
+        assert!(!window.has_active_dialog(cx));
+        assert!(
+            terminal_focus.is_focused(window),
+            "Focus terminal returns focus to the PTY"
+        );
         window.press(shortcut, cx);
     })
     .unwrap();

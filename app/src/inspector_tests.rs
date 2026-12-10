@@ -4877,6 +4877,83 @@ async fn app_quit_waits_for_dirty_document_decisions(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn command_palette_new_terminal_respects_the_document_draft(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    let path = "draft.txt";
+    std::fs::write(fixture.root.join(path), "original").unwrap();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            let repo = app.navigation.repos[0].clone();
+            let checkout = app.navigation.checkout(&fixture.checkout).unwrap().clone();
+            app.request_document(repo, checkout, path.into(), window, cx);
+        });
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture.view.read(cx).document_view.is_some()
+    })
+    .await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        click_editor(&fixture, window, cx);
+        window.input(" draft", cx);
+    })
+    .unwrap();
+
+    let shortcut = if cfg!(target_os = "macos") {
+        "cmd-shift-p"
+    } else {
+        "ctrl-shift-p"
+    };
+    let select_new_terminal = |cx: &mut TestAppContext| {
+        cx.update_window(fixture.handle, |_, window, cx| window.press(shortcut, cx))
+            .unwrap();
+        cx.update_window(fixture.handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(fixture.handle, |_, window, cx| {
+            window.input("new terminal", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(fixture.handle, |_, window, cx| window.press("enter", cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(confirmation_open(fixture.handle, cx));
+        fixture.view.read_with(cx, |app, _| {
+            assert!(app.command_palette.is_none(), "close the palette first");
+            assert!(app.navigation.pending.is_empty(), "wait for the decision");
+            assert!(app.terminals.is_empty());
+        });
+    };
+
+    select_new_terminal(cx);
+    answer_confirmation(fixture.handle, "Cancel", cx);
+    cx.run_until_parked();
+    fixture.view.read_with(cx, |app, _| {
+        assert!(app.document_view.as_ref().unwrap().is_dirty());
+        assert!(app.navigation.pending.is_empty());
+        assert!(app.terminals.is_empty());
+    });
+
+    select_new_terminal(cx);
+    answer_confirmation(fixture.handle, "Discard", cx);
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture.view.read(cx).terminals.len() == 1
+    })
+    .await;
+    fixture.view.read_with(cx, |app, _| {
+        let id = app.navigation.active_session.as_ref().unwrap();
+        assert_eq!(app.terminals[id].checkout_id, fixture.checkout);
+        assert!(app.open_document.is_none());
+    });
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join(path)).unwrap(),
+        "original"
+    );
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
 async fn dirty_document_window_close_can_be_cancelled(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
     std::fs::write(fixture.root.join("first.txt"), "original").unwrap();
