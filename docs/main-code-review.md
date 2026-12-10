@@ -14,9 +14,17 @@ This is a risk-based static review across the repository, not a claim that every
 
 ## Ranked checklist
 
-1. [ ] **🟠 Major — Security / availability:** bound decoded document images, not just their encoded files.
-2. [ ] **🟠 Major — Correctness:** let Uncommitted changes work without a default-branch merge base.
-3. [ ] **🟠 Major — Resource lifetime:** retire document images from GPUI's application-wide asset cache.
+1. [x] **🟠 Major — Security / availability:** bound decoded document images, not just their encoded files.
+2. [x] **🟠 Major — Correctness:** let Uncommitted changes work without a default-branch merge base.
+3. [x] **🟠 Major — Resource lifetime:** retire document images from GPUI's application-wide asset cache.
+
+## Remediation status — 2026-12-10
+
+All three findings are corrected in the source:
+
+- **1. Decode budget:** `app/src/document/media.rs:389-398, 453-489, 498-540, 557-566` checks decoded size for inline and direct images before constructing them. GIF logical-canvas dimensions are checked before allocation; frame count and cumulative frame bytes are bounded.
+- **2. WorkingTree merge base:** `core/src/navigation/changes.rs:231-239, 589-613, 670-685` makes ahead-count metadata optional, uses `HEAD` for `WorkingTree`, and requires `merge_base` only for `DefaultBranch` and `Branch`.
+- **3. Asset retirement:** `app/src/document/assets.rs:43-55, 79-90` tracks shared claims and removes an asset after its last claim; `app/src/document.rs:1966-1975` releases claims in `clear_document`. `app/src/inspector_tests.rs:3353-3487` verifies cache removal on close for direct images, inline pictures and SVG drawings.
 
 All three were challenged against callers, existing guards and the locked dependency implementation. They are source-confirmed; runtime reproductions and regression checks remain to be executed. Findings 1 and 3 affect the same feature but have independent causes: one image can exceed a decode budget, and many individually acceptable images can remain cached after navigation.
 
