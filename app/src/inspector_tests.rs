@@ -7821,6 +7821,48 @@ async fn the_diff_title_copies_the_path_it_names(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn review_composer_shows_platform_save_shortcut(cx: &mut TestAppContext) {
+    use gpui_kit::component::diff::{DiffLineRange, DiffSide};
+
+    let fixture = open_git(cx);
+    std::fs::write(fixture.root.join("change.txt"), "one\ntwo\nthree\n").unwrap();
+    fixture.view.update(cx, |app, cx| {
+        app.open_changes(&fixture.checkout, Some("change.txt".into()), cx)
+    });
+    cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
+        fixture
+            .view
+            .read(cx)
+            .git_diff
+            .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
+    })
+    .await;
+
+    let expected_hint = if cfg!(target_os = "macos") {
+        "Cmd+Return to save"
+    } else {
+        "Ctrl+Return to save"
+    };
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        fixture.view.update(cx, |app, cx| {
+            app.begin_review_note(
+                &DiffLineRange::new("change.txt", DiffSide::Modified, 3, 3),
+                window,
+                cx,
+            )
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("review-composer-save-shortcut").label(),
+            Some(expected_hint),
+        );
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
 async fn review_composer_keeps_text_while_widening_and_escape_cancels(cx: &mut TestAppContext) {
     use gpui_kit::component::diff::{DiffLineRange, DiffSide};
     let fixture = open_git(cx);

@@ -1430,6 +1430,11 @@ impl TerminalWindow {
                     let cancel = annotation_weak.clone();
                     let start = composer_start;
                     let side = composer_side;
+                    let save_shortcut_hint = if cfg!(target_os = "macos") {
+                        "Cmd+Return to save"
+                    } else {
+                        "Ctrl+Return to save"
+                    };
                     let cancel_escape = annotation_weak.clone();
                     return div()
                         .id("review-composer-card")
@@ -1529,6 +1534,15 @@ impl TerminalWindow {
                                             let _ = cancel
                                                 .update(cx, |app, cx| app.cancel_review_note(cx));
                                         }),
+                                )
+                                .child(
+                                    div()
+                                        .id("review-composer-save-shortcut")
+                                        .test_support()
+                                        .text_size(px(10.))
+                                        .text_color(roles.text_muted)
+                                        .aria_label(save_shortcut_hint)
+                                        .child(save_shortcut_hint),
                                 ),
                         )
                         .into_any_element();
