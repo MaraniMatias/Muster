@@ -8,6 +8,9 @@ description = "Muster's native GPUI application: the workspace window, the VT te
 # Embedded in the About panel through `env!("CARGO_PKG_HOMEPAGE")`.
 homepage = "https://github.com/MaraniMatias/Muster"
 
+[lints]
+workspace = true
+
 [lib]
 name = "muster_native"
 path = "src/lib.rs"

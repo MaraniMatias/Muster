@@ -6,6 +6,9 @@ rust-version = "1.100.0"
 publish = false
 description = "Muster's backend: PTY processes, Git, checkout files, persistence and agent integrations. No GUI dependencies."
 
+[lints]
+workspace = true
+
 [lib]
 name = "muster_core"
 path = "src/lib.rs"

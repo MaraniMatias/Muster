@@ -9,6 +9,13 @@ members = ["app", "core"]
 # binary in the workspace.
 default-members = ["app", "core"]
 
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+
 # The patch table is only read from the workspace root, which is this manifest.
 # `vendor/alacritty_terminal-0.26.0` carries a one-line fix over the published
 # crate: crates.io 0.26.0 is the latest release and panics on a remotely
