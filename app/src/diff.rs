@@ -31,7 +31,7 @@ use muster_core::navigation::DiffOrigin;
 use muster_core::review::{self, AnchorOutcome, ReviewSide};
 use muster_core::workspace::{Repo, RepoKind};
 
-use crate::table::{grid_element, Grid, GridRow, RowTone};
+use crate::table::{grid_element, Grid, GridMode, GridRow, RowTone};
 
 pub(crate) const MAX_RETAINED_PATCH_BYTES: usize = 32 * 1024 * 1024;
 
@@ -840,7 +840,7 @@ impl TerminalWindow {
             .flex_col()
             .child(self.table_toggle_strip(path, true, cx))
             .child(div().flex_1().min_h_0().child(grid_element(
-                "diff-table-grid",
+                GridMode::Diff,
                 &grid,
                 &columns,
                 &rows,

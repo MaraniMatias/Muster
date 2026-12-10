@@ -3802,6 +3802,12 @@ async fn a_delimited_file_opens_as_its_table_and_reads_as_source_on_request(
             window.try_find("document-table-grid-row-0").is_some(),
             "the records under the header are drawn"
         );
+        assert!(
+            window
+                .try_find("document-table-grid-change-header")
+                .is_none(),
+            "a document preview has no row-change column"
+        );
         assert_eq!(
             window.find("document-toggle-reading").label(),
             Some("Read this document as its source"),
@@ -3882,7 +3888,13 @@ async fn a_delimited_files_change_is_read_as_a_table_and_as_its_patch(cx: &mut T
     let fixture = open_git(cx);
     std::fs::write(
         fixture.root.join("data.csv"),
-        "name,age\nAda,36\nGrace,45\n",
+        "name,age\nAda,36\nGrace,45\nBob,28\nLinus,99\n",
+    )
+    .unwrap();
+    commit_all(&fixture.root, "delimited baseline");
+    std::fs::write(
+        fixture.root.join("data.csv"),
+        "name,age\nAda,37\nGrace,45\nLinus,99\nOmega,50\n",
     )
     .unwrap();
     fixture.view.update(cx, |app, cx| {
@@ -3918,6 +3930,26 @@ async fn a_delimited_files_change_is_read_as_a_table_and_as_its_patch(cx: &mut T
         assert!(
             window.try_find("diff-table-grid-row-0").is_some(),
             "the records of the new side are drawn"
+        );
+        assert_eq!(
+            window.find("diff-table-grid-change-header").label(),
+            Some("Change"),
+            "the diff names its row-change column in text"
+        );
+        assert_eq!(
+            window.find("diff-table-grid-change-0").label(),
+            Some("Modified"),
+            "a modified row is named without relying on its tint"
+        );
+        assert_eq!(
+            window.find("diff-table-grid-change-2").label(),
+            Some("Removed"),
+            "a removed row is named without relying on its tint"
+        );
+        assert_eq!(
+            window.find("diff-table-grid-change-4").label(),
+            Some("Added"),
+            "an added row is named without relying on its tint"
         );
         window.click("diff-toggle-table", cx);
         window.render_frame(cx);

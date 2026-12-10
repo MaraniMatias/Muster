@@ -1,6 +1,6 @@
 //! The central document: read as a reading, edited as its source.
 use crate::app::TerminalWindow;
-use crate::table::{grid_element, Grid, GridRow, RowTone};
+use crate::table::{grid_element, Grid, GridMode, GridRow, RowTone};
 use crate::theme::Roles;
 use crate::tooltip::RestingTooltip;
 use gpui_kit::assets::IconName;
@@ -1320,7 +1320,7 @@ fn document_body(
                 .size_full()
                 .track_focus(&focus)
                 .child(grid_element(
-                    "document-table-grid",
+                    GridMode::Preview,
                     &grid,
                     &table.columns,
                     &rows,

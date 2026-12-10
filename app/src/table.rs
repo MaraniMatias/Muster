@@ -55,6 +55,15 @@ pub(crate) enum RowTone {
     Removed,
 }
 
+/// Which reading the grid serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GridMode {
+    /// A document preview, with no row-change column.
+    Preview,
+    /// A comparison, with row changes named in text.
+    Diff,
+}
+
 /// One record of a grid.
 pub(crate) struct GridRow<'a> {
     pub cells: &'a [String],
@@ -131,6 +140,7 @@ fn mono_width(window: &Window, text: &str, size: f32) -> f32 {
 /// records it holds.
 fn column_widths(
     widths: &OnceLock<Arc<Vec<f32>>>,
+    mode: GridMode,
     columns: &[String],
     rows: &[GridRow],
     window: &Window,
@@ -141,19 +151,21 @@ fn column_widths(
             let size = gpui_kit::component::Theme::global(cx)
                 .mono_font_size
                 .as_f32();
-            let measured = columns
-                .iter()
-                .enumerate()
-                .map(|(index, name)| {
-                    let mut widest = mono_width(window, name, size);
-                    for row in rows.iter().take(MEASURED_ROWS) {
-                        if let Some(cell) = row.cells.get(index) {
-                            widest = widest.max(mono_width(window, cell, size));
-                        }
+            let mut measured =
+                Vec::with_capacity(columns.len() + usize::from(mode == GridMode::Diff));
+            if mode == GridMode::Diff {
+                let status_width = mono_width(window, "Modified", size) + CELL_PADDING;
+                measured.push(status_width.clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH));
+            }
+            measured.extend(columns.iter().enumerate().map(|(index, name)| {
+                let mut widest = mono_width(window, name, size);
+                for row in rows.iter().take(MEASURED_ROWS) {
+                    if let Some(cell) = row.cells.get(index) {
+                        widest = widest.max(mono_width(window, cell, size));
                     }
-                    (widest + CELL_PADDING).clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH)
-                })
-                .collect::<Vec<_>>();
+                }
+                (widest + CELL_PADDING).clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH)
+            }));
             Arc::new(measured)
         })
         .clone()
@@ -180,9 +192,10 @@ fn cell(
     width: f32,
     height: f32,
     background: Option<gpui_kit::Hsla>,
+    test_id: Option<SharedString>,
     roles: Roles,
 ) -> AnyElement {
-    div()
+    let cell = div()
         .flex_none()
         .w(px(width))
         .h(px(height))
@@ -194,15 +207,24 @@ fn cell(
         .whitespace_nowrap()
         .font_family(MONO_FONT_FAMILY)
         .text_color(roles.text)
-        .when_some(background, |cell, background| cell.bg(background))
-        .child(SharedString::from(text.to_owned()))
-        .into_any_element()
+        .when_some(background, |cell, background| cell.bg(background));
+    let text = SharedString::from(text.to_owned());
+    if let Some(id) = test_id {
+        let cell = cell.id(id).test_support();
+        if text.is_empty() {
+            cell.into_any_element()
+        } else {
+            cell.aria_label(text.clone()).child(text).into_any_element()
+        }
+    } else {
+        cell.child(text).into_any_element()
+    }
 }
 
 /// The grid: a header that stays at the top, the records under it, and the
 /// whole of it scrolling sideways together.
 pub(crate) fn grid_element(
-    id: &str,
+    mode: GridMode,
     grid: &Grid,
     columns: &[String],
     rows: &[GridRow],
@@ -210,14 +232,56 @@ pub(crate) fn grid_element(
     window: &mut Window,
     cx: &App,
 ) -> AnyElement {
+    let id = match mode {
+        GridMode::Preview => "document-table-grid",
+        GridMode::Diff => "diff-table-grid",
+    };
     let roles = Roles::of(cx);
     let height = row_height(cx);
-    let widths = column_widths(&grid.widths, columns, rows, window, cx);
+    let widths = column_widths(&grid.widths, mode, columns, rows, window, cx);
+    let data_width_offset = if mode == GridMode::Diff { 1 } else { 0 };
     let total_width = widths.iter().sum::<f32>().max(1.);
     let scrolled = -grid.vertical.offset().y;
     let top = (scrolled.as_f32() / height).floor().max(0.) as usize;
     let (drawn, above, below) = row_window(rows.len(), top, height);
 
+    let header_cell = |width| {
+        div()
+            .flex_none()
+            .w(px(width))
+            .h(px(height))
+            .px(px(CELL_PADDING / 2.))
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap()
+            .font_family(MONO_FONT_FAMILY)
+            .text_color(roles.text_muted)
+            .border_r_1()
+            .border_color(roles.border)
+    };
+    let mut header_cells = Vec::with_capacity(widths.len());
+    if mode == GridMode::Diff {
+        header_cells.push(
+            header_cell(widths[0])
+                .id(SharedString::from(format!("{id}-change-header")))
+                .test_support()
+                .aria_label("Change")
+                .child("Change")
+                .into_any_element(),
+        );
+    }
+    header_cells.extend(
+        columns
+            .iter()
+            .zip(widths.iter().skip(data_width_offset))
+            .map(|(name, width)| {
+                header_cell(*width)
+                    .child(SharedString::from(name.clone()))
+                    .into_any_element()
+            }),
+    );
     let header = div()
         .id(SharedString::from(format!("{id}-header")))
         .test_support()
@@ -227,30 +291,7 @@ pub(crate) fn grid_element(
         .bg(roles.surface)
         .border_b_1()
         .border_color(roles.border)
-        .children(
-            columns
-                .iter()
-                .zip(widths.iter())
-                .map(|(name, width)| {
-                    div()
-                        .flex_none()
-                        .w(px(*width))
-                        .h(px(height))
-                        .px(px(CELL_PADDING / 2.))
-                        .flex()
-                        .items_center()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .font_family(MONO_FONT_FAMILY)
-                        .text_color(roles.text_muted)
-                        .border_r_1()
-                        .border_color(roles.border)
-                        .child(SharedString::from(name.clone()))
-                        .into_any_element()
-                })
-                .collect::<Vec<_>>(),
-        );
+        .children(header_cells);
 
     let body = div()
         .id(SharedString::from(format!("{id}-rows")))
@@ -269,6 +310,40 @@ pub(crate) fn grid_element(
                 RowTone::Removed => Some(roles.status.removed.opacity(0.12)),
                 RowTone::Modified => None,
             };
+            let mut cells = Vec::with_capacity(widths.len());
+            if mode == GridMode::Diff {
+                let label = match row.tone {
+                    RowTone::Plain => "",
+                    RowTone::Modified => "Modified",
+                    RowTone::Added => "Added",
+                    RowTone::Removed => "Removed",
+                };
+                cells.push(cell(
+                    label,
+                    widths[0],
+                    height,
+                    None,
+                    Some(SharedString::from(format!("{id}-change-{index}"))),
+                    roles,
+                ));
+            }
+            cells.extend(
+                row.cells
+                    .iter()
+                    .zip(widths.iter().skip(data_width_offset))
+                    .enumerate()
+                    .map(|(column, (text, width))| {
+                        let changed = row.changed.contains(&column);
+                        cell(
+                            text,
+                            *width,
+                            height,
+                            changed.then(|| roles.status.added.opacity(0.22)),
+                            None,
+                            roles,
+                        )
+                    }),
+            );
             div()
                 .id(SharedString::from(format!("{id}-row-{index}")))
                 .test_support()
@@ -278,23 +353,7 @@ pub(crate) fn grid_element(
                 .when_some(background, |row, background| row.bg(background))
                 .border_b_1()
                 .border_color(roles.border)
-                .children(
-                    row.cells
-                        .iter()
-                        .zip(widths.iter())
-                        .enumerate()
-                        .map(|(column, (text, width))| {
-                            let changed = row.changed.contains(&column);
-                            cell(
-                                text,
-                                *width,
-                                height,
-                                changed.then(|| roles.status.added.opacity(0.22)),
-                                roles,
-                            )
-                        })
-                        .collect::<Vec<_>>(),
-                )
+                .children(cells)
                 .into_any_element()
         }))
         .child(div().flex_none().h(px(below)));
