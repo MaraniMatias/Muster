@@ -48,3 +48,5 @@ opt-level = 2
 strip = "none"
 incremental = false
 debug = 0
+lto = "thin"
+codegen-units = 1
