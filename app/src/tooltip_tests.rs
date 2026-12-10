@@ -6,11 +6,11 @@
 
 use std::time::Duration;
 
-use gpui_kit::test::TestWindowExt;
+use gpui_kit::test::{TestAppContextExt, TestWindowExt};
 use gpui_kit::TestAppContext;
 use muster_core::files::FileEntry;
 
-use super::sidebar_tests::{dispose, open, pointer_move};
+use super::sidebar_tests::{close, dispose, open, open_git, pointer_move};
 use super::*;
 use crate::tooltip::SHOW_DELAY;
 
@@ -296,4 +296,106 @@ fn a_file_row_names_its_path_after_the_pointer_rests_on_it(cx: &mut TestAppConte
     .unwrap();
 
     dispose(&fixture, cx);
+}
+
+/// Escape dismisses the tooltip, but still cancels the review draft below it.
+#[gpui_kit::test]
+async fn escape_dismisses_tooltip_without_consuming_or_reopening_on_move(cx: &mut TestAppContext) {
+    use gpui_kit::component::diff::{DiffLineRange, DiffSide};
+
+    let fixture = open_git(cx);
+    let path = "tooltip-escape.txt";
+    std::fs::write(fixture.root.join(path), "line\n").unwrap();
+    fixture.view.update(cx, |app, cx| {
+        app.open_changes(&fixture.checkout, Some(path.into()), cx);
+    });
+    cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
+        fixture
+            .view
+            .read(cx)
+            .git_diff
+            .contains_key(&(fixture.checkout.clone(), path.into()))
+    })
+    .await;
+
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        fixture.view.update(cx, |app, cx| {
+            app.begin_review_note(
+                &DiffLineRange::new(path, DiffSide::Modified, 1, 1),
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert!(fixture
+        .view
+        .read_with(cx, |app, _| app.review.composer.is_some()));
+
+    let (row, heading) = cx
+        .update_window(fixture.handle, |_, window, cx| {
+            window.render_frame(cx);
+            (
+                window
+                    .find(format!("select-checkout-{}", fixture.checkout))
+                    .bounds(),
+                window
+                    .find(format!("fold-repo-{}", fixture.repo_id))
+                    .bounds(),
+            )
+        })
+        .unwrap();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        pointer_move(window, row.center(), None, cx);
+    })
+    .unwrap();
+    clock(cx, SHOW_DELAY);
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("tooltip").is_some(), "the tooltip appeared");
+
+        window.dispatch_keystroke(gpui_kit::Keystroke::parse("escape").unwrap(), cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("tooltip").is_none(),
+            "Escape dismissed the tooltip"
+        );
+        assert!(
+            fixture.view.read(cx).review.composer.is_none(),
+            "Escape still reached the review composer below the tooltip"
+        );
+
+        pointer_move(window, row.center(), None, cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("tooltip").is_none(),
+            "a pointer move on the dismissed trigger did not restore its tooltip"
+        );
+    })
+    .unwrap();
+    clock(cx, SHOW_DELAY);
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("tooltip").is_none(),
+            "the dismissed tooltip stayed hidden while the pointer rested"
+        );
+
+        pointer_move(window, heading.center(), None, cx);
+        pointer_move(window, row.center(), None, cx);
+    })
+    .unwrap();
+    clock(cx, SHOW_DELAY);
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("tooltip").is_some(),
+            "leaving and returning to the trigger allows the tooltip again"
+        );
+    })
+    .unwrap();
+
+    close(&fixture, cx);
 }

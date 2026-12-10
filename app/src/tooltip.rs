@@ -21,9 +21,10 @@ use gpui_kit::{
         animation::{ease_out_cubic, EffectTransition},
         tooltip::Tooltip,
     },
-    div, px, AnyElement, AnyView, App, AppContext, Bounds, Context, ElementId, Entity,
-    InteractiveElement, IntoElement, MouseDownEvent, MouseExitEvent, MouseMoveEvent, ParentElement,
-    Pixels, Render, SharedString, Styled, TestSupportExt, Window,
+    div, px, AnyElement, AnyView, AnyWindowHandle, App, AppContext, Bounds, Context, ElementId,
+    Entity, InteractiveElement, IntoElement, KeyDownEvent, MouseDownEvent, MouseExitEvent,
+    MouseMoveEvent, ParentElement, Pixels, Render, SharedString, Styled, Subscription,
+    TestSupportExt, Window,
 };
 
 use crate::app::TerminalWindow;
@@ -44,15 +45,35 @@ pub(crate) const SHOW_DELAY: Duration = Duration::from_millis(800);
 /// window it was painted in.
 pub(crate) struct Tooltips {
     overlay: Entity<TooltipOverlay>,
+    /// The window this tooltip layer belongs to.
+    window_handle: Option<AnyWindowHandle>,
     /// The trigger whose tooltip is up or on its way, by its bounds.
     resting: Option<Bounds<Pixels>>,
+    /// The trigger dismissed with Escape, until the pointer leaves it.
+    dismissed: Option<Bounds<Pixels>>,
+    /// A child may consume Escape before it bubbles to this layer.
+    _key_interceptor: Subscription,
 }
 
 impl Tooltips {
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
+        let escaped = cx.weak_entity();
+        let key_interceptor = cx.intercept_keystrokes(move |event, window, cx| {
+            if event.keystroke.key.eq_ignore_ascii_case("escape") {
+                let window_handle = window.window_handle();
+                let _ = escaped.update(cx, |tooltips, cx| {
+                    if tooltips.window_handle == Some(window_handle) && tooltips.resting.is_some() {
+                        tooltips.dismiss(cx);
+                    }
+                });
+            }
+        });
         Self {
             overlay: cx.new(|_| TooltipOverlay::new().render_with(render_tooltip)),
+            window_handle: None,
             resting: None,
+            dismissed: None,
+            _key_interceptor: key_interceptor,
         }
     }
 
@@ -68,9 +89,10 @@ impl Tooltips {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.resting == Some(bounds) {
+        if self.resting == Some(bounds) || self.dismissed == Some(bounds) {
             return;
         }
+        self.window_handle = Some(window.window_handle());
         self.resting = Some(bounds);
         self.overlay.update(cx, |overlay, cx| {
             overlay.hide(cx);
@@ -88,9 +110,21 @@ impl Tooltips {
     /// The pointer left a trigger. Another one may already own the overlay, and
     /// this says nothing about that one.
     fn lift(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        if self.dismissed == Some(bounds) {
+            self.dismissed = None;
+        }
         if self.resting == Some(bounds) {
             self.hide(cx);
         }
+    }
+
+    /// Dismiss the current trigger without asking it again until it is left.
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        let Some(bounds) = self.resting else {
+            return;
+        };
+        self.dismissed = Some(bounds);
+        self.hide(cx);
     }
 
     /// Nothing stays up: the pointer left the window, or pressed a button.
@@ -104,6 +138,7 @@ impl Render for Tooltips {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let exited = cx.weak_entity();
         let pressed = exited.clone();
+        let escaped = exited.clone();
         div()
             .absolute()
             .inset_0()
@@ -115,12 +150,20 @@ impl Render for Tooltips {
                 move |_, _, window, _| {
                     window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
                         if phase.bubble() {
-                            let _ = exited.update(cx, |tooltips, cx| tooltips.hide(cx));
+                            let _ = exited.update(cx, |tooltips, cx| {
+                                tooltips.dismissed = None;
+                                tooltips.hide(cx);
+                            });
                         }
                     });
                     window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
                         if phase.bubble() {
                             let _ = pressed.update(cx, |tooltips, cx| tooltips.hide(cx));
+                        }
+                    });
+                    window.on_key_event(move |event: &KeyDownEvent, phase, _, cx| {
+                        if phase.bubble() && event.keystroke.key.eq_ignore_ascii_case("escape") {
+                            let _ = escaped.update(cx, |tooltips, cx| tooltips.dismiss(cx));
                         }
                     });
                 },
