@@ -1,6 +1,6 @@
 //! Integration tests draw the production sidebar and dispatch real pointer/key events.
 
-use std::process::Command;
+use std::{cell::RefCell, process::Command, rc::Rc};
 
 use super::*;
 use crate::sidebar::{HEADING_NAME_SIZE, HEADING_PATH_SIZE};
@@ -3475,6 +3475,138 @@ fn the_workdir_menu_does_not_move_the_workdir(cx: &mut TestAppContext) {
             .collect::<Vec<_>>();
         assert_eq!(order, vec![ids[0].clone(), ids[1].clone(), ids[2].clone()]);
     });
+    dispose(&fixture, cx);
+}
+
+const TEST_CONFIRMATION_CHOICES: &[(&str, gpui_kit::component::button::ButtonVariant)] = &[
+    (
+        "Cancel",
+        gpui_kit::component::button::ButtonVariant::Default,
+    ),
+    (
+        "Confirm",
+        gpui_kit::component::button::ButtonVariant::Danger,
+    ),
+];
+
+#[gpui_kit::test]
+fn confirmation_escape_cancels_once_and_restores_focus(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    let target = format!("select-session-{}", fixture.sessions[0]);
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let recorded_answers = answers.clone();
+
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.blur(cx);
+        window.focus_next(cx);
+        window.render_frame(cx);
+        for _ in 0..20 {
+            if window.find(target.clone()).focused() == Some(true) {
+                break;
+            }
+            window.press("tab", cx);
+        }
+        assert_eq!(window.find(target.clone()).focused(), Some(true));
+
+        crate::confirmation::ask(
+            window,
+            cx,
+            "Test confirmation",
+            "No action will be performed.",
+            TEST_CONFIRMATION_CHOICES,
+            move |choice, _, _| recorded_answers.borrow_mut().push(choice),
+        );
+        window.render_frame(cx);
+        assert!(window.try_find("dialog").is_some());
+
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("dialog").is_none());
+        assert_eq!(window.find(target.clone()).focused(), Some(true));
+    })
+    .unwrap();
+
+    assert_eq!(*answers.borrow(), [0]);
+    dispose(&fixture, cx);
+}
+
+#[gpui_kit::test]
+fn confirmation_unqualified_enter_cancels_without_confirming(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let recorded_answers = answers.clone();
+
+    cx.update_window(fixture.handle, |_, window, cx| {
+        crate::confirmation::ask(
+            window,
+            cx,
+            "Test confirmation",
+            "No action will be performed.",
+            TEST_CONFIRMATION_CHOICES,
+            move |choice, _, _| recorded_answers.borrow_mut().push(choice),
+        );
+        window.render_frame(cx);
+        assert_ne!(
+            window
+                .within("dialog")
+                .find(("confirmation-choice", 1usize))
+                .focused(),
+            Some(true),
+            "the affirmative choice must not already be focused"
+        );
+
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("dialog").is_none());
+    })
+    .unwrap();
+
+    assert_eq!(*answers.borrow(), [0]);
+    dispose(&fixture, cx);
+}
+
+#[gpui_kit::test]
+fn tab_focused_confirmation_choice_answers_once_on_enter(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let recorded_answers = answers.clone();
+
+    cx.update_window(fixture.handle, |_, window, cx| {
+        crate::confirmation::ask(
+            window,
+            cx,
+            "Test confirmation",
+            "No action will be performed.",
+            TEST_CONFIRMATION_CHOICES,
+            move |choice, _, _| recorded_answers.borrow_mut().push(choice),
+        );
+        window.render_frame(cx);
+        let affirmative = ("confirmation-choice", 1usize);
+        assert_ne!(
+            window.within("dialog").find(affirmative).focused(),
+            Some(true),
+            "the test must Tab to the affirmative choice"
+        );
+        for _ in 0..3 {
+            window.press("tab", cx);
+            if window.within("dialog").find(affirmative).focused() == Some(true) {
+                break;
+            }
+        }
+        assert_eq!(
+            window.within("dialog").find(affirmative).focused(),
+            Some(true),
+            "Tab must focus the affirmative choice"
+        );
+
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("dialog").is_none());
+    })
+    .unwrap();
+
+    assert_eq!(*answers.borrow(), [1]);
     dispose(&fixture, cx);
 }
 
