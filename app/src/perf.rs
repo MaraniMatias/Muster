@@ -29,10 +29,11 @@
 //! read into them.
 
 use crate::inspector::{prepare_tree, status_index, StatusIndex, TreeSource};
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::AppContext;
 use gpui_kit::{div, Context, IntoElement, Render, TestAppContext, Window};
 use muster_core::files::FileEntry;
-use muster_core::navigation::{ChangedFile, DiffOrigin, GitStatus};
+use muster_core::navigation::{ChangedFile, DiffHunk, DiffOrigin, FileDiff, GitStatus};
 use muster_core::window::WindowGeometry;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -357,6 +358,265 @@ fn perf_files_tree_preparation(cx: &mut TestAppContext) {
     }
 }
 
+/// A window over a synthetic checkout, with one live child to satisfy the app shell.
+struct PerfWindow {
+    handle: gpui_kit::AnyWindowHandle,
+    view: gpui_kit::Entity<crate::app::TerminalWindow>,
+    session: crate::terminal::TerminalSession,
+}
+
+fn open_perf_window(
+    cx: &mut TestAppContext,
+    opened: muster_core::navigation::OpenedDirectory,
+) -> PerfWindow {
+    use std::path::PathBuf;
+
+    let backend: std::sync::Arc<crate::pty::TerminalBackend> =
+        crate::pty::TerminalBackend::default().into();
+    let mut config = crate::terminal::TerminalSessionConfig::new(
+        "muster-perf-app".to_owned(),
+        std::env::temp_dir(),
+        80,
+        24,
+        Some(PathBuf::from("/bin/sh")),
+    );
+    config.args = Some(vec!["-c".to_owned(), "sleep 30".to_owned()]);
+    config.status_interval = Duration::from_millis(50);
+    config.drain_deadline = Duration::from_millis(200);
+    let session = crate::terminal::TerminalSession::spawn(backend.clone(), config)
+        .expect("the session spawns");
+    let close_session = session.clone();
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::app::load_fonts(cx);
+        crate::theme::install(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (handle, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                crate::app::window_bounds(WindowGeometry::default(), cx),
+                cx,
+                move |window, cx| {
+                    cx.new(move |cx| {
+                        let mut app =
+                            crate::app::TerminalWindow::with_session(session, backend, window, cx);
+                        app.navigation.merge(opened, true);
+                        app
+                    })
+                },
+            )
+        })
+        .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.activate_window();
+        window.render_frame(cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    PerfWindow {
+        handle,
+        view,
+        session: close_session,
+    }
+}
+
+fn close_perf_window(fixture: PerfWindow, cx: &mut TestAppContext) {
+    let PerfWindow {
+        handle,
+        view,
+        session,
+    } = fixture;
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .unwrap();
+    drop(view);
+    session.close().wait().expect("close completes");
+    cx.run_until_parked();
+}
+
+fn large_diff_fixture(file_count: usize, rows_per_file: usize) -> (GitStatus, Vec<FileDiff>) {
+    let mut changed_files = Vec::with_capacity(file_count);
+    let mut diffs = Vec::with_capacity(file_count);
+    for file in 0..file_count {
+        let path = format!("src/module_{file:03}.rs");
+        let mut original = String::new();
+        let mut modified = String::new();
+        let mut removed = String::new();
+        let mut added = String::new();
+        for row in 0..rows_per_file {
+            let old_line = format!("pub fn item_{file}_{row}() -> usize {{ {row} }}\n");
+            let new_line = format!("pub fn item_{file}_{row}() -> usize {{ {} }}\n", row + 1);
+            original.push_str(&old_line);
+            modified.push_str(&new_line);
+            removed.push('-');
+            removed.push_str(&old_line);
+            added.push('+');
+            added.push_str(&new_line);
+        }
+        let patch = format!(
+            "diff --git a/{path} b/{path}\nindex 0000000..1111111 100644\n--- a/{path}\n+++ b/{path}\n@@ -1,{rows_per_file} +1,{rows_per_file} @@\n{removed}{added}"
+        );
+        let total_lines = patch.lines().count();
+        changed_files.push(ChangedFile {
+            path: path.clone(),
+            old_path: None,
+            status: "M".to_owned(),
+            additions: Some(rows_per_file as u64),
+            deletions: Some(rows_per_file as u64),
+        });
+        diffs.push(FileDiff {
+            path,
+            patch,
+            syntax_sources: Some([
+                std::sync::Arc::<str>::from(original),
+                std::sync::Arc::<str>::from(modified),
+            ]),
+            revision: format!("perf-{file}"),
+            hunks: vec![DiffHunk {
+                start_line: 1,
+                end_line: rows_per_file as u64,
+            }],
+            total_lines,
+            is_binary: false,
+            image: None,
+            large: true,
+            too_large: false,
+            symlink_target: None,
+        });
+    }
+    (
+        GitStatus {
+            branch: Some("main".to_owned()),
+            head: Some("0f1e2d3".to_owned()),
+            default_branch: "main".to_owned(),
+            requested_origin: DiffOrigin::DefaultBranch,
+            origin: DiffOrigin::DefaultBranch,
+            ahead_count: Some(0),
+            files: changed_files,
+        },
+        diffs,
+    )
+}
+
+/// The app's central diff state preparing and drawing many files and rows.
+#[gpui_kit::test]
+#[ignore = "a measurement, not a test; run it with --ignored --nocapture"]
+fn perf_large_diff_through_app_state(cx: &mut TestAppContext) {
+    const FILES: usize = 48;
+    const ROWS_PER_FILE: usize = 40;
+
+    let directory = tempfile::tempdir().expect("the checkout directory is created");
+    let opened = muster_core::navigation::open_directory(directory.path())
+        .expect("the checkout is discovered");
+    let checkout = opened.checkout_id.clone();
+    let started = Instant::now();
+    let (status, diffs) = large_diff_fixture(FILES, ROWS_PER_FILE);
+    let construction = started.elapsed();
+    let first_path = diffs[0].path.clone();
+    let fixture = open_perf_window(cx, opened);
+    fixture.view.update(cx, |app, cx| {
+        app.git_status.insert(checkout.clone(), status);
+        for diff in diffs {
+            app.expanded_diffs
+                .insert((checkout.clone(), diff.path.clone()));
+            app.git_diff
+                .insert((checkout.clone(), diff.path.clone()), diff);
+        }
+        app.open_changes(&checkout, None, cx);
+    });
+
+    let mut generation = 0u64;
+    let diff = measure("diff prepare + render", || {
+        generation = generation.wrapping_add(1);
+        fixture.view.update(cx, |app, cx| {
+            if let Some(diff) = app
+                .git_diff
+                .get_mut(&(checkout.clone(), first_path.clone()))
+            {
+                diff.revision = format!("perf-{generation}");
+            }
+            cx.notify();
+        });
+        cx.update_window(fixture.handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    });
+    report(
+        &format!("diff: {FILES} files x {ROWS_PER_FILE} rows"),
+        &[
+            Figure {
+                name: "fixture construction",
+                total: construction,
+                each: construction,
+            },
+            diff,
+        ],
+    );
+    close_perf_window(fixture, cx);
+}
+
+/// Open a large Rust document in the app's editor and draw its syntax highlighting.
+#[gpui_kit::test]
+#[ignore = "a measurement, not a test; run it with --ignored --nocapture"]
+fn perf_open_and_highlight_large_document(cx: &mut TestAppContext) {
+    const LINES: usize = 3_000;
+    const PATH: &str = "src/large.rs";
+
+    let directory = tempfile::tempdir().expect("the checkout directory is created");
+    std::fs::create_dir_all(directory.path().join("src")).expect("the source directory is created");
+    let started = Instant::now();
+    let mut source = String::new();
+    for line in 0..LINES {
+        source.push_str(&format!(
+            "pub fn item_{line:04}() -> usize {{ {} }} // syntax baseline\n",
+            line % 101
+        ));
+    }
+    std::fs::write(directory.path().join(PATH), &source).expect("the document is written");
+    let opened = muster_core::navigation::open_directory(directory.path())
+        .expect("the checkout is discovered");
+    let checkout = opened
+        .repo
+        .checkouts
+        .iter()
+        .find(|item| item.id == opened.checkout_id)
+        .expect("the selected checkout is present")
+        .clone();
+    let preview = muster_core::files::read_preview(&opened.repo, &checkout, PATH)
+        .expect("the document is read");
+    let construction = started.elapsed();
+    let checkout_id = opened.checkout_id.clone();
+    let fixture = open_perf_window(cx, opened);
+
+    let document = measure("open + highlight + render", || {
+        fixture.view.update(cx, |app, _| {
+            app.document_request = app.document_request.wrapping_add(1);
+            app.document_view = None;
+            app.document_target = None;
+            app.open_document = Some((
+                checkout_id.clone(),
+                crate::document::DocumentPreview::Text(preview.clone()),
+            ));
+        });
+        cx.update_window(fixture.handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    });
+    report(
+        &format!("document: Rust, {LINES} lines"),
+        &[
+            Figure {
+                name: "fixture construction",
+                total: construction,
+                each: construction,
+            },
+            document,
+        ],
+    );
+    close_perf_window(fixture, cx);
+}
+
 /// A child running `script` under `/bin/sh`, with a short drain deadline so a
 /// measurement is not dominated by waiting for a child to be polite.
 fn script_session(script: &str, size: (u16, u16)) -> crate::terminal::TerminalSession {
@@ -372,7 +632,12 @@ fn script_session(script: &str, size: (u16, u16)) -> crate::terminal::TerminalSe
     config.args = Some(vec!["-c".to_owned(), script.to_owned()]);
     config.status_interval = Duration::from_millis(50);
     config.drain_deadline = Duration::from_millis(200);
-    crate::terminal::TerminalSession::spawn(backend(), config).expect("the session spawns")
+    let session =
+        crate::terminal::TerminalSession::spawn(backend(), config).expect("the session spawns");
+    session
+        .start_at(size.0, size.1)
+        .expect("the session takes its size");
+    session
 }
 
 fn backend() -> std::sync::Arc<crate::pty::TerminalBackend> {
