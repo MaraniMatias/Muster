@@ -387,6 +387,40 @@ fn a_focused_terminal_sends_a_keystroke_to_the_shell(cx: &mut TestAppContext) {
     assert!(typed, "the keystroke never reached the child's write path");
 }
 
+/// A click into a window the platform does not consider active makes it the
+/// active one, so the next keystroke is this window's.
+///
+/// The press is delivered whether or not the window is key -- the toolkit's
+/// view answers `acceptsFirstMouse` -- and nothing in the toolkit asks the
+/// platform to make the window key in return. Coming back from another
+/// desktop the click therefore lands here while the keyboard stays with the
+/// application that had it.
+#[gpui_kit::test]
+fn a_click_into_an_inactive_window_makes_it_the_active_one(cx: &mut TestAppContext) {
+    let backend = Arc::new(TerminalBackend::default());
+    let session = session(&backend, "cat");
+    let (handle, _window) = open(cx, size(px(800.), px(600.)), &backend, &session);
+    settle(cx, handle);
+
+    let mut cx = VisualTestContext::from_window(handle, cx);
+    assert!(
+        !cx.update(|window, _| window.is_window_active()),
+        "the window is active before anything clicked it"
+    );
+    cx.simulate_mouse_down(
+        gpui_kit::point(px(4.), px(40.)),
+        MouseButton::Left,
+        Default::default(),
+    );
+    cx.run_until_parked();
+
+    let _ = session.close().wait();
+    assert!(
+        cx.update(|window, _| window.is_window_active()),
+        "the click left the window inactive, so the keyboard stays with the application that had it"
+    );
+}
+
 /// How often the background reads run, and what that costs when nobody is
 /// looking.
 ///

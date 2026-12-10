@@ -23,9 +23,9 @@ use gpui_kit::component::{
     Disableable, TitleBar,
 };
 use gpui_kit::{
-    div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, Entity,
-    Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
-    PathPromptOptions, Pixels, Point, Render, ScrollHandle, SharedString, Size,
+    canvas, div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context,
+    Entity, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    ParentElement, PathPromptOptions, Pixels, Point, Render, ScrollHandle, SharedString, Size,
     StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, TitlebarOptions,
     WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions,
 };
@@ -4116,6 +4116,7 @@ impl Render for TerminalWindow {
             .bg(background)
             .text_color(text)
             .capture_key_down(cx.listener(Self::on_key))
+            .child(activation_listener())
             .child(self.titlebar(window, cx))
             .child(content)
             .child(self.tooltips.clone())
@@ -4123,6 +4124,36 @@ impl Render for TerminalWindow {
             .when_some(dialog, |root, dialog| root.child(dialog))
     }
 }
+/// A click that arrives while the window is not active brings the keyboard
+/// with it.
+///
+/// The click is delivered either way -- the toolkit's view answers
+/// `acceptsFirstMouse`, so a press on a window that is not key still reaches
+/// the element under the pointer -- but nothing in the toolkit asks the
+/// platform to make that window the key one. Coming back from another desktop
+/// the press therefore lands in this window while the keys keep going to the
+/// application that had them, which is what a click is supposed to end.
+///
+/// The listener is the window's own rather than an element's, and it answers
+/// in the capture phase: a child that stops propagation -- the title bar, a
+/// link in the terminal -- still leaves the press a click that must activate.
+/// It is registered as the root is painted, which is what a window listener
+/// asks for, and it does nothing at all once the window is active.
+fn activation_listener() -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        |_, _, window: &mut Window, _cx: &mut App| {
+            window.on_mouse_event(|_: &MouseDownEvent, phase, window, cx| {
+                if !phase.capture() || window.is_window_active() {
+                    return;
+                }
+                cx.activate(true);
+                window.activate_window();
+            });
+        },
+    )
+}
+
 impl Drop for TerminalWindow {
     fn drop(&mut self) {
         if !self.injected {
