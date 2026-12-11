@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.3-rc.1
 
 - **Candidate: the toolkit's elastic scroll is off.** A fast scroll in the diff
   or in an open file could move the whole pane instead of only its rows. This
