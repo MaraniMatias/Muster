@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Candidate: the toolkit's elastic scroll is off.** A fast scroll in the diff
+  or in an open file could move the whole pane instead of only its rows. This
+  build turns the toolkit's scroll stretch off everywhere, which also turns the
+  app's animations off, so it is a candidate to confirm the cause and not the
+  final fix. macOS only. `docs/scroll-bounce-candidate.md` says what was and was
+  not verified, and how to undo it.
+
 ## 1.6.2
 
 - **The toolkit moves from gpui-kit 0.8 to 0.13.** The app and its local diff
