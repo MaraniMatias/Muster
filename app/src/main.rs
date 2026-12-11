@@ -27,6 +27,13 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {
             gpui_kit::init(cx);
+            // The toolkit's elastic scroll wrapper stretches the diff and the
+            // document past their ends with a fast scroll, and keeps the wheel
+            // while it does, which reads as a second scroll moving the whole
+            // panel. Reduced motion stops that stretch, and the app's other
+            // animations with it; docs/scroll-bounce-candidate.md says why
+            // this is a candidate and how to undo it.
+            cx.set_reduce_motion(true);
             muster_native::terminal::install_keys(cx);
             muster_native::theme::install(cx);
             // macOS only, and before any window exists: the menu bar is set once
