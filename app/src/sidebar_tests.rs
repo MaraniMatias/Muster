@@ -1813,7 +1813,19 @@ pub(super) fn open(cx: &mut TestAppContext) -> Fixture {
     let repo = Repo::plain(directory.path(), "test").unwrap();
     let checkout = repo.checkouts[0].id.clone();
     let backend = Arc::new(TerminalBackend::default());
-    let mut sessions = Vec::new();
+    let sessions: Vec<String> = (0..2)
+        .map(|_| {
+            format!(
+                "sidebar-test-{}-{}",
+                std::process::id(),
+                NEXT_SESSION.fetch_add(1, Ordering::Relaxed)
+            )
+        })
+        .collect();
+    let window_sessions = sessions.clone();
+    let session_directory = directory.path().to_owned();
+    let window_backend = backend.clone();
+    let window_checkout = checkout.clone();
     cx.update(|cx| {
         gpui_kit::init(cx);
         load_fonts(cx);
@@ -1822,29 +1834,24 @@ pub(super) fn open(cx: &mut TestAppContext) -> Fixture {
         // it moves is a click on nothing: the tests draw the frame as it is.
         cx.set_reduce_motion(true);
     });
-    let (handle, view) = cx.update(|cx| {
+    let task = cx.update(|cx| {
         gpui_kit::open_window(
             window_bounds(WindowGeometry::default(), cx),
             cx,
-            |window, cx| {
+            move |window, cx| {
                 cx.new(|cx| {
-                    let mut app = TerminalWindow::empty(backend.clone(), true, cx);
+                    let mut app = TerminalWindow::empty(window_backend.clone(), true, cx);
                     app.navigation.merge(
                         navigation::OpenedDirectory {
                             repo,
-                            checkout_id: checkout.clone(),
+                            checkout_id: window_checkout.clone(),
                         },
                         true,
                     );
-                    for _ in 0..2 {
-                        let id = format!(
-                            "sidebar-test-{}-{}",
-                            std::process::id(),
-                            NEXT_SESSION.fetch_add(1, Ordering::Relaxed)
-                        );
+                    for id in window_sessions {
                         let mut config = TerminalSessionConfig::new(
                             id.clone(),
-                            directory.path().to_owned(),
+                            session_directory.clone(),
                             80,
                             24,
                             Some(PathBuf::from("/bin/sh")),
@@ -1871,7 +1878,7 @@ pub(super) fn open(cx: &mut TestAppContext) -> Fixture {
                         app.terminals.insert(
                             id.clone(),
                             LiveTerminal {
-                                checkout_id: checkout.clone(),
+                                checkout_id: window_checkout.clone(),
                                 view: terminal,
                                 shell,
                             },
@@ -1879,7 +1886,7 @@ pub(super) fn open(cx: &mut TestAppContext) -> Fixture {
                         app.navigation.add_session(
                             Session {
                                 id: id.clone(),
-                                checkout_id: checkout.clone(),
+                                checkout_id: window_checkout.clone(),
                                 name: "sh".into(),
                                 created_at: "test".into(),
                                 session_type: SessionType::Shell,
@@ -1887,15 +1894,14 @@ pub(super) fn open(cx: &mut TestAppContext) -> Fixture {
                             },
                             Some(app.navigation.revision),
                         );
-                        sessions.push(id);
                     }
                     app.focus_terminal(window, cx);
                     app
                 })
             },
         )
-        .unwrap()
     });
+    let (handle, view) = crate::test_window::finish(cx, task).unwrap();
     cx.update_window(handle, |_, window, cx| {
         window.activate_window();
         window.render_frame(cx);
@@ -3703,7 +3709,7 @@ pub(super) fn open_git(cx: &mut TestAppContext) -> GitFixture {
 /// after.
 pub(super) fn open_git_with(
     cx: &mut TestAppContext,
-    edit: impl FnOnce(&mut Navigation),
+    edit: impl FnOnce(&mut Navigation) + 'static,
 ) -> GitFixture {
     let directory = tempfile::tempdir().unwrap();
     let root = git_repository(directory.path());
@@ -3733,7 +3739,7 @@ fn open_over(
 fn open_over_with(
     opened: navigation::OpenedDirectory,
     cx: &mut TestAppContext,
-    edit: impl FnOnce(&mut Navigation),
+    edit: impl FnOnce(&mut Navigation) + 'static,
 ) -> (AnyWindowHandle, Entity<TerminalWindow>) {
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -3743,11 +3749,11 @@ fn open_over_with(
         // it moves is a click on nothing: the tests draw the frame as it is.
         cx.set_reduce_motion(true);
     });
-    let (handle, view) = cx.update(|cx| {
+    let task = cx.update(|cx| {
         gpui_kit::open_window(
             window_bounds(WindowGeometry::default(), cx),
             cx,
-            |_window, cx| {
+            move |_window, cx| {
                 cx.new(|cx| {
                     let mut app =
                         TerminalWindow::empty(Arc::new(TerminalBackend::default()), true, cx);
@@ -3757,8 +3763,8 @@ fn open_over_with(
                 })
             },
         )
-        .unwrap()
     });
+    let (handle, view) = crate::test_window::finish(cx, task).unwrap();
     cx.update_window(handle, |_, window, cx| {
         window.activate_window();
         window.render_frame(cx);
@@ -3789,11 +3795,11 @@ pub(super) fn open_second_window(
     cx: &mut TestAppContext,
 ) -> (AnyWindowHandle, Entity<TerminalWindow>) {
     let opened = navigation::open_directory(&fixture.root).unwrap();
-    let (handle, view) = cx.update(|cx| {
+    let task = cx.update(|cx| {
         gpui_kit::open_window(
             window_bounds(WindowGeometry::default(), cx),
             cx,
-            |_window, cx| {
+            move |_window, cx| {
                 cx.new(|cx| {
                     let mut app =
                         TerminalWindow::empty(Arc::new(TerminalBackend::default()), true, cx);
@@ -3802,8 +3808,8 @@ pub(super) fn open_second_window(
                 })
             },
         )
-        .unwrap()
     });
+    let (handle, view) = crate::test_window::finish(cx, task).unwrap();
     cx.update_window(handle, |_, window, cx| {
         window.activate_window();
         window.render_frame(cx);
@@ -5419,7 +5425,17 @@ fn closing_a_terminal_racing_window_shutdown_closes_it_once() {
 
 #[test]
 fn shortcuts_respect_platform_and_keyboard_layout() {
-    let parse = |key: &str| gpui_kit::Keystroke::parse(key).unwrap();
+    let parse = |key: &str| {
+        gpui_kit::Keystroke::parse_with_os(
+            key,
+            if cfg!(target_os = "macos") {
+                gpui_kit::OperatingSystem::Mac
+            } else {
+                gpui_kit::OperatingSystem::Linux
+            },
+        )
+        .unwrap()
+    };
     let prefix = if cfg!(target_os = "macos") {
         "cmd"
     } else {

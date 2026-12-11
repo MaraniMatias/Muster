@@ -16,8 +16,8 @@ use std::sync::Arc;
 use gpui_kit::{
     div, img, px, size, App, AppContext, Bounds, Context, FocusHandle, Image, ImageFormat,
     ImageSource, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, TestSupportExt, TitlebarOptions, WeakEntity, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowOptions,
+    StatefulInteractiveElement, Styled, TaskExt, TestSupportExt, TitlebarOptions, WeakEntity,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowOptions,
 };
 
 use crate::menus::CloseAbout;
@@ -157,13 +157,14 @@ pub fn open(cx: &mut App) {
     if already_open.is_some() {
         return;
     }
-    let opened = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
-        cx.new(|cx| About::new(window, cx))
-    })
-    .ok();
-    if let Some((_, view)) = opened {
+    gpui_kit::open_window(window_options(cx), cx, |window, cx| {
+        let view = cx.new(|cx| About::new(window, cx));
         OPEN.with(|open| *open.borrow_mut() = Some(view.downgrade()));
-    }
+        view
+    })
+    // The window opens on a later tick, so its failure cannot be answered
+    // here; it is reported, never dropped.
+    .detach_and_log_err(cx);
 }
 
 /// The panel's window: the size its content is, and a title the platform draws.

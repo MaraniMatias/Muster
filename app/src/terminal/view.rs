@@ -1403,7 +1403,7 @@ impl TerminalView {
 
     fn on_scroll_wheel(
         &mut self,
-        event: &gpui_kit::ScrollWheelEvent,
+        event: &gpui_kit::ScrollEvent,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2363,7 +2363,7 @@ impl Render for TerminalView {
                 MouseButton::Right,
                 cx.listener(|this, event, _, cx| this.on_mouse_up(event, true, cx)),
             )
-            .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
+            .on_scroll(cx.listener(Self::on_scroll_wheel))
             .on_key_down(cx.listener(Self::on_key_down))
             .child(
                 canvas(
@@ -3091,8 +3091,8 @@ mod tests {
         use gpui_kit::{component::WindowExt, AppContext, Focusable};
         let session = script_session("printf ready; cat");
         cx.update(gpui_kit::init);
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::open_window(Default::default(), cx, |_, cx| {
+        let task = cx.update(|cx| {
+            gpui_kit::open_window(Default::default(), cx, move |_, cx| {
                 cx.new(|cx| {
                     TerminalView::new(
                         session,
@@ -3104,8 +3104,8 @@ mod tests {
                     )
                 })
             })
-            .unwrap()
         });
+        let (handle, view) = crate::test_window::finish(cx, task).unwrap();
         let session = view.read_with(cx, |view, _| Arc::clone(view.session()));
         assert!(wait_for_char(&session, 'r'));
         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
@@ -4321,7 +4321,7 @@ mod tests {
         cx.simulate_mouse_down(position, MouseButton::Left, Default::default());
         cx.update(|window, cx| {
             window.dispatch_event(
-                gpui_kit::ScrollWheelEvent {
+                gpui_kit::ScrollEvent {
                     position,
                     delta: gpui_kit::ScrollDelta::Lines(point(0., -3.)),
                     ..Default::default()
@@ -4356,7 +4356,7 @@ mod tests {
         cx.simulate_click(position, Default::default());
         cx.update(|window, cx| {
             window.dispatch_event(
-                gpui_kit::ScrollWheelEvent {
+                gpui_kit::ScrollEvent {
                     position,
                     delta: gpui_kit::ScrollDelta::Lines(point(0., 3.)),
                     ..Default::default()
@@ -4381,7 +4381,7 @@ mod tests {
         for _ in 0..2 {
             cx.update(|window, cx| {
                 window.dispatch_event(
-                    gpui_kit::ScrollWheelEvent {
+                    gpui_kit::ScrollEvent {
                         position,
                         delta: gpui_kit::ScrollDelta::Pixels(point(px(0.0), cell.height / 2.0)),
                         ..Default::default()

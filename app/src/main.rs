@@ -6,7 +6,7 @@
 //!
 //! [`TerminalWindow`]: muster_native::app::TerminalWindow
 
-use gpui_kit::{App, AppContext, Window};
+use gpui_kit::{App, AppContext, TaskExt, Window};
 
 use muster_native::app::{self, TerminalWindow};
 
@@ -43,13 +43,15 @@ fn main() {
             gpui_kit::open_window(
                 app::window_bounds(geometry, cx),
                 cx,
-                |window: &mut Window, cx: &mut App| {
+                move |window: &mut Window, cx: &mut App| {
                     // Before the window exists: a quit that arrives while the shell
                     // is spawning has to find somebody already holding it.
                     app::install_quit_path(cx);
                     cx.new(|cx| TerminalWindow::new(window, geometry, cx))
                 },
             )
-            .expect("muster: failed to open window");
+            // The window opens on a later tick, so its failure cannot be
+            // answered here by an `expect`; it is reported, never dropped.
+            .detach_and_log_err(cx);
         });
 }

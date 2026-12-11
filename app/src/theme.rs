@@ -832,11 +832,12 @@ fn content_highlight_theme(theme: &Theme) -> HighlightTheme {
         "syntax": syntax,
     }))
     .expect("the content highlight theme is this crate's own literal");
-    HighlightTheme {
-        name: "muster-content".into(),
-        appearance: ThemeMode::Dark,
-        style,
-    }
+    serde_json::from_value(serde_json::json!({
+        "name": "muster-content",
+        "appearance": ThemeMode::Dark,
+        "style": style,
+    }))
+    .expect("the content highlight theme is this crate's own literal")
 }
 
 /// Ink the toolkit paints a state with, where a state has one meaning only.

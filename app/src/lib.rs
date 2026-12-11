@@ -85,6 +85,9 @@ pub mod logging;
 #[cfg(test)]
 mod perf;
 
+#[cfg(test)]
+mod test_window;
+
 /// Repository, checkout and terminal status types shared with the backend.
 pub use muster_core::workspace;
 

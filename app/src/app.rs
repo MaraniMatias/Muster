@@ -410,13 +410,9 @@ impl InteractiveElement for StatefulButton {
 }
 impl StatefulInteractiveElement for StatefulButton {}
 pub(crate) trait ButtonA11y {
-    fn aria_expanded(self, expanded: bool) -> Self;
     fn aria_selected(self, selected: bool) -> Self;
 }
 impl ButtonA11y for Button {
-    fn aria_expanded(self, expanded: bool) -> Self {
-        StatefulButton(self).aria_expanded(expanded).0
-    }
     fn aria_selected(self, selected: bool) -> Self {
         StatefulButton(self).aria_selected(selected).0
     }

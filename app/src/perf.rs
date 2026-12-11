@@ -299,18 +299,17 @@ fn perf_files_tree_preparation(cx: &mut TestAppContext) {
         let started = Instant::now();
         let fixture = tree_fixture(folders, per_folder);
         let built = started.elapsed();
-        let (handle, _view) = cx
-            .update(|cx| {
-                gpui_kit::init(cx);
-                crate::app::load_fonts(cx);
-                crate::theme::install(cx);
-                gpui_kit::open_window(
-                    crate::app::window_bounds(WindowGeometry::default(), cx),
-                    cx,
-                    |_, cx| cx.new(|_| Empty),
-                )
-            })
-            .unwrap();
+        let task = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::app::load_fonts(cx);
+            crate::theme::install(cx);
+            gpui_kit::open_window(
+                crate::app::window_bounds(WindowGeometry::default(), cx),
+                cx,
+                |_, cx| cx.new(|_| Empty),
+            )
+        });
+        let (handle, _view) = crate::test_window::finish(cx, task).unwrap();
         cx.update_window(handle, |_, window, _| {
             let mut widths = HashMap::new();
             let source = TreeSource {
@@ -393,22 +392,21 @@ fn open_perf_window(
         crate::theme::install(cx);
         cx.set_reduce_motion(true);
     });
-    let (handle, view) = cx
-        .update(|cx| {
-            gpui_kit::open_window(
-                crate::app::window_bounds(WindowGeometry::default(), cx),
-                cx,
-                move |window, cx| {
-                    cx.new(move |cx| {
-                        let mut app =
-                            crate::app::TerminalWindow::with_session(session, backend, window, cx);
-                        app.navigation.merge(opened, true);
-                        app
-                    })
-                },
-            )
-        })
-        .unwrap();
+    let task = cx.update(|cx| {
+        gpui_kit::open_window(
+            crate::app::window_bounds(WindowGeometry::default(), cx),
+            cx,
+            move |window, cx| {
+                cx.new(move |cx| {
+                    let mut app =
+                        crate::app::TerminalWindow::with_session(session, backend, window, cx);
+                    app.navigation.merge(opened, true);
+                    app
+                })
+            },
+        )
+    });
+    let (handle, view) = crate::test_window::finish(cx, task).unwrap();
     cx.update_window(handle, |_, window, cx| {
         window.activate_window();
         window.render_frame(cx);

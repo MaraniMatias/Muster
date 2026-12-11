@@ -972,29 +972,37 @@ mod tests {
             gpui_kit::init(cx);
             crate::theme::install(cx);
         });
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+        let window_shell = shell.clone();
+        let window_backend = backend.clone();
+        let window_source = source.clone();
+        let window_target = target.clone();
+        let task = cx.update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |window, cx| {
                 cx.new(|cx| {
-                    let mut app =
-                        TerminalWindow::with_session(shell.clone(), backend.clone(), window, cx);
+                    let mut app = TerminalWindow::with_session(
+                        window_shell.clone(),
+                        window_backend.clone(),
+                        window,
+                        cx,
+                    );
                     app.navigation.merge(
                         muster_core::navigation::OpenedDirectory {
                             repo: first,
-                            checkout_id: source.clone(),
+                            checkout_id: window_source.clone(),
                         },
                         true,
                     );
                     app.navigation.merge(
                         muster_core::navigation::OpenedDirectory {
                             repo: second,
-                            checkout_id: target.clone(),
+                            checkout_id: window_target.clone(),
                         },
                         false,
                     );
                     app.navigation.add_session(
                         Session {
-                            id: shell.id().into(),
-                            checkout_id: source.clone(),
+                            id: window_shell.id().into(),
+                            checkout_id: window_source.clone(),
                             name: "sh".into(),
                             created_at: "test".into(),
                             session_type: SessionType::Shell,
@@ -1002,13 +1010,16 @@ mod tests {
                         },
                         Some(app.navigation.revision),
                     );
-                    app.terminals.get_mut(shell.id()).unwrap().checkout_id = source.clone();
+                    app.terminals
+                        .get_mut(window_shell.id())
+                        .unwrap()
+                        .checkout_id = window_source.clone();
                     app.set_follow_worktree(FollowWorktree::Agent);
                     app
                 })
             })
-            .unwrap()
         });
+        let (handle, view) = crate::test_window::finish(cx, task).unwrap();
         for _ in 0..3 {
             cx.update_window(handle, |_, window, cx| window.render_frame(cx))
                 .unwrap();
@@ -1111,29 +1122,37 @@ mod tests {
             gpui_kit::init(cx);
             crate::theme::install(cx);
         });
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+        let window_shell = shell.clone();
+        let window_backend = backend.clone();
+        let window_source = source.clone();
+        let window_target = target.clone();
+        let task = cx.update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |window, cx| {
                 cx.new(|cx| {
-                    let mut app =
-                        TerminalWindow::with_session(shell.clone(), backend.clone(), window, cx);
+                    let mut app = TerminalWindow::with_session(
+                        window_shell.clone(),
+                        window_backend.clone(),
+                        window,
+                        cx,
+                    );
                     app.navigation.merge(
                         muster_core::navigation::OpenedDirectory {
                             repo: first,
-                            checkout_id: source.clone(),
+                            checkout_id: window_source.clone(),
                         },
                         true,
                     );
                     app.navigation.merge(
                         muster_core::navigation::OpenedDirectory {
                             repo: second,
-                            checkout_id: target.clone(),
+                            checkout_id: window_target.clone(),
                         },
                         false,
                     );
                     app.navigation.add_session(
                         Session {
-                            id: shell.id().into(),
-                            checkout_id: source.clone(),
+                            id: window_shell.id().into(),
+                            checkout_id: window_source.clone(),
                             name: "sh".into(),
                             created_at: "test".into(),
                             session_type: SessionType::Shell,
@@ -1141,13 +1160,16 @@ mod tests {
                         },
                         Some(app.navigation.revision),
                     );
-                    app.terminals.get_mut(shell.id()).unwrap().checkout_id = source.clone();
+                    app.terminals
+                        .get_mut(window_shell.id())
+                        .unwrap()
+                        .checkout_id = window_source.clone();
                     app.set_follow_worktree(FollowWorktree::Both);
                     app
                 })
             })
-            .unwrap()
         });
+        let (handle, view) = crate::test_window::finish(cx, task).unwrap();
         for _ in 0..3 {
             cx.update_window(handle, |_, window, cx| window.render_frame(cx))
                 .unwrap();

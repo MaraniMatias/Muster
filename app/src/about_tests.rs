@@ -68,8 +68,12 @@ fn the_close_key_closes_the_panel(cx: &mut TestAppContext) {
 fn a_second_request_finds_the_panel_that_is_already_open(cx: &mut TestAppContext) {
     ready(cx);
     cx.update(open);
+    // The window opens on a later tick, and only then is the panel the one
+    // a second request finds.
+    cx.run_until_parked();
     let before = cx.update(|cx| cx.windows().len());
     cx.update(open);
+    cx.run_until_parked();
     assert_eq!(
         cx.update(|cx| cx.windows().len()),
         before,
@@ -83,12 +87,12 @@ fn a_second_request_finds_the_panel_that_is_already_open(cx: &mut TestAppContext
 
 fn open_panel(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<About>) {
     ready(cx);
-    cx.update(|cx| {
+    let task = cx.update(|cx| {
         gpui_kit::open_window(window_options(cx), cx, |window, cx| {
             cx.new(|cx| About::new(window, cx))
         })
-    })
-    .unwrap()
+    });
+    crate::test_window::finish(cx, task).unwrap()
 }
 
 /// What the panel draws with: the installed palette, which is a global the app

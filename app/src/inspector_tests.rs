@@ -7213,14 +7213,14 @@ async fn a_link_clicked_after_its_window_is_released_opens_nothing(cx: &mut Test
 
     // A window that has nothing in it, so the handler can be called with the
     // `Window` and `App` the text view would have handed it.
-    let (handle, _) = cx.update(|cx| {
+    let task = cx.update(|cx| {
         gpui_kit::open_window(
             crate::app::window_bounds(WindowGeometry::default(), cx),
             cx,
             |_, cx| cx.new(|_| Empty),
         )
-        .expect("a window to click in")
     });
+    let (handle, _) = crate::test_window::finish(cx, task).expect("a window to click in");
     let click = ClickEvent::Mouse(MouseClickEvent {
         down: MouseDownEvent {
             button: MouseButton::Left,
@@ -8225,7 +8225,15 @@ async fn review_composer_keeps_text_while_widening_and_escape_cancels(cx: &mut T
         });
         // ⌘↵ finishes the note being edited, and is stopped before the input's own
         // Return, so the saved text carries no newline of its own.
-        window.dispatch_keystroke(gpui_kit::Keystroke::parse("secondary-enter").unwrap(), cx);
+        let host = if cfg!(target_os = "macos") {
+            gpui_kit::OperatingSystem::Mac
+        } else {
+            gpui_kit::OperatingSystem::Linux
+        };
+        window.dispatch_keystroke(
+            gpui_kit::Keystroke::parse_with_os("secondary-enter", host).unwrap(),
+            cx,
+        );
         fixture.view.update(cx, |app, cx| {
             let note = &app.review.notes[&fixture.checkout][0];
             assert!(
