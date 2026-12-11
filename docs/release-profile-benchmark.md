@@ -1,6 +1,6 @@
 # Release profile benchmark
 
-On 2026-12-10, both release profiles were built from `d94e2d1` on an Apple
+On 2026-12-10, both release profiles were built from `de7c659` on an Apple
 M1 Pro (32 GiB, Darwin 27.2.0 arm64), with Rust and Cargo 1.100.1. The only
 differences were the two profile settings introduced by `8dd047b`. The baseline
 uses Cargo's release defaults for those settings (`lto = false`, which permits
@@ -9,8 +9,21 @@ and `codegen-units = 1`. Both retain the same optimization level and strip polic
 
 | Production executable (`Muster`, before packaging) | Baseline | Current | Change |
 | --- | ---: | ---: | ---: |
-| Size | 95,877,448 bytes | 86,133,000 bytes | −10.2% |
-| Fresh-target build, wall time (one build each) | 85.4 s | 114.5 s | +34% |
+| Size | 100,632,056 bytes | 89,487,224 bytes | −11.1% |
+| Fresh-target build, wall time (one build each) | 104.7 s | 128.7 s | +23% |
+
+The current profile measured 86,133,000 bytes at `d94e2d1`, with toolkit 0.8; at
+`de7c659`, with toolkit 0.13.0, it measures 89,487,224 bytes, 3,354,224 bytes
+more.
+
+The document-open case is the one that changed between toolkits: it measured
+16,891.44 µs at `d94e2d1` with toolkit 0.8 and measures 29,246.85 µs here. A
+separate experiment measured the same case in one session: 17.5 ms on toolkit
+0.8, 29.8 ms on 0.13.0 with Muster's patches, and 29.8 ms on 0.13.0 with the
+local highlighter patch reverted to upstream. The regression comes from the
+toolkit's document path and not from Muster's patch. The lock file moves
+`tree-sitter` from 0.26.13 to 0.27.2; that is a correlation, not a proven
+cause.
 
 The five ignored `app/src/perf.rs` benchmarks used release test executables.
 After one warm-up per profile, seven runs per profile were recorded, alternating
@@ -19,15 +32,16 @@ medians per operation in microseconds; brackets show the range across runs.
 
 | Operation | Baseline, µs | Current, µs | Median change |
 | --- | ---: | ---: | ---: |
-| Terminal painting snapshot, 300×100 | 216.78 [216.48–221.31] | 171.16 [170.28–172.90] | −21.0% |
-| Idle terminal snapshot, 300×100 | 218.25 [217.70–220.03] | 171.29 [169.93–173.19] | −21.5% |
-| Diff preparation and headless render, 48 files × 40 rows | 3,456.32 [3,444.33–3,469.56] | 3,195.79 [3,187.58–3,266.67] | −7.5% |
-| Files tree preparation, 908 rows, warm widths | 106.72 [106.24–108.07] | 102.29 [101.07–104.24] | −4.1% |
-| Document open, highlighting and headless render, 3,000 lines | 16,877.23 [16,862.03–16,914.71] | 16,891.44 [16,880.82–16,930.68] | +0.1% |
+| Terminal painting snapshot, 300×100 | 219.92 [217.53–232.43] | 175.13 [170.60–177.29] | −20.4% |
+| Idle terminal snapshot, 300×100 | 222.38 [219.31–233.02] | 172.56 [171.09–177.70] | −22.4% |
+| Diff preparation and headless render, 48 files × 40 rows | 2,604.69 [2,363.18–2,745.87] | 2,217.66 [2,185.05–2,389.13] | −14.9% |
+| Files tree preparation, 908 rows, warm widths | 109.75 [106.93–112.98] | 103.30 [101.15–106.56] | −5.9% |
+| Document open, highlighting and headless render, 3,000 lines | 29,647.48 [28,555.95–30,141.39] | 29,246.85 [28,868.97–29,904.68] | −1.4% |
 
-Keep the current profile: the smaller macOS binary and faster terminal and diff
-operations justify the longer release build on this machine. The document result
-is within measured variation. This measures the two settings together, not their
+Keep the current profile: the smaller macOS binary and faster terminal, tree and
+diff operations justify the longer release build on this machine. The document
+result is within measured variation between the two profiles; the difference
+between toolkits is not. This measures the two settings together, not their
 individual effects. It does not establish native frame latency, startup time,
 packaged size, or results on Linux or Intel macOS. The single build timings are
 indicative, not a build-time regression threshold.

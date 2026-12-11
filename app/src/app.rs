@@ -400,8 +400,8 @@ pub(crate) use crate::session_owner::{end_shell, host, spawn_and_claim};
 use crate::terminal::CellMetrics;
 
 // Kit Button already has a stable ID, but only exposes the generic interactive
-// trait. Use GPUI's native stateful setters on that same interactivity, so fold
-// expansion metadata describes the real focused control, not a second node.
+// trait. Use GPUI's native stateful setters on that same interactivity, so a
+// selection state describes the real focused control, not a second node.
 pub(crate) struct StatefulButton(Button);
 impl InteractiveElement for StatefulButton {
     fn interactivity(&mut self) -> &mut gpui_kit::Interactivity {

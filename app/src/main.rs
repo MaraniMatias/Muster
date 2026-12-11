@@ -6,7 +6,7 @@
 //!
 //! [`TerminalWindow`]: muster_native::app::TerminalWindow
 
-use gpui_kit::{App, AppContext, TaskExt, Window};
+use gpui_kit::{App, AppContext, Window};
 
 use muster_native::app::{self, TerminalWindow};
 
@@ -40,7 +40,7 @@ fn main() {
             // The window's own size, as its own file keeps it: the window opens
             // at it, and it is the size the window comes back to.
             let geometry = app::restored_geometry();
-            gpui_kit::open_window(
+            let window = gpui_kit::open_window(
                 app::window_bounds(geometry, cx),
                 cx,
                 move |window: &mut Window, cx: &mut App| {
@@ -49,9 +49,17 @@ fn main() {
                     app::install_quit_path(cx);
                     cx.new(|cx| TerminalWindow::new(window, geometry, cx))
                 },
-            )
+            );
             // The window opens on a later tick, so its failure cannot be
-            // answered here by an `expect`; it is reported, never dropped.
-            .detach_and_log_err(cx);
+            // answered here by an `expect`. A window that never opens leaves
+            // an app nobody can see and nobody can quit, so the failure is
+            // reported and the app ends.
+            cx.spawn(async move |cx| {
+                if let Err(error) = window.await {
+                    log::error!("the main window did not open: {error}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
         });
 }
