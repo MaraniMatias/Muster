@@ -772,7 +772,7 @@ fn rename_captures(query: &str) -> String {
     renamed
 }
 
-/// Legacy's content ink and syntax tokens as the toolkit's highlight theme.
+/// Legacy's content ink and syntax tokens, in the toolkit's own JSON spelling.
 ///
 /// The toolkit paints both the read-only editor and the diff from this one
 /// theme, so a file keeps its colours when it stops being a document. A token
@@ -784,7 +784,7 @@ fn rename_captures(query: &str) -> String {
 /// private to the toolkit: this is the toolkit's own route in, not a
 /// reimplementation of it, and it takes the toolkit's own `#rrggbb` spelling
 /// rather than a float crossing, so a token arrives as the colour Legacy wrote.
-fn content_highlight_theme(theme: &Theme) -> HighlightTheme {
+fn content_highlight_style(theme: &Theme) -> serde_json::Value {
     let token = |value: u32| format!("#{value:06x}");
     let ink = |value: u32| serde_json::Value::String(token(value));
     let installed =
@@ -814,7 +814,7 @@ fn content_highlight_theme(theme: &Theme) -> HighlightTheme {
         }
         syntax.insert(name.into(), style.into());
     }
-    let style = serde_json::from_value::<HighlightThemeStyle>(serde_json::json!({
+    serde_json::json!({
         // The document, the diff and the terminal grid are the window's body,
         // so they are one surface: the base the chrome is painted on.
         "editor.background": installed(theme.background),
@@ -830,13 +830,25 @@ fn content_highlight_theme(theme: &Theme) -> HighlightTheme {
         "hint": token(CONTENT_ACCENT),
         "success": installed(theme.success),
         "syntax": syntax,
+    })
+}
+
+/// The toolkit's highlight theme, read from the spelling above.
+///
+/// The theme's own type cannot be named in a literal since the toolkit made it
+/// `#[non_exhaustive]`, so it is read through serde, and a second time to reach
+/// the type the app installs. Both reads are the toolkit's own route in, and
+/// `the_content_theme_survives_its_serde_round_trip` is what says nothing is
+/// lost on the way.
+fn content_highlight_theme(theme: &Theme) -> HighlightTheme {
+    let style = serde_json::from_value::<HighlightThemeStyle>(content_highlight_style(theme))
+        .expect("the content highlight theme is this crate's own literal");
+    serde_json::from_value(serde_json::json!({
+        "name": "muster-content",
+        "appearance": ThemeMode::Dark,
+        "style": style,
     }))
-    .expect("the content highlight theme is this crate's own literal");
-    HighlightTheme {
-        name: "muster-content".into(),
-        appearance: ThemeMode::Dark,
-        style,
-    }
+    .expect("the content highlight theme is this crate's own literal")
 }
 
 /// Ink the toolkit paints a state with, where a state has one meaning only.
@@ -1498,6 +1510,33 @@ mod tests {
     /// than as a float that went somewhere and came back.
     fn assert_token(actual: Option<Hsla>, expected: Hsla) {
         assert_eq!(actual, Some(expected));
+    }
+
+    /// The content theme is read through serde twice, because the toolkit's
+    /// own type cannot be named in a literal any more. A round trip is only the
+    /// same theme if nothing is dropped on the way, so this asks for every key
+    /// the literal wrote and for the theme to survive its own spelling.
+    #[gpui_kit::test]
+    fn the_content_theme_survives_its_serde_round_trip(cx: &mut TestAppContext) {
+        dark(cx);
+        cx.update(|cx| {
+            let theme = Theme::global(cx);
+            let literal = content_highlight_style(theme);
+            let installed = content_highlight_theme(theme);
+            let wanted: HighlightThemeStyle =
+                serde_json::from_value(literal).expect("the literal is the style's own spelling");
+            assert_eq!(
+                installed.style, wanted,
+                "every key the literal writes reaches the installed style"
+            );
+            let again: HighlightTheme = serde_json::from_value(
+                serde_json::to_value(&installed).expect("the theme is serializable"),
+            )
+            .expect("the theme is its own spelling");
+            assert_eq!(again, installed, "the theme survives its own round trip");
+            assert_eq!(installed.name, "muster-content");
+            assert_eq!(installed.appearance, ThemeMode::Dark);
+        });
     }
 
     #[gpui_kit::test]

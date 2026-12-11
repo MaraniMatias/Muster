@@ -40,16 +40,26 @@ fn main() {
             // The window's own size, as its own file keeps it: the window opens
             // at it, and it is the size the window comes back to.
             let geometry = app::restored_geometry();
-            gpui_kit::open_window(
+            let window = gpui_kit::open_window(
                 app::window_bounds(geometry, cx),
                 cx,
-                |window: &mut Window, cx: &mut App| {
+                move |window: &mut Window, cx: &mut App| {
                     // Before the window exists: a quit that arrives while the shell
                     // is spawning has to find somebody already holding it.
                     app::install_quit_path(cx);
                     cx.new(|cx| TerminalWindow::new(window, geometry, cx))
                 },
-            )
-            .expect("muster: failed to open window");
+            );
+            // The window opens on a later tick, so its failure cannot be
+            // answered here by an `expect`. A window that never opens leaves
+            // an app nobody can see and nobody can quit, so the failure is
+            // reported and the app ends.
+            cx.spawn(async move |cx| {
+                if let Err(error) = window.await {
+                    log::error!("the main window did not open: {error}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
         });
 }

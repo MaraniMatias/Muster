@@ -245,19 +245,19 @@ test("editing the vendored Gitignore grammar breaks its pinned hash", (t) => {
 
 test("the diff component is accepted only at its pinned identity and source tree", () => {
   assert.equal(patchedGpuiComponentTreeSha256(), PATCHED_GPUI_COMPONENT_TREE_SHA256);
-  assert.match(PATCHED_GPUI_COMPONENT_ARCHIVE_SHA256, /^[0-9a-f]{64}$/);
+  assert.equal(PATCHED_GPUI_COMPONENT_ARCHIVE_SHA256, "e2e4f712c3556b092e2865b46ad21f24f991161420ecdba3ca86ad065c3");
   const pkg = {
-    id: "path+file:///fixture#gpui-component@0.8.0",
+    id: "path+file:///fixture#gpui-component@0.13.0",
     name: "gpui-component",
-    version: "0.8.0",
+    version: "0.13.0",
     source: null,
     manifest_path: join(PATCHED_GPUI_COMPONENT_DIR, "Cargo.toml"),
   };
   assert.deepEqual(parseCargoMetadata({ workspace_members: [APP_ID], packages: [pkg] }), [
-    { name: "gpui-component", version: "0.8.0", source: null },
+    { name: "gpui-component", version: "0.13.0", source: null },
   ]);
   for (const override of [
-    { version: "0.7.3" },
+    { version: "0.8.0" },
     { manifest_path: "/external/gpui-component/Cargo.toml" },
   ]) {
     assert.equal(auditedPatchedGpuiComponent({ ...pkg, ...override }), null);

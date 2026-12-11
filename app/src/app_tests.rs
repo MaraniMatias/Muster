@@ -73,7 +73,9 @@ fn open(
 ) -> (AnyWindowHandle, Entity<TerminalWindow>) {
     cx.update(gpui_kit::init);
     cx.update(crate::terminal::install_keys);
-    cx.update(|cx| {
+    let window_session = session.clone();
+    let window_backend = Arc::clone(backend);
+    let task = cx.update(|cx| {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -83,14 +85,19 @@ fn open(
                 ..Default::default()
             },
             cx,
-            |window, cx| {
+            move |window, cx| {
                 cx.new(|cx| {
-                    TerminalWindow::with_session(session.clone(), Arc::clone(backend), window, cx)
+                    TerminalWindow::with_session(
+                        window_session.clone(),
+                        window_backend.clone(),
+                        window,
+                        cx,
+                    )
                 })
             },
         )
-        .expect("the test window opens")
-    })
+    });
+    crate::test_window::finish(cx, task).expect("the test window opens")
 }
 
 /// Wait, bounded, for the grid to hold `wanted`.
@@ -1311,7 +1318,7 @@ fn scroll_diff_at(cx: &mut TestAppContext, fixture: &GitFixture, pixels: f32, y:
 
     cx.update_window(fixture.handle, |_, window, cx| {
         window.dispatch_event(
-            gpui_kit::ScrollWheelEvent {
+            gpui_kit::ScrollEvent {
                 position: point(px(500.), y),
                 delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(pixels))),
                 ..Default::default()

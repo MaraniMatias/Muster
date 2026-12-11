@@ -10,7 +10,7 @@
 //! behind the main window and it is closed with the platform's own close path,
 //! `⌘W` included.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use gpui_kit::{
@@ -48,6 +48,10 @@ thread_local! {
     /// About by leaving the one that is there rather than by opening another, so
     /// what decides that is whether this one is still alive.
     static OPEN: RefCell<Option<WeakEntity<About>>> = const { RefCell::new(None) };
+    /// A panel that has been asked for and is not built yet. The window is
+    /// built on a later tick, so a second request arriving before that finds
+    /// nothing in `OPEN`; this is what leaves the one that is coming.
+    static OPENING: Cell<bool> = const { Cell::new(false) };
 }
 
 /// What the panel says about the app, over its own window.
@@ -157,13 +161,26 @@ pub fn open(cx: &mut App) {
     if already_open.is_some() {
         return;
     }
-    let opened = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
-        cx.new(|cx| About::new(window, cx))
-    })
-    .ok();
-    if let Some((_, view)) = opened {
-        OPEN.with(|open| *open.borrow_mut() = Some(view.downgrade()));
+    // The window opens on a later tick, so a request that arrives before that
+    // has to find the one that is coming rather than ask for another.
+    if OPENING.replace(true) {
+        return;
     }
+    let panel = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
+        let view = cx.new(|cx| About::new(window, cx));
+        OPEN.with(|open| *open.borrow_mut() = Some(view.downgrade()));
+        OPENING.set(false);
+        view
+    });
+    // The window opens on a later tick, so its failure cannot be answered
+    // here; it is reported, and the next request may ask again.
+    cx.spawn(async move |_cx| {
+        if let Err(error) = panel.await {
+            OPENING.set(false);
+            log::error!("the About panel did not open: {error}");
+        }
+    })
+    .detach();
 }
 
 /// The panel's window: the size its content is, and a title the platform draws.

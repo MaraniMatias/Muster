@@ -2727,7 +2727,7 @@ mod tests {
             gpui_kit::init(cx);
             crate::theme::install(cx);
         });
-        cx.update(|cx| {
+        let task = cx.update(|cx| {
             let bounds = gpui_kit::Bounds {
                 origin: gpui_kit::Point::default(),
                 size: gpui_kit::size(gpui_kit::px(800.), gpui_kit::px(480.)),
@@ -2736,15 +2736,14 @@ mod tests {
                 window_bounds: Some(gpui_kit::WindowBounds::Windowed(bounds)),
                 ..Default::default()
             };
-            let (window, view) = gpui_kit::open_window(options, cx, |_, cx| {
+            gpui_kit::open_window(options, cx, |_, cx| {
                 cx.new(|_| Harness {
                     view: None,
                     document: None,
                 })
             })
-            .expect("open test window");
-            (window, view)
-        })
+        });
+        crate::test_window::finish(cx, task).expect("open test window")
     }
 
     /// The editor the harness is currently drawing.

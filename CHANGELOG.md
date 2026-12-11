@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **The toolkit moves from gpui-kit 0.8 to 0.13.** The app and its local diff
+  patches run on the newer GPUI Kit and `gpui-component`; the vendored copy is
+  ported and hash-pinned, and window creation is asynchronous now. Opening a
+  large file in the preview is slower with the new toolkit -- about 17 ms to
+  29 ms for a 3,000-line file, which comes from the toolkit and not from the
+  app's patches. Terminal painting and diff rendering are unchanged or faster,
+  and the macOS binary is about 3.9% larger.
+
 ## 1.6.0
 
 - **Hide the Files and Changes panel on its own.** The sidebar and central view

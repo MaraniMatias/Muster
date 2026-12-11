@@ -68,8 +68,12 @@ fn the_close_key_closes_the_panel(cx: &mut TestAppContext) {
 fn a_second_request_finds_the_panel_that_is_already_open(cx: &mut TestAppContext) {
     ready(cx);
     cx.update(open);
+    // The window opens on a later tick, and only then is the panel the one
+    // a second request finds.
+    cx.run_until_parked();
     let before = cx.update(|cx| cx.windows().len());
     cx.update(open);
+    cx.run_until_parked();
     assert_eq!(
         cx.update(|cx| cx.windows().len()),
         before,
@@ -81,14 +85,36 @@ fn a_second_request_finds_the_panel_that_is_already_open(cx: &mut TestAppContext
     dispose(handle, cx);
 }
 
-fn open_panel(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<About>) {
+/// The window is built on a later tick, so two requests in the same tick both
+/// arrive before there is a panel to find. One is still the answer: the second
+/// request leaves the one that is coming.
+#[gpui_kit::test]
+fn a_second_request_in_the_same_tick_opens_one_panel(cx: &mut TestAppContext) {
     ready(cx);
     cx.update(|cx| {
+        open(cx);
+        open(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| cx.windows().len()),
+        1,
+        "two requests in one tick are still one panel"
+    );
+    let Some(handle) = cx.update(|cx| cx.windows().pop()) else {
+        panic!("the panel opened")
+    };
+    dispose(handle, cx);
+}
+
+fn open_panel(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<About>) {
+    ready(cx);
+    let task = cx.update(|cx| {
         gpui_kit::open_window(window_options(cx), cx, |window, cx| {
             cx.new(|cx| About::new(window, cx))
         })
-    })
-    .unwrap()
+    });
+    crate::test_window::finish(cx, task).unwrap()
 }
 
 /// What the panel draws with: the installed palette, which is a global the app
