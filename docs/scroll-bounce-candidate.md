@@ -110,10 +110,11 @@ Replace the global switch with one that leaves the animations alone:
   vendored.
 - **Delimited-file table:** `vendor/gpui-component-0.13.0/src/table/state.rs:3493`.
 
-Any change under `vendor/gpui-component-0.13.0` moves the hash pin: run
-`node target/tree-hash.mjs`, write the value into
-`scripts/patched-gpui-component.mjs`, and describe the change in the tree's
-`PATCHES.md`.
+Any change under `vendor/gpui-component-0.13.0` moves the hash pin: print the
+tree's hash with `patchedGpuiComponentTreeSha256()` from
+`scripts/patched-gpui-component.mjs` -- a three-line script that imports it is
+enough -- write the value into `PATCHED_GPUI_COMPONENT_TREE_SHA256` at the top
+of that file, and describe the change in the tree's `PATCHES.md`.
 
 ## How the release was made
 
