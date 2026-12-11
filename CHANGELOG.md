@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.2
 
 - **The toolkit moves from gpui-kit 0.8 to 0.13.** The app and its local diff
   patches run on the newer GPUI Kit and `gpui-component`; the vendored copy is
