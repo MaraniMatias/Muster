@@ -1457,7 +1457,12 @@ async fn changes_open_in_the_center_and_refresh_without_replacing_the_terminal(
         .update(cx, |app, cx| app.open_changes(&fixture.checkout, None, cx));
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find("item-crumb").label(), Some("All changes"));
+        // A whole change set names no file, so the crumb names what the change
+        // set is compared: this checkout is on the branch it is measured from.
+        assert_eq!(
+            window.find("item-crumb").label(),
+            Some("All changes · main")
+        );
         window.click("collapse-file", cx);
     })
     .unwrap();
@@ -1688,7 +1693,8 @@ async fn the_diff_origin_chooser_asks_for_another_change_set(cx: &mut TestAppCon
 }
 
 /// The chooser offers the answers this window has always offered first, and the
-/// repository's own branches after them.
+/// repository's own branches after them. A row is the branch's own name, with
+/// nothing said about it.
 #[gpui_kit::test]
 async fn the_origin_chooser_offers_the_repositories_branches_after_the_current_rows(
     cx: &mut TestAppContext,
@@ -1715,10 +1721,10 @@ async fn the_origin_chooser_offers_the_repositories_branches_after_the_current_r
         assert_eq!(
             labels,
             vec![
-                "Since main".to_owned(),
+                "main".to_owned(),
                 "Uncommitted".to_owned(),
-                "Since another".to_owned(),
-                "Since feature".to_owned()
+                "another".to_owned(),
+                "feature".to_owned()
             ]
         );
     });
@@ -1795,6 +1801,94 @@ async fn the_origin_chooser_searches_the_branches_it_offers(cx: &mut TestAppCont
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
         assert_eq!(app.diff_origin, DiffOrigin::Branch("feature".to_owned()));
+    });
+    close(&fixture, cx);
+}
+
+/// The menu is wider than the control that opens it, so a branch name is read
+/// in full rather than cut to the control's width.
+#[gpui_kit::test]
+async fn the_origin_chooser_opens_a_menu_wider_than_its_control(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    std::fs::write(fixture.root.join("dirty.txt"), "dirty\n").unwrap();
+    fixture.view.update(cx, |app, cx| {
+        app.open_changes(&fixture.checkout, None, cx);
+    });
+    read_status(&fixture, &fixture.checkout, cx).await;
+    // The menu is an overlay of its own, so its surface is not a thing the
+    // window registers: what it holds is. The widest thing inside it has to be
+    // wider than the control that opened it.
+    let menu_width = |window: &mut gpui_kit::Window, id: &str, cx: &mut gpui_kit::App| {
+        window.render_frame(cx);
+        let control = window.find(id.to_owned()).bounds().size.width.as_f32();
+        window.click(id.to_owned(), cx);
+        window.render_frame(cx);
+        let menu = window
+            .within(id.to_owned())
+            .elements()
+            .into_iter()
+            .map(|element| element.bounds().size.width.as_f32())
+            .fold(0f32, f32::max);
+        window.press("escape", cx);
+        (control, menu)
+    };
+    cx.update_window(fixture.handle, |_, window, cx| {
+        let (control, menu) = menu_width(window, "diff-origin-select", cx);
+        assert!(
+            menu > control,
+            "the diff's menu is wider than its control: {menu} against {control}"
+        );
+    })
+    .unwrap();
+    fixture.view.update(cx, |app, cx| {
+        app.inspector_tab = InspectorTab::Changes;
+        cx.notify();
+    });
+    cx.update_window(fixture.handle, |_, window, cx| {
+        let (control, menu) = menu_width(window, "inspector-origin-select", cx);
+        assert!(
+            menu > control,
+            "the panel's menu is wider than its control: {menu} against {control}"
+        );
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+/// The change set names the two sides it is measured between, and the title
+/// bar's crumb says the same words the diff's own header does.
+#[gpui_kit::test]
+async fn the_change_set_names_what_it_is_compared(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    branch(&fixture.root, "feature");
+    std::fs::write(fixture.root.join("dirty.txt"), "dirty\n").unwrap();
+    fixture.view.update(cx, |app, cx| {
+        app.open_changes(&fixture.checkout, None, cx);
+    });
+    read_status(&fixture, &fixture.checkout, cx).await;
+    fixture.view.read_with(cx, |app, _| {
+        assert_eq!(
+            app.diff_comparison_label(&fixture.checkout),
+            "All changes · main ← feature"
+        );
+    });
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("item-crumb").label(),
+            Some("All changes · main ← feature")
+        );
+    })
+    .unwrap();
+    fixture.view.update(cx, |app, cx| {
+        app.set_diff_origin(DiffOrigin::WorkingTree, cx);
+    });
+    read_status(&fixture, &fixture.checkout, cx).await;
+    fixture.view.read_with(cx, |app, _| {
+        assert_eq!(
+            app.diff_comparison_label(&fixture.checkout),
+            "All changes · Uncommitted"
+        );
     });
     close(&fixture, cx);
 }

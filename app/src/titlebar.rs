@@ -546,7 +546,12 @@ impl TerminalWindow {
             .open_diff
             .as_ref()
             .filter(|(id, _)| Some(id) == self.navigation.active_checkout.as_ref())
-            .map(|(_, path)| path.clone().unwrap_or_else(|| "All changes".into()));
+            .map(|(id, path)| match path {
+                Some(path) => path.clone(),
+                // A whole change set is named by what it is compared, the same
+                // words the diff's own header names it with.
+                None => self.diff_comparison_label(id),
+            });
         let document_is_active = diff_label.is_some()
             || document_checkout
                 .is_some_and(|id| Some(id) == self.navigation.active_checkout.as_deref());

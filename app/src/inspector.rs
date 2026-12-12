@@ -1473,7 +1473,7 @@ impl TerminalWindow {
                     // panel is too narrow for it: the strip is the panel's
                     // width, and a control that would not fit is one the
                     // panel's own edge would cut in half.
-                    .w(px(140.))
+                    .w(px(240.))
                     .min_w(px(48.))
                     .child(
                         Select::new(&origin_picker)
@@ -1481,6 +1481,10 @@ impl TerminalWindow {
                             .xsmall()
                             .bg(roles.surface_base)
                             .search_placeholder("Search branches")
+                            // The menu is wider than the control that opens it,
+                            // so a long branch name is read in full rather than
+                            // cut.
+                            .menu_width(px(300.))
                             .accessibility_label("Changes origin"),
                     ),
             );

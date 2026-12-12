@@ -705,12 +705,12 @@ The rules it depends on, each pinned by a test in
 ## What the diff is measured from
 
 A change set has two origins, and the diff view says which one it is showing.
-**Since the default branch** — the chooser names it, so "Since main" — is the
-merge base with it: every commit the checkout holds above that base, and what is
-on disk on top of them. **Uncommitted** — what `git status` reports — is the
-files on disk against the last commit.
+**The default branch** — the chooser's first row is that branch's own name, so
+`main` — is the merge base with it: every commit the checkout holds above that
+base, and what is on disk on top of them. **Uncommitted** — what `git status`
+reports — is the files on disk against the last commit.
 
-**Since any other branch** is the same answer measured from that branch's own
+**Any other branch** is the same answer measured from that branch's own
 merge base, and the chooser offers the repository's own branches after the two
 answers it has always offered. A repository with many branches has more of them
 than a menu has room for, so the menu takes a query and answers with the branch
@@ -731,6 +731,20 @@ origin, and the diff's chooser follows it.
 The two choosers are two controls and not two views of one: a `Select` draws its
 menu from the state it is given, so one state drawn in the diff and in the panel
 at once would draw the same menu twice.
+
+A row is the branch's own name and nothing else — `main`, not `Since main` —
+because the word in front of it says what the row already says. The control that
+holds the row is 240px wide and the menu it opens is 300px, so a long branch
+name is read in full rather than cut; in a panel too narrow for the control, the
+control still gives the room back. The menu is an overlay of its own, so what it
+holds is what measures it.
+
+The crumb in the title bar and the diff's own header say what the change set is
+compared, in the same words: `All changes · main ← feature`, the two sides the
+changes are measured between. A change set measured from the working tree has no
+branch to name against and says `All changes · Uncommitted`, a detached HEAD
+names the commit it is on, and a checkout whose status this window has not read
+yet says `All changes`.
 
 The origin is the **window's**, not the pane's. The change list in the sidebar,
 the figures on a workdir row and the diff itself are one answer, so they are
@@ -765,6 +779,12 @@ The rules it depends on, each pinned by a test:
 - **The chooser asks for another change set.**
   `the_diff_origin_chooser_asks_for_another_change_set` in
   `app/src/inspector_tests.rs` pins it.
+- **The change set names what it is compared.** The title bar's crumb and the
+  diff's own header say `All changes · main ← feature`, the two sides the change
+  set is measured between, and `All changes · Uncommitted` when there is no
+  branch to name.
+  `the_change_set_names_what_it_is_compared` in `app/src/inspector_tests.rs`
+  pins it.
 - **The panel names the origin before a diff is opened.** The Changes panel's
   chooser sits beside the button that moves the panel, in the panel's own
   strip, and what it confirms is the window's origin: the diff's own chooser
@@ -794,6 +814,11 @@ The rules it depends on, each pinned by a test:
   `the_origin_chooser_offers_the_repositories_branches_after_the_current_rows`
   and `the_origin_chooser_searches_the_branches_it_offers` in
   `app/src/inspector_tests.rs` pin them.
+- **The menu is wider than the control that opens it.** A menu as wide as its
+  control would cut a long branch name to the control's width, so the menu is
+  wider in both choosers.
+  `the_origin_chooser_opens_a_menu_wider_than_its_control` in
+  `app/src/inspector_tests.rs` pins it.
 
 ## The diff's own header, and the reader's place
 

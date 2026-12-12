@@ -191,19 +191,21 @@ impl TerminalWindow {
     /// The origins the change set can be measured from, in the words the picker
     /// offers them.
     ///
-    /// The first names the branch the changes are measured from, because "since
-    /// main" says what the diff is against and "since base" does not. That name
-    /// is what the checkout's status knows, and the status is what this window
-    /// has not read yet when the picker is made. The repository's own branches
-    /// follow the two answers this window has always offered, and the default
-    /// branch is not among them: it is the first row.
+    /// A row is the branch itself, with nothing said about it: a row that says
+    /// `main` names what the diff is against, and a word in front of it would
+    /// only be a word the branch already says. The first row is the branch the
+    /// changes are measured from by default, and that name is what the
+    /// checkout's status knows — the status is what this window has not read
+    /// yet when the picker is made. The repository's own branches follow the
+    /// two answers this window has always offered, and the default branch is
+    /// not among them: it is the first row.
     pub(crate) fn diff_origin_choices(&self, checkout: &str) -> Vec<DiffOriginChoice> {
         let repo = self.checkout_repo(checkout);
         let base = self.default_branch_name(checkout);
         let mut choices = vec![
             DiffOriginChoice {
                 origin: DiffOrigin::DefaultBranch,
-                label: format!("Since {base}").into(),
+                label: base.clone().into(),
             },
             DiffOriginChoice {
                 origin: DiffOrigin::WorkingTree,
@@ -220,7 +222,7 @@ impl TerminalWindow {
             }
             choices.push(DiffOriginChoice {
                 origin: DiffOrigin::Branch(branch.clone()),
-                label: format!("Since {branch}").into(),
+                label: branch.clone().into(),
             });
         }
         choices
@@ -253,6 +255,37 @@ impl TerminalWindow {
                 }
             }
             origin => origin.clone(),
+        }
+    }
+
+    /// What a checkout's change set is compared, in the words the title bar and
+    /// the diff's own header name it.
+    ///
+    /// The origin says what the changes are measured from and the checkout's own
+    /// branch is what they are measured on, so the two are named as the two sides
+    /// they are: `main ← feature`. The working tree's own answer has no branch to
+    /// name against, and a checkout whose status this window has not read has
+    /// nothing to compare yet, so each says what it does know.
+    pub(crate) fn diff_comparison_label(&self, checkout: &str) -> String {
+        let Some(status) = self.git_status.get(checkout) else {
+            return "All changes".to_owned();
+        };
+        let base = match self.effective_origin(checkout) {
+            DiffOrigin::WorkingTree => return "All changes · Uncommitted".to_owned(),
+            DiffOrigin::DefaultBranch => self.default_branch_name(checkout),
+            DiffOrigin::Branch(name) => name,
+        };
+        // A detached HEAD has no branch to name, so the commit it is on is the
+        // thing the change set is compared on.
+        let head = status
+            .branch
+            .clone()
+            .or_else(|| status.head.clone())
+            .unwrap_or_default();
+        if head.is_empty() || head == base {
+            format!("All changes · {base}")
+        } else {
+            format!("All changes · {base} ← {head}")
         }
     }
 
@@ -866,6 +899,10 @@ impl TerminalWindow {
             return None;
         }
         let roles = Roles::of(cx);
+        // What the change set is compared, in the words the title bar says it too.
+        let title = selected
+            .clone()
+            .unwrap_or_else(|| self.diff_comparison_label(checkout));
         // The picker that chooses what the change set is measured from, made
         // when the change set is first drawn and kept for the window's life.
         let origin_picker = self.origin_picker(OriginPickerSlot::Diff, checkout, window, cx);
@@ -1738,7 +1775,7 @@ impl TerminalWindow {
                                             div().min_w_0().truncate()
                                                 .text_size(px(DIFF_CHROME_PX))
                                                 .text_color(roles.text_muted)
-                                                .child(selected.clone().unwrap_or_else(|| "All changes".into())),
+                                                .child(title),
                                         )
                                         // Legacy's document toolbar: the path, and the
                                         // icon that puts it on the clipboard beside it.
@@ -1768,13 +1805,18 @@ impl TerminalWindow {
                                 // the diff under the note being written.
                                 .child(
                                     div().id("diff-origin").test_support()
-                                        .w(px(140.)).flex_shrink_0()
+                                        .w(px(240.)).flex_shrink_0()
                                         .child(
                                             Select::new(&origin_picker)
                                                 .id("diff-origin-select")
                                                 .xsmall()
                                                 .bg(roles.surface_base)
                                                 .search_placeholder("Search branches")
+                                                // The menu is wider than the
+                                                // control that opens it, so a
+                                                // long branch name is read in
+                                                // full rather than cut.
+                                                .menu_width(px(300.))
                                                 .accessibility_label("Changes origin"),
                                         ),
                                 )
