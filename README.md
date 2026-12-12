@@ -8,14 +8,14 @@ You can send review notes to an existing OpenCode session, or export them as Mar
 
 ## Install
 
-The current candidate is **v1.7.0-rc.1**:
+The current release is **v1.7.0**:
 
-- [macOS, Apple Silicon](https://github.com/MaraniMatias/Muster/releases/download/v1.7.0-rc.1/Muster_1.7.0-rc.1_macOS_arm64.dmg)
-- [macOS, Intel](https://github.com/MaraniMatias/Muster/releases/download/v1.7.0-rc.1/Muster_1.7.0-rc.1_macOS_x86_64.dmg)
-- [Ubuntu, x86_64](https://github.com/MaraniMatias/Muster/releases/download/v1.7.0-rc.1/muster_1.7.0-rc.1_amd64.deb)
-- [Ubuntu, arm64](https://github.com/MaraniMatias/Muster/releases/download/v1.7.0-rc.1/muster_1.7.0-rc.1_arm64.deb)
+- [macOS, Apple Silicon](https://github.com/MaraniMatias/Muster/releases/download/v1.7.0/Muster_1.7.0_macOS_arm64.dmg)
+- [macOS, Intel](https://github.com/MaraniMatias/Muster/releases/download/v1.7.0/Muster_1.7.0_macOS_x86_64.dmg)
+- [Ubuntu, x86_64](https://github.com/MaraniMatias/Muster/releases/download/v1.7.0/muster_1.7.0_amd64.deb)
+- [Ubuntu, arm64](https://github.com/MaraniMatias/Muster/releases/download/v1.7.0/muster_1.7.0_arm64.deb)
 
-This is a pre-release. GitHub's **Latest** badge still points to the older Legacy app; find other candidates on the [Releases page](https://github.com/MaraniMatias/Muster/releases).
+This is a stable release. Earlier candidates are on the [Releases page](https://github.com/MaraniMatias/Muster/releases).
 
 ### macOS
 

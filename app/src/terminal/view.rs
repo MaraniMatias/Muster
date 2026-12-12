@@ -1404,16 +1404,23 @@ impl TerminalView {
     fn on_scroll_wheel(
         &mut self,
         event: &gpui_kit::ScrollEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(cell) = self.cell else {
             return;
         };
-        self.scroll_remainder += match event.delta {
+        let delta = match event.delta {
             gpui_kit::ScrollDelta::Pixels(delta) => delta.y / cell.height,
             gpui_kit::ScrollDelta::Lines(delta) => delta.y,
         };
+        // macOS can deliver a scroll to a window that does not own the keyboard.
+        if cfg!(target_os = "macos") && delta != 0. && !window.is_window_active() {
+            cx.activate(true);
+            window.activate_window();
+            self.focus.focus(window, cx);
+        }
+        self.scroll_remainder += delta;
         let lines = self.scroll_remainder.trunc().clamp(-100.0, 100.0) as i32;
         self.scroll_remainder -= lines as f32;
         let (alt_screen, mouse_tracking, alternate_scroll) = self.session.mouse_state();

@@ -550,6 +550,41 @@ fn a_click_into_an_inactive_window_makes_it_the_active_one(cx: &mut TestAppConte
     );
 }
 
+#[cfg(target_os = "macos")]
+#[gpui_kit::test]
+fn scrolling_an_inactive_terminal_activates_its_window(cx: &mut TestAppContext) {
+    use gpui_kit::{point, InputEvent, ScrollDelta, ScrollEvent};
+
+    let backend = Arc::new(TerminalBackend::default());
+    let session = session(&backend, "cat");
+    let (handle, _) = open(cx, size(px(800.), px(600.)), &backend, &session);
+    settle(cx, handle);
+
+    cx.update_window(handle, |_, window, cx| {
+        assert!(!window.is_window_active());
+        let position = window.find("muster-terminal").bounds().center();
+        window.dispatch_event(
+            ScrollEvent {
+                position,
+                delta: ScrollDelta::Lines(point(0., 1.)),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.is_window_active());
+        window.render_frame(cx);
+        window.press("q", cx);
+    })
+    .unwrap();
+    assert!(wait_for_grid(&session, 'q'));
+    session.close().wait().unwrap();
+}
+
 /// How often the background reads run, and what that costs when nobody is
 /// looking.
 ///

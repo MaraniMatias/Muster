@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.7.0-rc.1
+## 1.7.0
 
 - **The title bar chooses what the change set is compared against.** The crumb
   named the change set twice: "All changes", the branch it is measured from,
