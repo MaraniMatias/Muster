@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.4-rc.1
 
 - **The change set says what it is compared against.** The diff origin chooser
   listed "Since main" and "Since <branch>", so a long branch name was cut to a
