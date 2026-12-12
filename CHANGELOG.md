@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.8.0
 
 - **Reopening a change set brings the note being written back.** Closing a
   change set while a note was half written lost the thread: the draft was
