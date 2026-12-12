@@ -36,6 +36,11 @@ docs/             the migration plan, and what the port has to satisfy
 - `app/src/theme.rs` carries its own tests, so the roles are checked without
   a window. `app/src/state_writer.rs` carries its own too: what the slot
   keeps, drops and flushes is decided without one.
+- Headless UI tests cover only the behavior they exercise. A task that asks for
+  Native/Legacy interaction parity is not answered by a passing test run or a
+  clean build: say the interactive behavior is unverified unless the intended
+  build was actually used, and record the platform, the revision and what was
+  observed when it was.
 - The native workspace lives in `~/.muster/native-workspace.json`, written by
   `core::navigation`. It is **not** the Legacy SQLite database and nothing reads
   the old one. It holds roots, archived checkout ids, the active checkout, the
