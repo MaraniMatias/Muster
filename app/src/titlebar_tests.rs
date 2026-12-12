@@ -10,8 +10,9 @@
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
 use gpui_kit::{px, TestAppContext};
 
-use super::sidebar_tests::{close, dispose, open, open_git, GitFixture};
+use super::sidebar_tests::{close, dispose, open, open_git, pointer_move, GitFixture};
 use super::*;
+use crate::tooltip::SHOW_DELAY;
 
 /// The bar is the window's own chrome, the crumbs name where the window is, and
 /// the actions sit at the far end of it.
@@ -616,6 +617,68 @@ fn hiding_the_panels_leaves_the_keyboard_where_the_view_left_it(cx: &mut TestApp
         assert_eq!(app.open_diff, Some((checkout, None)));
     });
     dispose(&fixture, cx);
+}
+
+/// A worktree's path is not a column beside its name: the column was cut to
+/// fit, and the path is the thing a person copies into a terminal. It is what
+/// the row says when the pointer rests on it.
+#[gpui_kit::test]
+fn a_worktree_row_names_its_path_after_the_pointer_rests_on_it(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    let path = fixture.view.read_with(cx, |app, _| {
+        app.navigation
+            .checkout(&fixture.checkout)
+            .unwrap()
+            .path
+            .clone()
+    });
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("worktree-crumb", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let row = cx
+        .update_window(fixture.handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("crumb-menu-hint-0").is_none(),
+                "the path is still a column beside the name"
+            );
+            window.find("crumb-menu-row-0").bounds()
+        })
+        .unwrap();
+
+    cx.update_window(fixture.handle, |_, window, cx| {
+        pointer_move(window, row.center(), None, cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("tooltip").is_none(),
+            "the row answered a pointer that had not rested on it"
+        );
+    })
+    .unwrap();
+
+    cx.executor().advance_clock(SHOW_DELAY);
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("tooltip").is_some(),
+            "the row waited and named nothing: {path}"
+        );
+    })
+    .unwrap();
+    fixture.view.read_with(cx, |app, cx| {
+        assert_eq!(
+            app.tooltips.read(cx).resting_text(),
+            Some(path.as_str()),
+            "the row did not name its path"
+        );
+    });
+
+    close(&fixture, cx);
 }
 
 /// A worktree on a branch long enough to need shortening, added to the same

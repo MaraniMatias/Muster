@@ -276,6 +276,7 @@ fn crumb_menu(
         .map(|(index, row)| {
             let label = row.label.clone();
             let hint = row.hint.clone();
+            let tooltip = row.tooltip.clone();
             let icon = row.icon;
             let checked = row.checked;
             let disabled = row.disabled;
@@ -348,6 +349,8 @@ fn crumb_menu(
                         .when_some(hint.clone(), |this, hint| {
                             this.child(
                                 div()
+                                    .id(SharedString::from(format!("crumb-menu-hint-{index}")))
+                                    .test_support()
                                     .ml_auto()
                                     .min_w_0()
                                     .max_w(px(112.))
@@ -359,6 +362,7 @@ fn crumb_menu(
                                     .child(hint),
                             )
                         })
+                        .when_some(tooltip.clone(), |row, path| row.resting_tooltip(path))
                         .when(checked, |this| {
                             this.child(Icon::new(IconName::Check).size_3().text_color(roles.accent))
                         })
@@ -440,6 +444,7 @@ pub(crate) enum Crumb {
 pub(crate) struct CrumbRow {
     label: String,
     hint: Option<String>,
+    tooltip: Option<String>,
     icon: IconName,
     keywords: Vec<String>,
     checked: bool,
@@ -459,6 +464,7 @@ impl TerminalWindow {
                 .map(|session| CrumbRow {
                     label: self.session_label(session),
                     hint: None,
+                    tooltip: None,
                     icon: IconName::SquareTerminal,
                     keywords: vec![session.name.clone()],
                     checked: self.navigation.active_session.as_deref() == Some(session.id.as_str()),
@@ -677,7 +683,8 @@ impl TerminalWindow {
                     .flat_map(|repo| {
                         repo.checkouts.iter().map(move |checkout| CrumbRow {
                             label: checkout_title(repo, checkout),
-                            hint: Some(checkout.path.clone()),
+                            hint: None,
+                            tooltip: Some(checkout.path.clone()),
                             icon: if repo.kind == RepoKind::Git {
                                 IconName::FolderGit2
                             } else {
@@ -759,7 +766,8 @@ impl TerminalWindow {
                         .iter()
                         .map(|checkout| CrumbRow {
                             label: titlebar_worktree_title(repo, checkout),
-                            hint: Some(checkout.path.clone()),
+                            hint: None,
+                            tooltip: Some(checkout.path.clone()),
                             icon: if checkout.is_missing {
                                 IconName::FolderX
                             } else if checkout.is_primary {

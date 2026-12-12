@@ -49,6 +49,9 @@ pub(crate) struct Tooltips {
     window_handle: Option<AnyWindowHandle>,
     /// The trigger whose tooltip is up or on its way, by its bounds.
     resting: Option<Bounds<Pixels>>,
+    /// What that trigger named, so the window can answer what it is wearing.
+    #[cfg(test)]
+    resting_text: Option<SharedString>,
     /// The trigger dismissed with Escape, until the pointer leaves it.
     dismissed: Option<Bounds<Pixels>>,
     /// A child may consume Escape before it bubbles to this layer.
@@ -72,6 +75,8 @@ impl Tooltips {
             overlay: cx.new(|_| TooltipOverlay::new().render_with(render_tooltip)),
             window_handle: None,
             resting: None,
+            #[cfg(test)]
+            resting_text: None,
             dismissed: None,
             _key_interceptor: key_interceptor,
         }
@@ -94,6 +99,10 @@ impl Tooltips {
         }
         self.window_handle = Some(window.window_handle());
         self.resting = Some(bounds);
+        #[cfg(test)]
+        {
+            self.resting_text = Some(text.clone());
+        }
         self.overlay.update(cx, |overlay, cx| {
             overlay.hide(cx);
             overlay.request_show(
@@ -130,7 +139,17 @@ impl Tooltips {
     /// Nothing stays up: the pointer left the window, or pressed a button.
     fn hide(&mut self, cx: &mut Context<Self>) {
         self.resting = None;
+        #[cfg(test)]
+        {
+            self.resting_text = None;
+        }
         self.overlay.update(cx, |overlay, cx| overlay.hide(cx));
+    }
+
+    /// What the trigger the pointer is resting on named.
+    #[cfg(test)]
+    pub(crate) fn resting_text(&self) -> Option<&str> {
+        self.resting_text.as_deref()
     }
 }
 

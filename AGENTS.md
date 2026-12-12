@@ -1271,6 +1271,11 @@ sidebar, `a_file_row_names_its_path_after_the_pointer_rests_on_it` on the Files
 tree, and `a_disabled_row_still_names_itself` on a button that cannot be
 hovered.
 
+**A path a row names is a tooltip, not a column.** The worktree menu cut the
+path beside the name so that the folder it named was half readable, and the
+path is the thing a person copies into a terminal. It is the row's tooltip
+now, and the row says the name alone.
+
 ## The vendored parser
 
 `vendor/alacritty_terminal-0.26.0` is a security backport, not vendored
