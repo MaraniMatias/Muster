@@ -223,6 +223,22 @@ parse, that every shape lands in exactly one layer, and that no rule key carries
 dot — a key with a dot is one no file name can be asked about, which is how Legacy
 reaches a third fewer rules than the theme defines.
 
+### The app's motion is off
+
+`main.rs` sets `cx.set_reduce_motion(true)` before the first window opens. The
+toolkit's elastic scroll wrapper stretched the diff and the document past their
+ends on a fast scroll and kept the wheel while it did, which read as a second
+scroll moving the whole panel; the stretch is off everywhere now, and the
+symptom was gone. The animations go with it: dialogs, menus and loading
+spinners are static.
+
+**This switch is wider than the defect.** Narrowing it is the next step, and
+it is not a call site change: the diff, the editor and the delimited table are
+narrowed in the vendored `gpui-component` tree, which moves its hash pin, and
+the Markdown reading would need a change in `gpui-base`, which is not
+vendored. `docs/scroll-bounce-candidate.md` has the whole record, and the
+narrowing is its own candidate with its own test.
+
 ## On Linux, the app fills the window
 
 **The window manager draws the frame.** The app does not ask for client-side

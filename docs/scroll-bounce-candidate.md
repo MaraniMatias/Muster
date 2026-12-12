@@ -1,13 +1,17 @@
 # The scroll candidate: the toolkit's elastic scroll is off
 
-This file is the record of a candidate that has **not** been verified. It says
-what was changed, what was and was not checked before the change, how to test
-it, and how to undo it if the test fails. Read it before touching the scroll
-code again.
+**Status: confirmed.** The candidate was tested by hand on `v1.6.4-rc.1` on
+2026-12-12: only the rows move, nothing stretches, and scrolling never
+stalls. The toolkit's elastic wrapper was the cause, and `v1.6.4` ships the
+change.
 
-Two candidates carry the change: `v1.6.3-rc.1` and `v1.6.4-rc.1`. The second
-one is the current candidate, and it carries the same one-line change on top of
-the work that landed on `main` after the first one.
+This file is the record of that candidate. It says what was changed, what was
+and was not checked before the change, how it was tested, and how to undo it
+if the symptom comes back. Read it before touching the scroll code again.
+
+Two candidates carried the change: `v1.6.3-rc.1` and `v1.6.4-rc.1`. The
+second one carried the same one-line change on top of the work that landed on
+`main` after the first one, and it is the build the test was made on.
 
 ## What is in the candidate
 
@@ -59,18 +63,26 @@ So the candidate is a hypothesis, not a diagnosis. It is the smallest change
 that turns the suspected mechanism off everywhere, so that one test answers
 whether that mechanism is the cause.
 
-## How to test
+## How it was tested
 
-1. Install the current candidate, `v1.6.4-rc.1`. It carries the same change as
-   `v1.6.3-rc.1`, which is kept for the comparison.
+1. Install `v1.6.4-rc.1`. It carries the same change as `v1.6.3-rc.1`, which
+   is kept for the comparison.
 2. Open a diff with patches longer than the pane. Scroll fast with the
    trackpad in the middle of the pane, then at both ends.
 3. Open a file, as a Markdown reading and as source. Do the same.
 
-If the hypothesis is right, only the rows move, nothing stretches, and scrolling
+The expected answer was: only the rows move, nothing stretches, and scrolling
 never stalls. Dialogs and menus opening without animation is expected.
 
-## If it fails: undo it
+**That is the answer the test gave on 2026-12-12.** The symptom was gone in
+the diff and in the document pane, so the toolkit's stretch was the cause and
+`v1.6.4` ships the change.
+
+What the test did not say: whether the stretch was the whole cause or only the
+part that was felt, and how the app feels without its animations. The second
+one is the price of the global switch, and narrowing it is the next step.
+
+## If it comes back: undo it
 
 ```sh
 git checkout main
@@ -100,7 +112,11 @@ What to look at next, none of it tested:
 - **A screen recording of the failing scroll** tells these apart faster than
   any of the above.
 
-## If it works: make it narrow
+## The next step: make it narrow
+
+This is not done. `v1.6.4` ships the global switch, because that is the build
+that was tested, and narrowing it changes the behavior that was verified. It
+is its own candidate, with its own test.
 
 Replace the global switch with one that leaves the animations alone:
 
@@ -131,5 +147,8 @@ of that file, and describe the change in the tree's `PATCHES.md`.
 - Version `1.6.4-rc.1`, tag `v1.6.4-rc.1`, published as a pre-release with all
   four targets. It carries the same scroll change and the work that landed on
   `main` after `v1.6.3-rc.1`.
+- Version `1.6.4`, tag `v1.6.4`, published as an ordinary release, so GitHub filed
+  it as **Latest**. It carries the same scroll change, and the branch naming
+  work that `v1.6.4-rc.1` carried before it.
 - The release workflow always builds all four targets, and the release script's
   own test pins that every candidate names all four.

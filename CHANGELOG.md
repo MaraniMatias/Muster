@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- **A fast scroll no longer moves the whole pane.** In the diff view, and with
+  a file open in the document pane, a fast scroll sometimes moved the panel
+  itself instead of only its rows, and scrolling then became difficult. The
+  toolkit's elastic scroll is off, so only the rows move and the scroll never
+  stalls. The `v1.6.3-rc.1` and `v1.6.4-rc.1` candidates tested this and this
+  release confirms it: the toolkit's stretch was the cause. The app's
+  animations go with it, so they are off too.
+  `docs/scroll-bounce-candidate.md` has the record, and what narrowing the
+  switch would take.
+
+- **The change set says what it is compared against.** The diff origin chooser
+  listed "Since main" and "Since <branch>", so a long branch name was cut to a
+  control too narrow to hold it, and the title bar said "All changes" without
+  saying what those changes were against. A row is now the branch's own name
+  and nothing else, the control that holds it is 240px wide and the menu it
+  opens is 300px, and the title bar's crumb and the diff's own header name the
+  two sides the changes are measured between: "All changes · main ← feature",
+  or "All changes · Uncommitted" when there is no branch to name.
+
 ## 1.6.4-rc.1
 
 - **The change set says what it is compared against.** The diff origin chooser
