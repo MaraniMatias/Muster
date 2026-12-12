@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.4
 
 - **A fast scroll no longer moves the whole pane.** In the diff view, and with
   a file open in the document pane, a fast scroll sometimes moved the panel
