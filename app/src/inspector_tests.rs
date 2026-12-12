@@ -4750,6 +4750,57 @@ async fn a_files_changes_offer_the_source_of_a_file_that_is_on_disk(cx: &mut Tes
     );
     close(&fixture, cx);
 }
+#[gpui_kit::test]
+async fn a_change_set_header_opens_the_working_file_in_the_editor(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    std::fs::write(fixture.root.join("live.rs"), "fn before() {}\n").unwrap();
+    std::fs::write(fixture.root.join("gone.rs"), "fn gone() {}\n").unwrap();
+    commit_all(&fixture.root, "track files");
+    std::fs::write(fixture.root.join("live.rs"), "fn after() {}\n").unwrap();
+    std::fs::remove_file(fixture.root.join("gone.rs")).unwrap();
+    fixture.view.update(cx, |app, cx| {
+        app.navigation.active_checkout = Some(fixture.checkout.clone());
+        app.open_changes(&fixture.checkout, None, cx);
+    });
+    read_status(&fixture, &fixture.checkout, cx).await;
+    assert!(draw_until(&fixture, cx, "diff-file-gone.rs"));
+    assert!(draw_until(&fixture, cx, "diff-open-file-live.rs"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        assert!(window.try_find("diff-open-file-gone.rs").is_none());
+        window.click("diff-file-live.rs", cx);
+    })
+    .unwrap();
+    let key = (fixture.checkout.clone(), "live.rs".to_owned());
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture.view.read(cx).git_diff.contains_key(&key)
+    })
+    .await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("diff-open-file-live.rs", cx);
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture
+            .view
+            .read(cx)
+            .open_document
+            .as_ref()
+            .is_some_and(|(checkout, preview)| {
+                checkout == &fixture.checkout && preview.path() == "live.rs"
+            })
+    })
+    .await;
+    fixture.view.read_with(cx, |app, _| {
+        assert!(app.open_diff.is_none());
+        assert!(
+            app.expanded_diffs.contains(&key),
+            "the editor button did not fold the file"
+        );
+    });
+    close(&fixture, cx);
+}
+
 /// Open one document of the fixture's checkout and wait for the file to be read.
 async fn open(cx: &mut TestAppContext, fixture: &GitFixture, path: &str) {
     cx.update_window(fixture.handle, |_, window, cx| {

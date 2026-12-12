@@ -854,6 +854,12 @@ it shows, and that line is asked for before the row's own place in the file: a
 code row's place is a pair index, which a newer patch of the same file
 renumbers when it supplies a different window of it.
 
+A file's header opens the file itself. The header row carries a button that
+opens that file in the document pane, so the source can be read beside the
+change without leaving the diff. What decides it is whether the file is still
+on disk: a change that removed the file has nothing behind the path, so the
+button is not drawn for it.
+
 The rules it depends on, each pinned by a test:
 
 - **The header of the file being read stays at the top of the pane.**
@@ -873,6 +879,9 @@ The rules it depends on, each pinned by a test:
 - **A newer patch keeps the reader on the same source line.**
   `a_newer_patch_keeps_the_reader_on_the_same_source_line` in
   `app/src/app_tests.rs` pins it.
+- **A change set's header opens the file in the editor.**
+  `a_change_set_header_opens_the_working_file_in_the_editor` in
+  `app/src/inspector_tests.rs` pins it.
 
 ## The review composer
 

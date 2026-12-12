@@ -1430,6 +1430,41 @@ impl TerminalWindow {
                             .child(format!("−{n}")),
                     )
                 })
+                .when(on_disk(&status), |row| {
+                    let weak = header_weak.clone();
+                    let checkout_id = header_id.clone();
+                    row.child(
+                        Button::new(format!("diff-{copy}open-file-{path}"))
+                            .ghost()
+                            .xsmall()
+                            .compact()
+                            .flex_shrink_0()
+                            .icon(IconName::SquareArrowOutUpRight)
+                            .accessibility_label(format!("Open {path} in editor"))
+                            .resting_tooltip("Open in editor")
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                let _ = weak.update(cx, |app, cx| {
+                                    if app.navigation.active_checkout.as_ref() != Some(&checkout_id)
+                                        || !on_disk(&app.git_status_status(&checkout_id, &path))
+                                    {
+                                        return;
+                                    }
+                                    if let Some((repo, checkout)) =
+                                        app.document_source(&checkout_id)
+                                    {
+                                        app.request_document(
+                                            repo,
+                                            checkout,
+                                            path.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                });
+                            }),
+                    )
+                })
         };
         let pinned_header = header.clone();
         let viewer = Diff::new(&state)
