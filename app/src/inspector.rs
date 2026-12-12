@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::select::Select;
 use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable;
 use gpui_kit::prelude::FluentBuilder;
@@ -21,7 +20,6 @@ use crate::{
     app::{
         measured_width, ButtonA11y, InspectorTab, TerminalWindow, ViewKind, ViewPin, WidthCache,
     },
-    diff::OriginPickerSlot,
     document::{raster_image_from_bytes, DocumentPreview},
     file_icons,
     theme::Roles,
@@ -1454,40 +1452,6 @@ impl TerminalWindow {
                     cx.notify();
                 }),
             ));
-        }
-        // What the change set is measured from. It sits in the strip, beside
-        // the button that moves the panel: the strip is where the panel's own
-        // controls are, and a row of its own for a named choice is room the
-        // change list does not get. It is the diff's own chooser, and it
-        // confirms the same window-wide origin.
-        if !files_tab {
-            let origin_picker =
-                self.origin_picker(OriginPickerSlot::Panel, &checkout_id, window, cx);
-            tabs = tabs.child(
-                div()
-                    .id("inspector-origin")
-                    .test_support()
-                    // The select fills whatever the wrapper is, so the wrapper's
-                    // own width is what makes it compact rather than a
-                    // whole-field control. It gives the room back when the
-                    // panel is too narrow for it: the strip is the panel's
-                    // width, and a control that would not fit is one the
-                    // panel's own edge would cut in half.
-                    .w(px(240.))
-                    .min_w(px(48.))
-                    .child(
-                        Select::new(&origin_picker)
-                            .id("inspector-origin-select")
-                            .xsmall()
-                            .bg(roles.surface_base)
-                            .search_placeholder("Search branches")
-                            // The menu is wider than the control that opens it,
-                            // so a long branch name is read in full rather than
-                            // cut.
-                            .menu_width(px(300.))
-                            .accessibility_label("Changes origin"),
-                    ),
-            );
         }
         // Move points to the destination; Hide points to the current position.
         let (move_icon, move_label, hide_icon) = match layout {

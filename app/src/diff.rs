@@ -138,14 +138,14 @@ impl SearchableListItem for DiffOriginChoice {
 
 /// The two places the origin is drawn from.
 ///
-/// The diff header and the Changes panel are two surfaces of one window-wide
+/// The diff header and the title bar are two surfaces of one window-wide
 /// origin, and each needs its own control: a `Select` draws its trigger and
 /// its menu from the state it is given, so one state drawn in two places at
 /// once would draw the same menu twice.
 #[derive(Clone, Copy)]
 pub(crate) enum OriginPickerSlot {
     Diff,
-    Panel,
+    TitleBar,
 }
 
 impl TerminalWindow {
@@ -258,8 +258,7 @@ impl TerminalWindow {
         }
     }
 
-    /// What a checkout's change set is compared, in the words the title bar and
-    /// the diff's own header name it.
+    /// What a checkout's change set is compared, as named by the diff header.
     ///
     /// The origin says what the changes are measured from and the checkout's own
     /// branch is what they are measured on, so the two are named as the two sides
@@ -307,7 +306,7 @@ impl TerminalWindow {
         let origin = self.effective_origin(checkout);
         let existing = match slot {
             OriginPickerSlot::Diff => self.diff_origin_picker.clone(),
-            OriginPickerSlot::Panel => self.panel_origin_picker.clone(),
+            OriginPickerSlot::TitleBar => self.titlebar_origin_picker.clone(),
         };
         let Some(picker) = existing else {
             let selected = choices
@@ -337,22 +336,22 @@ impl TerminalWindow {
                     self.diff_origin_picker_events = Some(events);
                     self.diff_origin_offered = choices;
                 }
-                OriginPickerSlot::Panel => {
-                    self.panel_origin_picker = Some(picker.clone());
-                    self.panel_origin_picker_events = Some(events);
-                    self.panel_origin_offered = choices;
+                OriginPickerSlot::TitleBar => {
+                    self.titlebar_origin_picker = Some(picker.clone());
+                    self.titlebar_origin_picker_events = Some(events);
+                    self.titlebar_origin_offered = choices;
                 }
             }
             return picker;
         };
         let offered_changed = match slot {
             OriginPickerSlot::Diff => self.diff_origin_offered != choices,
-            OriginPickerSlot::Panel => self.panel_origin_offered != choices,
+            OriginPickerSlot::TitleBar => self.titlebar_origin_offered != choices,
         };
         if offered_changed {
             match slot {
                 OriginPickerSlot::Diff => self.diff_origin_offered = choices.clone(),
-                OriginPickerSlot::Panel => self.panel_origin_offered = choices.clone(),
+                OriginPickerSlot::TitleBar => self.titlebar_origin_offered = choices.clone(),
             }
             picker.update(cx, |state, cx| {
                 state.set_items(SearchableVec::new(choices), &mut *window, cx);

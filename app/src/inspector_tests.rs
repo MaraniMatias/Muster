@@ -1457,12 +1457,7 @@ async fn changes_open_in_the_center_and_refresh_without_replacing_the_terminal(
         .update(cx, |app, cx| app.open_changes(&fixture.checkout, None, cx));
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
-        // A whole change set names no file, so the crumb names what the change
-        // set is compared: this checkout is on the branch it is measured from.
-        assert_eq!(
-            window.find("item-crumb").label(),
-            Some("All changes · main")
-        );
+        assert!(window.try_find("titlebar-origin-select").is_some());
         window.click("collapse-file", cx);
     })
     .unwrap();
@@ -1508,116 +1503,37 @@ fn branch_only(root: &Path, name: &str) {
 }
 
 #[gpui_kit::test]
-fn the_changes_panel_can_choose_the_origin_before_opening_a_diff(cx: &mut TestAppContext) {
+fn the_titlebar_can_choose_the_diff_origin(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
-    cx.update_window(fixture.handle, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(
-            window.try_find("inspector-origin-select").is_none(),
-            "the chooser belongs to the Changes tab, and the Files tab is on"
-        );
-    })
-    .unwrap();
+    branch_only(&fixture.root, "comparison-target");
+    let opened = navigation::open_directory(&fixture.root).unwrap();
     fixture.view.update(cx, |app, cx| {
+        app.navigation.merge(opened, false);
         app.inspector_tab = InspectorTab::Changes;
-        cx.notify();
-    });
-    cx.update_window(fixture.handle, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(window.try_find("diff-origin").is_none());
-        // The panel names the origin it is showing beside the button that
-        // moves the panel, in the strip that carries the panel's own controls.
-        let origin = window.find("inspector-origin-select").bounds();
-        let move_panel = window.find("inspector-layout").bounds();
-        assert!(
-            origin.right() <= move_panel.left()
-                && origin.bottom() >= move_panel.top()
-                && move_panel.bottom() >= origin.top(),
-            "the chooser is beside the button that moves the panel: \
-             {origin:?} against {move_panel:?}"
-        );
-        window.click("inspector-origin-select", cx);
-        window.render_frame(cx);
-        window.press("down", cx);
-        window.press("enter", cx);
-    })
-    .unwrap();
-    fixture.view.update(cx, |app, cx| {
-        assert_eq!(app.diff_origin, DiffOrigin::WorkingTree);
         app.open_changes(&fixture.checkout, None, cx);
     });
-    cx.update_window(fixture.handle, |_, window, cx| window.render_frame(cx))
-        .unwrap();
-    fixture.view.read_with(cx, |app, cx| {
-        assert_eq!(
-            app.diff_origin_picker
-                .as_ref()
-                .unwrap()
-                .read(cx)
-                .selected_value(),
-            Some(&DiffOrigin::WorkingTree)
-        );
-    });
     cx.update_window(fixture.handle, |_, window, cx| {
-        window.click("inspector-origin-select", cx);
         window.render_frame(cx);
-        window.press("up", cx);
+        assert!(window.try_find("inspector-origin-select").is_none());
+        assert!(window.try_find("item-crumb").is_none());
+        window.click("titlebar-origin-select", cx);
+        window.render_frame(cx);
+        window.input("comparison-target", cx);
+        window.render_frame(cx);
         window.press("enter", cx);
         window.render_frame(cx);
     })
     .unwrap();
     fixture.view.read_with(cx, |app, cx| {
-        assert_eq!(app.diff_origin, DiffOrigin::DefaultBranch);
-        assert_eq!(
-            app.diff_origin_picker
-                .as_ref()
-                .unwrap()
-                .read(cx)
-                .selected_value(),
-            Some(&DiffOrigin::DefaultBranch)
-        );
-        // The panel's own chooser follows the window's origin.
-        assert_eq!(
-            app.panel_origin_picker
-                .as_ref()
-                .unwrap()
-                .read(cx)
-                .selected_value(),
-            Some(&DiffOrigin::DefaultBranch)
-        );
+        let target = DiffOrigin::Branch("comparison-target".to_owned());
+        assert_eq!(app.diff_origin, target);
+        for picker in [&app.titlebar_origin_picker, &app.diff_origin_picker] {
+            assert_eq!(
+                picker.as_ref().unwrap().read(cx).selected_value(),
+                Some(&target)
+            );
+        }
     });
-    close(&fixture, cx);
-}
-
-/// The panel's own width holds the chooser and both panel actions.
-///
-/// The strip is the panel's width, and the panel may be as narrow as it may
-/// be drawn: a control that would not fit in the strip is one the panel's own
-/// edge would cut in half.
-#[gpui_kit::test]
-fn the_changes_panel_keeps_its_chooser_inside_its_own_width(cx: &mut TestAppContext) {
-    let fixture = open_git(cx);
-    fixture.view.update(cx, |app, cx| {
-        app.inspector_tab = InspectorTab::Changes;
-        app.navigation.panel_width = 200.;
-        app.reset_panel_sizes(cx);
-        cx.notify();
-    });
-    cx.update_window(fixture.handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.render_frame(cx);
-        let panel = window.find("inspector-panel").bounds();
-        let chooser = window.find("inspector-origin-select").bounds();
-        let move_panel = window.find("inspector-layout").bounds();
-        let hide_panel = window.find("inspector-hide").bounds();
-        assert!(
-            chooser.right() <= move_panel.left()
-                && move_panel.right() <= hide_panel.left()
-                && hide_panel.right() <= panel.right(),
-            "the strip's controls fit: {chooser:?} {move_panel:?} {hide_panel:?} in {panel:?}"
-        );
-    })
-    .unwrap();
     close(&fixture, cx);
 }
 
@@ -1840,23 +1756,18 @@ async fn the_origin_chooser_opens_a_menu_wider_than_its_control(cx: &mut TestApp
         );
     })
     .unwrap();
-    fixture.view.update(cx, |app, cx| {
-        app.inspector_tab = InspectorTab::Changes;
-        cx.notify();
-    });
     cx.update_window(fixture.handle, |_, window, cx| {
-        let (control, menu) = menu_width(window, "inspector-origin-select", cx);
+        let (control, menu) = menu_width(window, "titlebar-origin-select", cx);
         assert!(
             menu > control,
-            "the panel's menu is wider than its control: {menu} against {control}"
+            "the title bar's menu is wider than its control: {menu} against {control}"
         );
     })
     .unwrap();
     close(&fixture, cx);
 }
 
-/// The change set names the two sides it is measured between, and the title
-/// bar's crumb says the same words the diff's own header does.
+/// The diff header names both sides; the title bar only shows the selected base.
 #[gpui_kit::test]
 async fn the_change_set_names_what_it_is_compared(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
@@ -1875,8 +1786,8 @@ async fn the_change_set_names_what_it_is_compared(cx: &mut TestAppContext) {
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
-            window.find("item-crumb").label(),
-            Some("All changes · main ← feature")
+            window.find("titlebar-origin-select").label(),
+            Some("Diff comparison base")
         );
     })
     .unwrap();

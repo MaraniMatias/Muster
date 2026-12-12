@@ -16,6 +16,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
     command::{Command, CommandGroup, CommandItem, CommandState},
     popover::Popover,
+    select::Select,
     Disableable, Icon, IndexPath, Sizable, TitleBar,
 };
 use gpui_kit::{
@@ -28,6 +29,7 @@ use muster_core::workspace::{Repo, RepoKind};
 use crate::app::{
     fitted_name, sidebar_faint_ink, sidebar_text_width, TerminalWindow, UI_FONT_FAMILY,
 };
+use crate::diff::OriginPickerSlot;
 use crate::file_icons;
 use crate::navigation::{checkout_title, foreground_program, ForegroundProgram};
 use crate::sidebar::foreground_program_icon;
@@ -511,9 +513,20 @@ impl TerminalWindow {
     /// the drag of empty space and the double-click that zooms. The crumb line
     /// is the app's, and it is the sidebar read sideways — each crumb names one
     /// level of it and opens the list of that level.
-    pub(crate) fn titlebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn titlebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let roles = Roles::of(cx);
         let view = cx.weak_entity();
+        let comparison_checkout = self
+            .open_diff
+            .as_ref()
+            .filter(|(id, path)| {
+                path.is_none() && Some(id) == self.navigation.active_checkout.as_ref()
+            })
+            .map(|(id, _)| id.clone());
+        let comparison_picker = comparison_checkout
+            .as_deref()
+            .map(|id| self.origin_picker(OriginPickerSlot::TitleBar, id, window, cx));
+        let navigation = &self.navigation;
         let active = self
             .navigation
             .active_checkout
@@ -546,16 +559,18 @@ impl TerminalWindow {
             .open_diff
             .as_ref()
             .filter(|(id, _)| Some(id) == self.navigation.active_checkout.as_ref())
-            .map(|(id, path)| match path {
-                Some(path) => path.clone(),
-                // A whole change set is named by what it is compared, the same
-                // words the diff's own header names it with.
-                None => self.diff_comparison_label(id),
-            });
-        let document_is_active = diff_label.is_some()
+            .and_then(|(_, path)| path.clone());
+        let document_is_active = comparison_picker.is_some()
+            || diff_label.is_some()
             || document_checkout
                 .is_some_and(|id| Some(id) == self.navigation.active_checkout.as_deref());
-        let item_label = if document_is_active {
+        let item_label = if let Some(id) = comparison_checkout.as_deref() {
+            let origin = self.effective_origin(id);
+            self.titlebar_origin_offered
+                .iter()
+                .find(|choice| choice.origin == origin)
+                .map(|choice| choice.label.to_string())
+        } else if document_is_active {
             diff_label.or_else(|| document_path.map(|(_, path)| path.to_owned()))
         } else {
             self.terminal()
@@ -592,11 +607,15 @@ impl TerminalWindow {
         };
         let workdir_glyph = crumb_glyph(Crumb::Workdir, None);
         let worktree_glyph = crumb_glyph(Crumb::Worktree, None);
-        let item_glyph = item_file
-            .as_deref()
-            .map(|file| CrumbGlyph::File(file.to_owned()))
-            .or_else(|| item_program.map(CrumbGlyph::Program))
-            .unwrap_or_else(|| crumb_glyph(Crumb::Item, None));
+        let item_glyph = if comparison_picker.is_some() {
+            CrumbGlyph::Named(IconName::ChevronDown)
+        } else {
+            item_file
+                .as_deref()
+                .map(|file| CrumbGlyph::File(file.to_owned()))
+                .or_else(|| item_program.map(CrumbGlyph::Program))
+                .unwrap_or_else(|| crumb_glyph(Crumb::Item, None))
+        };
         let mut repo_budget = repo
             .map(|repo| titlebar_crumb_width(window, &repo.name, &workdir_glyph))
             .unwrap_or(0.);
@@ -606,7 +625,14 @@ impl TerminalWindow {
             .unwrap_or(0.);
         let mut item_budget = item_label
             .as_deref()
-            .map(|label| titlebar_crumb_width(window, label, &item_glyph))
+            .map(|label| {
+                let width = titlebar_crumb_width(window, label, &item_glyph);
+                if comparison_picker.is_some() {
+                    width + 8.
+                } else {
+                    width
+                }
+            })
             .unwrap_or(0.);
         let crumb_count = usize::from(repo.is_some())
             + usize::from(worktree_label.is_some())
@@ -658,10 +684,10 @@ impl TerminalWindow {
                                 IconName::Folder
                             },
                             keywords: vec![checkout.path.clone(), repo.root.clone()],
-                            checked: self.navigation.active_checkout.as_deref()
+                            checked: navigation.active_checkout.as_deref()
                                 == Some(checkout.id.as_str()),
                             disabled: checkout.is_missing
-                                || self.navigation.archived.contains(&checkout.id),
+                                || navigation.archived.contains(&checkout.id),
                             target: checkout.id.clone(),
                         })
                     })
@@ -817,7 +843,23 @@ impl TerminalWindow {
             }
             // Name only the terminal that is currently presented, not a saved
             // session whose process has no live terminal view.
-            if let Some(label) = item_label.as_deref() {
+            if let Some(picker) = comparison_picker {
+                crumbs.push(
+                    div()
+                        .w(px(item_budget))
+                        .min_w_0()
+                        .child(
+                            Select::new(&picker)
+                                .id("titlebar-origin-select")
+                                .xsmall()
+                                .bg(roles.surface_base)
+                                .search_placeholder("Search branches")
+                                .menu_width(px(300.))
+                                .accessibility_label("Diff comparison base"),
+                        )
+                        .into_any_element(),
+                );
+            } else if let Some(label) = item_label.as_deref() {
                 if !document_is_active {
                     crumbs.push(crumb_separator(cx));
                 }

@@ -743,32 +743,19 @@ by the discovery with `git for-each-ref` — so every checkout of a repository
 reads the same list, and the default branch is not among them: it is the first
 row.
 
-The chooser sits in the diff view's own header, beside the title, and not in the
-row under it: that row is empty until a note is saved, and a row that grows is a
-row that moves the diff under the note being written. The Changes panel carries
-the same chooser in its own strip, beside the button that moves the panel, so a
-named choice costs the change list no row of its own: the strip is where the
-panel's controls are, and the chooser is only there while the Changes tab is
-the one on screen. What the panel's chooser confirms is the same window-wide
-origin, and the diff's chooser follows it.
+The diff header keeps its chooser beside the title. When the whole change set
+is open, the title bar also offers a searchable chooser showing only the selected
+comparison base. The worktree crumb already names the current checkout, so the
+base selector does not repeat it. The Changes panel has no origin chooser.
+Both controls update the same window-wide origin and have separate `Select`
+states so each menu is anchored to its own trigger.
 
-The two choosers are two controls and not two views of one: a `Select` draws its
-menu from the state it is given, so one state drawn in the diff and in the panel
-at once would draw the same menu twice.
+A row is the branch's own name and nothing else. The menu is wider than the
+trigger in both choosers to make long branch names easier to read.
 
-A row is the branch's own name and nothing else — `main`, not `Since main` —
-because the word in front of it says what the row already says. The control that
-holds the row is 240px wide and the menu it opens is 300px, so a long branch
-name is read in full rather than cut; in a panel too narrow for the control, the
-control still gives the room back. The menu is an overlay of its own, so what it
-holds is what measures it.
-
-The crumb in the title bar and the diff's own header say what the change set is
-compared, in the same words: `All changes · main ← feature`, the two sides the
-changes are measured between. A change set measured from the working tree has no
-branch to name against and says `All changes · Uncommitted`, a detached HEAD
-names the commit it is on, and a checkout whose status this window has not read
-yet says `All changes`.
+The diff header names the two sides as `All changes · main ← feature`, or
+`All changes · Uncommitted` for the working tree. A detached HEAD names the
+commit it is on, and a checkout whose status has not been read says `All changes`.
 
 The origin is the **window's**, not the pane's. The change list in the sidebar,
 the figures on a workdir row and the diff itself are one answer, so they are
@@ -803,23 +790,10 @@ The rules it depends on, each pinned by a test:
 - **The chooser asks for another change set.**
   `the_diff_origin_chooser_asks_for_another_change_set` in
   `app/src/inspector_tests.rs` pins it.
-- **The change set names what it is compared.** The title bar's crumb and the
-  diff's own header say `All changes · main ← feature`, the two sides the change
-  set is measured between, and `All changes · Uncommitted` when there is no
-  branch to name.
-  `the_change_set_names_what_it_is_compared` in `app/src/inspector_tests.rs`
-  pins it.
-- **The panel names the origin before a diff is opened.** The Changes panel's
-  chooser sits beside the button that moves the panel, in the panel's own
-  strip, and what it confirms is the window's origin: the diff's own chooser
-  follows it.
-  `the_changes_panel_can_choose_the_origin_before_opening_a_diff` in
-  `app/src/inspector_tests.rs` pins it.
-- **The strip holds the panel's own controls.** The strip is the panel's width,
-  and the panel may be as narrow as it may be drawn, so the chooser gives the
-  room back rather than the panel's edge cutting it in half.
-  `the_changes_panel_keeps_its_chooser_inside_its_own_width` in
-  `app/src/inspector_tests.rs` pins it.
+- **The diff header names both sides.**
+  `the_change_set_names_what_it_is_compared` in `app/src/inspector_tests.rs`.
+- **The title bar can choose the comparison base.**
+  `the_titlebar_can_choose_the_diff_origin` in `app/src/inspector_tests.rs`.
 - **How far the branch is above the default branch is a fact about the commits.**
   It is counted from the merge base with the default branch in every origin,
   because it is not a statement about what the changes are measured from. A
