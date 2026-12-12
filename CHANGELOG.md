@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+- **The title bar chooses what the change set is compared against.** The crumb
+  named the change set twice: "All changes", the branch it is measured from,
+  and the branch again with an arrow between them, and the glyph beside it
+  looked like a terminal. The worktree crumb beside it already names the
+  checkout, so the crumb now carries a searchable chooser with the selected
+  base alone -- `develop`, `main`, `Uncommitted` -- and the arrow and the
+  terminal-shaped glyph are gone. The Changes panel's own chooser is removed:
+  the panel's strip is narrow, the branch names are long, and the title bar is
+  where the comparison is already named.
+
+- **A changed file opens in the editor from its own header.** The header of a
+  file in a change set named the path, and there was no way to go from there
+  to the file itself: the reader had to find the path in the tree and open it
+  there. The header carries a button that opens the file in the document pane,
+  beside the change it belongs to. A file the change set removed has nothing
+  behind the path, so the button is not drawn for it.
+
+- **A worktree's path is a tooltip, not a column.** The worktree menu cut the
+  path beside the name so that the folder it named was half readable, and the
+  path is the thing a person copies into a terminal. The row says the name
+  alone now, and the path is what the row says when the pointer rests on it.
+
 ## 1.6.4
 
 - **A fast scroll no longer moves the whole pane.** In the diff view, and with
