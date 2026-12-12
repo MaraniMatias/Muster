@@ -1,9 +1,13 @@
-# Scroll candidate v1.6.3-rc.1: the toolkit's elastic scroll is off
+# The scroll candidate: the toolkit's elastic scroll is off
 
 This file is the record of a candidate that has **not** been verified. It says
 what was changed, what was and was not checked before the change, how to test
 it, and how to undo it if the test fails. Read it before touching the scroll
 code again.
+
+Two candidates carry the change: `v1.6.3-rc.1` and `v1.6.4-rc.1`. The second
+one is the current candidate, and it carries the same one-line change on top of
+the work that landed on `main` after the first one.
 
 ## What is in the candidate
 
@@ -20,7 +24,8 @@ It tells the toolkit to render non-essential motion statically. The effect:
   ends and stops holding the wheel while it does.
 - Animations are static too: dialogs, menus and loading spinners.
 
-Everything else is `v1.6.2`. The release is macOS only.
+Everything else is the release's own. `v1.6.3-rc.1` was macOS only;
+`v1.6.4-rc.1` adds the branch naming work and ships all four targets.
 
 ## Why
 
@@ -56,7 +61,8 @@ whether that mechanism is the cause.
 
 ## How to test
 
-1. Install `v1.6.3-rc.1`.
+1. Install the current candidate, `v1.6.4-rc.1`. It carries the same change as
+   `v1.6.3-rc.1`, which is kept for the comparison.
 2. Open a diff with patches longer than the pane. Scroll fast with the
    trackpad in the middle of the pane, then at both ends.
 3. Open a file, as a Markdown reading and as source. Do the same.
@@ -74,11 +80,11 @@ git push origin main
 
 Then:
 
-- The next release is `1.6.4` or `1.6.4-rc.1`: the tree already carries
-  `1.6.3-rc.1` and `scripts/release.sh` refuses to prepare a version the tree
+- The next release is `1.6.4` or `1.6.5-rc.1`: the tree already carries
+  `1.6.4-rc.1` and `scripts/release.sh` refuses to prepare a version the tree
   already has.
-- To take the candidate off GitHub:
-  `gh release delete v1.6.3-rc.1 --yes && git push origin :refs/tags/v1.6.3-rc.1`.
+- To take a candidate off GitHub, name it:
+  `gh release delete <tag> --yes && git push origin :refs/tags/<tag>`.
 
 What to look at next, none of it tested:
 
@@ -118,10 +124,12 @@ of that file, and describe the change in the tree's `PATCHES.md`.
 
 ## How the release was made
 
-- Version `1.6.3-rc.1`, tag `v1.6.3-rc.1`, published as a pre-release.
-- The release workflow always builds all four targets. The two `.deb` assets
-  were removed from the release afterwards, and `SHA256SUMS` was regenerated
-  for the four macOS files.
-- The README's download block still lists the Ubuntu packages, because the
-  release script's own test pins that every candidate names all four. The two
-  Ubuntu links of this candidate lead to files the release does not carry.
+- Version `1.6.3-rc.1`, tag `v1.6.3-rc.1`, published as a pre-release. Its two
+  `.deb` assets were removed afterwards and `SHA256SUMS` was regenerated for
+  the four macOS files, so its README download block names two files the
+  release does not carry.
+- Version `1.6.4-rc.1`, tag `v1.6.4-rc.1`, published as a pre-release with all
+  four targets. It carries the same scroll change and the work that landed on
+  `main` after `v1.6.3-rc.1`.
+- The release workflow always builds all four targets, and the release script's
+  own test pins that every candidate names all four.

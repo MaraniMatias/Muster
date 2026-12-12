@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- **The change set says what it is compared against.** The diff origin chooser
+  listed "Since main" and "Since <branch>", so a long branch name was cut to a
+  control too narrow to hold it, and the title bar said "All changes" without
+  saying what those changes were against. A row is now the branch's own name
+  and nothing else, the control that holds it is 240px wide and the menu it
+  opens is 300px, and the title bar's crumb and the diff's own header name the
+  two sides the changes are measured between: "All changes · main ← feature",
+  or "All changes · Uncommitted" when there is no branch to name.
+
+- **Still a candidate: the toolkit's elastic scroll is off.** The change
+  `v1.6.3-rc.1` carries is still in the tree, so a fast scroll cannot move the
+  whole pane. The cause is still a hypothesis and the fix is still the global
+  switch that also turns the app's animations off.
+  `docs/scroll-bounce-candidate.md` says what was and was not verified, and how
+  to undo it.
+
 ## 1.6.3-rc.1
 
 - **Candidate: the toolkit's elastic scroll is off.** A fast scroll in the diff
