@@ -112,13 +112,19 @@ What to look at next, none of it tested:
 - **A screen recording of the failing scroll** tells these apart faster than
   any of the above.
 
-## The next step: make it narrow
+## The switch stays
 
-This is not done. `v1.6.4` ships the global switch, because that is the build
-that was tested, and narrowing it changes the behavior that was verified. It
-is its own candidate, with its own test.
+The global switch stays, and the elastic scroll stays off everywhere. The
+elastic scroll was never liked, so there is no surface where it is worth
+keeping, and the narrowing below is not planned: it exists only to describe
+what preserving a behavior nobody wants would cost.
 
-Replace the global switch with one that leaves the animations alone:
+What the switch costs is the app's animations: dialogs, menus and loading
+spinners are static. Bringing them back is the one thing that would need the
+narrowing, and it is not free.
+
+If the animations are ever wanted back, replace the global switch with one
+that leaves them alone:
 
 - **Diff:** add `.enabled(false)` to the `ScrollBounce` at
   `vendor/gpui-component-0.13.0/src/diff/mod.rs:778`.
@@ -130,7 +136,11 @@ Replace the global switch with one that leaves the animations alone:
   the scrollbar together (`gpui-base-0.13.0/src/text/text_view.rs`, lines
   1012-1033). A targeted option needs a change in `gpui-base`, which is not
   vendored.
-- **Delimited-file table:** `vendor/gpui-component-0.13.0/src/table/state.rs:3493`.
+- **Delimited-file table:** none. The table is the app's own grid
+  (`app/src/table.rs`), drawn over a plain scroll, so it never stretched.
+- **Sidebar, Files tree, terminal:** none of them. The sidebar and the Files
+  tree scroll over a plain `overflow_y_scroll`, and the terminal has its own
+  scroll.
 
 Any change under `vendor/gpui-component-0.13.0` moves the hash pin: print the
 tree's hash with `patchedGpuiComponentTreeSha256()` from

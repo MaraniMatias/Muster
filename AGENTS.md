@@ -232,12 +232,15 @@ scroll moving the whole panel; the stretch is off everywhere now, and the
 symptom was gone. The animations go with it: dialogs, menus and loading
 spinners are static.
 
-**This switch is wider than the defect.** Narrowing it is the next step, and
-it is not a call site change: the diff, the editor and the delimited table are
+**The elastic scroll is off on purpose, everywhere.** It was never liked, so
+there is no surface where it is worth keeping, and the global switch is the
+cheapest way to say so. The price is the animations, and they are the one
+thing a narrower switch would bring back: the diff and the editor are
 narrowed in the vendored `gpui-component` tree, which moves its hash pin, and
-the Markdown reading would need a change in `gpui-base`, which is not
-vendored. `docs/scroll-bounce-candidate.md` has the whole record, and the
-narrowing is its own candidate with its own test.
+the Markdown reading needs a change in `gpui-base`, which is not vendored and
+would have to be. The sidebar, the Files tree and the delimited table scroll
+over a plain scroll and never stretched. `docs/scroll-bounce-candidate.md` has
+the whole record.
 
 ## On Linux, the app fills the window
 
