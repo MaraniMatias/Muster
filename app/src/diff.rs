@@ -55,6 +55,7 @@ pub(crate) struct DiffView {
     pub(crate) parse_errors: std::collections::HashMap<String, String>,
     pub(crate) ready: std::collections::HashSet<String>,
     pointer_down: bool,
+    resume_composer: bool,
     _events: Subscription,
 }
 
@@ -631,6 +632,11 @@ impl TerminalWindow {
             self.request_file_diff(checkout, &path, cx);
         } else {
             self.request_git_status(checkout, cx);
+            if let Some(path) = self.review.composer.as_ref().and_then(|composer| {
+                (composer.checkout_id == checkout).then(|| composer.path.clone())
+            }) {
+                self.expand_diff_file(checkout, &path, cx);
+            }
         }
         cx.notify();
     }
@@ -1065,6 +1071,10 @@ impl TerminalWindow {
                     }
                     cx.notify();
                 });
+                let resume_composer = self.review.composer.as_ref().is_some_and(|composer| {
+                    composer.checkout_id == *checkout
+                        && selected.as_ref().is_none_or(|path| path == &composer.path)
+                });
                 self.diff_view = Some(DiffView {
                     owner: owner.clone(),
                     revisions,
@@ -1072,6 +1082,7 @@ impl TerminalWindow {
                     parse_errors,
                     ready,
                     pointer_down: false,
+                    resume_composer,
                     _events: events,
                 });
                 // A fresh diff state has nothing selected in it, so a note that
@@ -1243,20 +1254,31 @@ impl TerminalWindow {
             .map(|composer| composer.side.as_str())
             .unwrap_or("new");
         if let Some(composer) = composer {
-            // The card hangs on the line the `+` was clicked on rather than the one
-            // the range starts on, so choosing another start moves the wash over
-            // the lines instead of dragging the box up the diff with it.
-            annotations.push(DiffAnnotation::line(
-                "review-composer",
-                DiffLinePosition::new(
-                    composer.path.clone(),
-                    match composer.anchor.0 {
-                        ReviewSide::Old => DiffSide::Original,
-                        ReviewSide::New => DiffSide::Modified,
-                    },
-                    composer.anchor.1,
-                ),
-            ));
+            // The card stays on the line that opened it, even when its range changes.
+            let anchor = DiffLinePosition::new(
+                composer.path.clone(),
+                match composer.anchor.0 {
+                    ReviewSide::Old => DiffSide::Original,
+                    ReviewSide::New => DiffSide::Modified,
+                },
+                composer.anchor.1,
+            );
+            annotations.push(DiffAnnotation::line("review-composer", anchor.clone()));
+            if let Some(view) = self.diff_view.as_mut().filter(|view| view.resume_composer)
+                && !state.read(cx).is_file_collapsed(&composer.path)
+                && state.read(cx).has_line(&anchor)
+            {
+                // A reopened diff can render before its patch arrives. Reveal the
+                // draft once the anchor exists, without jumping on later refreshes.
+                view.resume_composer = false;
+                state.update(cx, |state, cx| state.scroll_to_line(anchor, cx));
+                let focus = composer.input.read(cx).focus_handle(cx);
+                window.defer(cx, move |window, cx| focus.focus(window, cx));
+            }
+        } else if self.review.composer.is_none()
+            && let Some(view) = self.diff_view.as_mut()
+        {
+            view.resume_composer = false;
         }
         let checkout_id = checkout.clone();
         // Every note in the round, and not only the ones on screen: a save sends

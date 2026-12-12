@@ -979,6 +979,9 @@ fn a_note_is_a_row_that_says_how_many(cx: &mut TestAppContext) {
             window.find("select-item-other.txt (note)").visible(),
             "each file a review has notes on is a row of its own"
         );
+        for label in ["notes.txt (2 notes)", "other.txt (note)"] {
+            assert!(window.find(format!("item-review-icon-{label}")).visible());
+        }
     })
     .unwrap();
     // An outdated note is one the person has said is not part of this review, so
@@ -995,9 +998,12 @@ fn a_note_is_a_row_that_says_how_many(cx: &mut TestAppContext) {
     });
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
+        assert!(window.try_find("item-row-notes.txt (2 notes)").is_none());
         assert!(
-            window.try_find("item-row-0").is_none(),
-            "a review with nothing left in it is not a row either"
+            window
+                .try_find("item-review-icon-notes.txt (2 notes)")
+                .is_none(),
+            "a file with only excluded notes no longer shows the icon"
         );
     })
     .unwrap();

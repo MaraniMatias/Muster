@@ -2032,7 +2032,14 @@ impl TerminalWindow {
                 }
                 for item in items {
                     let label = item.label();
-                    let name = sidebar_name(window, &label, self.navigation.sidebar_width - 41.);
+                    let has_notes = item.kind == OpenKind::Diff;
+                    let note_icon_size = 14.;
+                    let note_icon_room = if has_notes { note_icon_size + 7. } else { 0. };
+                    let name = sidebar_name(
+                        window,
+                        &label,
+                        self.navigation.sidebar_width - 41. - note_icon_room,
+                    );
                     // The whole name is what the row answers to on hover and to a
                     // screen reader, so a path the panel had to shorten is still
                     // the path it names.
@@ -2101,6 +2108,19 @@ impl TerminalWindow {
                                     .whitespace_nowrap()
                                     .child(name),
                             )
+                            .when(has_notes, |row| {
+                                row.child(
+                                    div()
+                                        .id(format!("item-review-icon-{label}"))
+                                        .test_support()
+                                        .flex_none()
+                                        .child(
+                                            Icon::new(IconName::MessageSquare)
+                                                .size(px(note_icon_size))
+                                                .text_color(roles.text_muted),
+                                        ),
+                                )
+                            })
                             .into_any_element(),
                     );
                 }

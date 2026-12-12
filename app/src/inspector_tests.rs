@@ -8326,6 +8326,57 @@ async fn review_composer_keeps_text_while_widening_and_escape_cancels(cx: &mut T
     close(&fixture, cx);
 }
 
+#[gpui_kit::test]
+async fn reopening_a_diff_reveals_and_focuses_its_draft(cx: &mut TestAppContext) {
+    use gpui_kit::component::diff::{DiffLineRange, DiffSide};
+    use gpui_kit::Focusable;
+
+    let fixture = open_git(cx);
+    let path = "change.txt";
+    let key = (fixture.checkout.clone(), path.to_owned());
+    std::fs::write(fixture.root.join(path), "new line\n".repeat(150)).unwrap();
+    fixture.view.update(cx, |app, cx| {
+        app.open_changes(&fixture.checkout, Some(path.into()), cx);
+    });
+    cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
+        fixture.view.read(cx).git_diff.contains_key(&key)
+    })
+    .await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        fixture.view.update(cx, |app, cx| {
+            app.begin_review_note(
+                &DiffLineRange::new(path, DiffSide::Modified, 100, 100),
+                window,
+                cx,
+            );
+            let input = app.review.composer.as_ref().unwrap().input.clone();
+            input.update(cx, |input, cx| input.set_value("Still writing", window, cx));
+        });
+        window.render_frame(cx);
+        window.click("close-diff", cx);
+        window.render_frame(cx);
+        assert!(fixture.view.read(cx).open_diff.is_none());
+        fixture.view.update(cx, |app, cx| {
+            app.request_open_changes(&fixture.checkout, None, window, cx);
+        });
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
+        fixture.view.read(cx).git_diff.contains_key(&key)
+    })
+    .await;
+    assert!(draw_until(&fixture, cx, "review-composer-card"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        let composer = fixture.view.read(cx).review.composer.as_ref().unwrap();
+        assert_eq!(composer.input.read(cx).value().as_str(), "Still writing");
+        assert!(composer.input.read(cx).focus_handle(cx).is_focused(window));
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
 /// A saved note's actions are two icons on its own header row, and the cross asks.
 ///
 /// The icons are named rather than labelled, so what is pinned here is the naming

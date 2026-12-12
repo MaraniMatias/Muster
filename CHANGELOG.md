@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- **Reopening a change set brings the note being written back.** Closing a
+  change set while a note was half written lost the thread: the draft was
+  still there, but the file it belonged to was folded away, the note was
+  nowhere on screen, and the keyboard was somewhere else. Opening the change
+  set again expands that file, scrolls to the note, and puts the caret in the
+  text that was written.
+
+- **A file under review wears a glyph in the sidebar.** The unfinished work
+  rows carry one label string -- `code.rs (edited)`, `notes.txt (2 notes)` --
+  and the label says what the row is, but a row holding a review note and a
+  row holding unsaved edits looked alike at a glance. A row that carries
+  review notes now wears a small speech bubble at its right, and the name
+  gives up the room the glyph takes.
+
 ## 1.7.0
 
 - **The title bar chooses what the change set is compared against.** The crumb
