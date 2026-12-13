@@ -8,12 +8,12 @@ You can send review notes to an existing OpenCode session, or export them as Mar
 
 ## Install
 
-The current release is **v1.8.1**:
+The current release is **v1.8.2**:
 
-- [macOS, Apple Silicon](https://github.com/MaraniMatias/Muster/releases/download/v1.8.1/Muster_1.8.1_macOS_arm64.dmg)
-- [macOS, Intel](https://github.com/MaraniMatias/Muster/releases/download/v1.8.1/Muster_1.8.1_macOS_x86_64.dmg)
-- [Ubuntu, x86_64](https://github.com/MaraniMatias/Muster/releases/download/v1.8.1/muster_1.8.1_amd64.deb)
-- [Ubuntu, arm64](https://github.com/MaraniMatias/Muster/releases/download/v1.8.1/muster_1.8.1_arm64.deb)
+- [macOS, Apple Silicon](https://github.com/MaraniMatias/Muster/releases/download/v1.8.2/Muster_1.8.2_macOS_arm64.dmg)
+- [macOS, Intel](https://github.com/MaraniMatias/Muster/releases/download/v1.8.2/Muster_1.8.2_macOS_x86_64.dmg)
+- [Ubuntu, x86_64](https://github.com/MaraniMatias/Muster/releases/download/v1.8.2/muster_1.8.2_amd64.deb)
+- [Ubuntu, arm64](https://github.com/MaraniMatias/Muster/releases/download/v1.8.2/muster_1.8.2_arm64.deb)
 
 This is a stable release. Earlier candidates are on the [Releases page](https://github.com/MaraniMatias/Muster/releases).
 
