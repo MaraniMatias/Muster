@@ -10,10 +10,8 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::diff::{
     Diff, DiffAnnotation, DiffEvent, DiffFile, DiffLinePosition, DiffSide, DiffState,
 };
-use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::Select;
 use gpui_kit::component::Disableable;
-use gpui_kit::component::IndexPath;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::Theme;
 use gpui_kit::component::{
@@ -115,26 +113,14 @@ pub(crate) struct RowChoice {
     intent: u64,
 }
 
-/// One origin a change set can be measured from, as the picker offers it.
+/// One origin a change set can be measured from, as the chooser offers it.
 ///
 /// The value is the origin itself and not the words that name it, so what the
-/// picker confirms is the choice rather than a string to be read back.
+/// chooser confirms is the choice rather than a string to be read back.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DiffOriginChoice {
     pub(crate) origin: DiffOrigin,
     pub(crate) label: SharedString,
-}
-
-impl SearchableListItem for DiffOriginChoice {
-    type Value = DiffOrigin;
-
-    fn title(&self) -> SharedString {
-        self.label.clone()
-    }
-
-    fn value(&self) -> &DiffOrigin {
-        &self.origin
-    }
 }
 
 impl TerminalWindow {
@@ -164,7 +150,7 @@ impl TerminalWindow {
     /// The name of the branch a checkout's changes are measured from by default.
     ///
     /// It is what the checkout's status knows, and the status is what this window
-    /// has not read yet when the picker is made.
+    /// has not read yet when the chooser is made.
     pub(crate) fn default_branch_name(&self, checkout: &str) -> String {
         self.git_status
             .get(checkout)
@@ -177,7 +163,7 @@ impl TerminalWindow {
             .unwrap_or_else(|| "base".to_owned())
     }
 
-    /// The origins the change set can be measured from, in the words the picker
+    /// The origins the change set can be measured from, in the words the chooser
     /// offers them.
     ///
     /// A row is the branch itself, with nothing said about it: a row that says
@@ -223,7 +209,7 @@ impl TerminalWindow {
     /// repository: a repository that holds no branch by that name has no base to
     /// offer, so its change set is measured from its own default branch. The
     /// branch that is the default branch is that branch under another name. The
-    /// picker is drawn for one checkout, so it shows the origin that checkout is
+    /// chooser is drawn for one checkout, so it shows the origin that checkout is
     /// measured against rather than a branch it does not hold.
     pub(crate) fn effective_origin(&self, checkout: &str) -> DiffOrigin {
         if let Some(status) = self.git_status.get(checkout)
@@ -275,62 +261,6 @@ impl TerminalWindow {
         } else {
             format!("All changes · {base} ← {head}")
         }
-    }
-
-    /// The picker that chooses what the change set is measured from.
-    ///
-    /// It is made when its surface is first drawn and kept for the window's
-    /// life, and the names it offers follow the checkout: a picker that offered
-    /// a branch this window has since learned differently would be a picker that
-    /// lies. What it confirms is the window's origin, so it is brought back to it
-    /// every time it is drawn.
-    pub(crate) fn origin_picker(
-        &mut self,
-        checkout: &str,
-        window: &mut gpui_kit::Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<SelectState<SearchableVec<DiffOriginChoice>>> {
-        let choices = self.diff_origin_choices(checkout);
-        let origin = self.effective_origin(checkout);
-        let Some(picker) = self.diff_origin_picker.clone() else {
-            let selected = choices
-                .iter()
-                .position(|choice| choice.origin == origin)
-                .map(|row| IndexPath::default().row(row));
-            // The menu is searchable, because a repository with many branches has
-            // more of them than a menu has room for.
-            let picker = cx.new(|cx| {
-                SelectState::new(
-                    SearchableVec::new(choices.clone()),
-                    selected,
-                    &mut *window,
-                    cx,
-                )
-                .searchable(true)
-            });
-            let events = cx.subscribe_in(&picker, window, |app, _, event, _, cx| {
-                let SelectEvent::Confirm(Some(origin)) = event else {
-                    return;
-                };
-                app.set_diff_origin(origin.clone(), cx);
-            });
-            self.diff_origin_picker = Some(picker.clone());
-            self.diff_origin_picker_events = Some(events);
-            self.diff_origin_offered = choices;
-            return picker;
-        };
-        if self.diff_origin_offered != choices {
-            self.diff_origin_offered = choices.clone();
-            picker.update(cx, |state, cx| {
-                state.set_items(SearchableVec::new(choices), &mut *window, cx);
-            });
-        }
-        if picker.read(cx).selected_value() != Some(&origin) {
-            picker.update(cx, |state, cx| {
-                state.set_selected_value(&origin, window, cx);
-            });
-        }
-        picker
     }
 
     /// Measure the change set from another origin.
@@ -875,9 +805,6 @@ impl TerminalWindow {
         let title = selected
             .clone()
             .unwrap_or_else(|| self.diff_comparison_label(checkout));
-        // The picker that chooses what the change set is measured from, made
-        // when the change set is first drawn and kept for the window's life.
-        let origin_picker = self.origin_picker(checkout, window, cx);
         // The size the code in the diff is drawn at, which is the size the
         // document beside it is drawn at too.
         let mono = Theme::global(cx).mono_font_size;
@@ -1820,28 +1747,6 @@ impl TerminalWindow {
                                                     }),
                                             )
                                         }),
-                                )
-                                // What the change set is measured from. It sits
-                                // with the title rather than under it because the
-                                // row under the title is empty until a note is
-                                // saved, and a row that grows is a row that moves
-                                // the diff under the note being written.
-                                .child(
-                                    div().id("diff-origin").test_support()
-                                        .w(px(240.)).flex_shrink_0()
-                                        .child(
-                                            Select::new(&origin_picker)
-                                                .id("diff-origin-select")
-                                                .xsmall()
-                                                .bg(roles.surface_base)
-                                                .search_placeholder("Search branches")
-                                                // The menu is wider than the
-                                                // control that opens it, so a
-                                                // long branch name is read in
-                                                // full rather than cut.
-                                                .menu_width(px(300.))
-                                                .accessibility_label("Changes origin"),
-                                        ),
                                 )
                                 // The action and the destination chooser are one
                                 // control: two halves of the same button, joined edge

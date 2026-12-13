@@ -3,7 +3,6 @@ use crate::app::sidebar_tests::{
     add_worktree, close, commit_all, open_git, read_status, GitFixture,
 };
 use crate::inspector::{opens_elsewhere, sticky_ancestors, tree_window, within, Ancestor, TreeRow};
-use gpui_kit::component::select::SelectEvent;
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
 use gpui_kit::{point, px, TestAppContext};
 use muster_core::files::FileEntry;
@@ -1536,19 +1535,10 @@ fn the_titlebar_can_choose_the_diff_origin(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.run_until_parked();
-    fixture.view.read_with(cx, |app, cx| {
+    fixture.view.read_with(cx, |app, _| {
         let target = DiffOrigin::Branch("comparison-target".to_owned());
         assert_eq!(app.diff_origin, target);
         assert_eq!(app.open_crumb, None, "confirming a row closes its menu");
-        // The diff's own chooser is brought back to the origin the crumb chose.
-        assert_eq!(
-            app.diff_origin_picker
-                .as_ref()
-                .unwrap()
-                .read(cx)
-                .selected_value(),
-            Some(&target)
-        );
     });
     close(&fixture, cx);
 }
@@ -1580,25 +1570,21 @@ async fn the_diff_origin_chooser_asks_for_another_change_set(cx: &mut TestAppCon
         );
     });
 
-    // The chooser is drawn with the change set, and what it confirms is the
+    // The chooser is the title bar's own crumb, and what it confirms is the
     // choice rather than the words that name it.
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find("diff-origin").is_some());
+        assert!(window.try_find("origin-crumb").is_some());
+        window.click("origin-crumb", cx);
     })
     .unwrap();
-    let picker = fixture
-        .view
-        .read_with(cx, |app, _| app.diff_origin_picker.clone().unwrap());
-    fixture.view.read_with(cx, |_, cx| {
-        assert_eq!(
-            picker.read(cx).selected_value().cloned(),
-            Some(DiffOrigin::DefaultBranch)
-        );
-    });
-    picker.update(cx, |_, cx| {
-        cx.emit(SelectEvent::Confirm(Some(DiffOrigin::WorkingTree)));
-    });
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.input("Uncommitted", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
     // The change set is read again against the origin that was chosen.
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
         fixture
@@ -1722,12 +1708,14 @@ async fn the_origin_chooser_searches_the_branches_it_offers(cx: &mut TestAppCont
     read_status(&fixture, &fixture.checkout, cx).await;
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("diff-origin-select", cx);
-        window.render_frame(cx);
+        window.click("origin-crumb", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
         // The menu takes the query, and the row that answers it is the one the
         // query is about.
         window.input("feature", cx);
-        window.render_frame(cx);
         window.press("enter", cx);
     })
     .unwrap();
@@ -1737,8 +1725,8 @@ async fn the_origin_chooser_searches_the_branches_it_offers(cx: &mut TestAppCont
     close(&fixture, cx);
 }
 
-/// The menu is wider than the control that opens it, so a branch name is read
-/// in full rather than cut to the control's width.
+/// The chooser's menu is wider than the crumb that opens it, so a branch name is
+/// read in full rather than cut to the crumb's width.
 #[gpui_kit::test]
 async fn the_origin_chooser_opens_a_menu_wider_than_its_control(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
@@ -1747,31 +1735,6 @@ async fn the_origin_chooser_opens_a_menu_wider_than_its_control(cx: &mut TestApp
         app.open_changes(&fixture.checkout, None, cx);
     });
     read_status(&fixture, &fixture.checkout, cx).await;
-    // The menu is an overlay of its own, so its surface is not a thing the
-    // window registers: what it holds is. The widest thing inside it has to be
-    // wider than the control that opened it.
-    let menu_width = |window: &mut gpui_kit::Window, id: &str, cx: &mut gpui_kit::App| {
-        window.render_frame(cx);
-        let control = window.find(id.to_owned()).bounds().size.width.as_f32();
-        window.click(id.to_owned(), cx);
-        window.render_frame(cx);
-        let menu = window
-            .within(id.to_owned())
-            .elements()
-            .into_iter()
-            .map(|element| element.bounds().size.width.as_f32())
-            .fold(0f32, f32::max);
-        window.press("escape", cx);
-        (control, menu)
-    };
-    cx.update_window(fixture.handle, |_, window, cx| {
-        let (control, menu) = menu_width(window, "diff-origin-select", cx);
-        assert!(
-            menu > control,
-            "the diff's menu is wider than its control: {menu} against {control}"
-        );
-    })
-    .unwrap();
     // The title bar's chooser is a crumb, so its menu is the bar's own panel
     // rather than a menu of its own: the crumb wears the bar's panel width.
     let control = cx

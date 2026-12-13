@@ -18,8 +18,6 @@ use gpui_kit::component::{
     button::{Button, ButtonVariant},
     input::{InputEvent, InputState},
     resizable::{h_resizable, resizable_panel, v_resizable, ResizableState},
-    searchable_list::SearchableVec,
-    select::SelectState,
     Disableable, TitleBar, WindowExt,
 };
 use gpui_kit::{
@@ -614,14 +612,6 @@ pub struct TerminalWindow {
     /// choosing another one is a request to read them again rather than a change to what
     /// is already on screen.
     pub(crate) diff_origin: navigation::DiffOrigin,
-    /// The picker that chooses what the change set is measured from.
-    pub(crate) diff_origin_picker:
-        Option<Entity<SelectState<SearchableVec<crate::diff::DiffOriginChoice>>>>,
-    /// The subscription that reads the picker's answer.
-    pub(crate) diff_origin_picker_events: Option<Subscription>,
-    /// What the picker offers right now, so a name that arrived with the
-    /// checkout's status replaces the one the picker was made with.
-    pub(crate) diff_origin_offered: Vec<crate::diff::DiffOriginChoice>,
     pub(crate) git_status: HashMap<String, navigation::GitStatus>,
     /// Each checkout's changed files by path, for the file tree.
     ///
@@ -844,9 +834,6 @@ impl TerminalWindow {
             document_request: 0,
             inspector_tab: InspectorTab::Files,
             diff_origin: navigation::DiffOrigin::DefaultBranch,
-            diff_origin_picker: None,
-            diff_origin_picker_events: None,
-            diff_origin_offered: Vec::new(),
             git_status: HashMap::new(),
             status_index: HashMap::new(),
             git_status_errors: HashMap::new(),
