@@ -1457,7 +1457,7 @@ async fn changes_open_in_the_center_and_refresh_without_replacing_the_terminal(
         .update(cx, |app, cx| app.open_changes(&fixture.checkout, None, cx));
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find("titlebar-origin-select").is_some());
+        assert!(window.try_find("origin-crumb").is_some());
         window.click("collapse-file", cx);
     })
     .unwrap();
@@ -1516,23 +1516,39 @@ fn the_titlebar_can_choose_the_diff_origin(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.try_find("inspector-origin-select").is_none());
         assert!(window.try_find("item-crumb").is_none());
-        window.click("titlebar-origin-select", cx);
-        window.render_frame(cx);
-        window.input("comparison-target", cx);
-        window.render_frame(cx);
-        window.press("enter", cx);
-        window.render_frame(cx);
+        // The base is a crumb of the bar, so it opens the bar's own menu.
+        window.click("origin-crumb", cx);
     })
     .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        fixture.view.read_with(cx, |app, _| app.open_crumb),
+        Some(crate::titlebar::Crumb::Origin),
+        "the base is a crumb, so it holds the line's one open name"
+    );
+    cx.update_window(fixture.handle, |_, window, cx| {
+        assert!(
+            window.find("command").visible(),
+            "the crumb's menu is the bar's searchable one"
+        );
+        window.input("comparison-target", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
     fixture.view.read_with(cx, |app, cx| {
         let target = DiffOrigin::Branch("comparison-target".to_owned());
         assert_eq!(app.diff_origin, target);
-        for picker in [&app.titlebar_origin_picker, &app.diff_origin_picker] {
-            assert_eq!(
-                picker.as_ref().unwrap().read(cx).selected_value(),
-                Some(&target)
-            );
-        }
+        assert_eq!(app.open_crumb, None, "confirming a row closes its menu");
+        // The diff's own chooser is brought back to the origin the crumb chose.
+        assert_eq!(
+            app.diff_origin_picker
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .selected_value(),
+            Some(&target)
+        );
     });
     close(&fixture, cx);
 }
@@ -1756,12 +1772,27 @@ async fn the_origin_chooser_opens_a_menu_wider_than_its_control(cx: &mut TestApp
         );
     })
     .unwrap();
+    // The title bar's chooser is a crumb, so its menu is the bar's own panel
+    // rather than a menu of its own: the crumb wears the bar's panel width.
+    let control = cx
+        .update_window(fixture.handle, |_, window, cx| {
+            window.render_frame(cx);
+            let control = window.find("origin-crumb").bounds().size.width.as_f32();
+            window.click("origin-crumb", cx);
+            control
+        })
+        .unwrap();
+    cx.run_until_parked();
     cx.update_window(fixture.handle, |_, window, cx| {
-        let (control, menu) = menu_width(window, "titlebar-origin-select", cx);
+        let menu = window.find("command").bounds().size.width.as_f32();
         assert!(
             menu > control,
-            "the title bar's menu is wider than its control: {menu} against {control}"
+            "the crumb's menu is wider than the crumb: {menu} against {control}"
         );
+        // The panel is 288px wide and its own border and 4px inset take 10 of
+        // them, which is what Zed's rounded panel costs.
+        assert!((276. ..=288.).contains(&menu));
+        window.press("escape", cx);
     })
     .unwrap();
     close(&fixture, cx);
@@ -1785,10 +1816,8 @@ async fn the_change_set_names_what_it_is_compared(cx: &mut TestAppContext) {
     });
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(
-            window.find("titlebar-origin-select").label(),
-            Some("Diff comparison base")
-        );
+        // The title bar's crumb names the base alone; the diff header names both sides.
+        assert_eq!(window.find("origin-crumb").label(), Some("main"));
     })
     .unwrap();
     fixture.view.update(cx, |app, cx| {
@@ -1801,6 +1830,11 @@ async fn the_change_set_names_what_it_is_compared(cx: &mut TestAppContext) {
             "All changes · Uncommitted"
         );
     });
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("origin-crumb").label(), Some("Uncommitted"));
+    })
+    .unwrap();
     close(&fixture, cx);
 }
 

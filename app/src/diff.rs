@@ -137,18 +137,6 @@ impl SearchableListItem for DiffOriginChoice {
     }
 }
 
-/// The two places the origin is drawn from.
-///
-/// The diff header and the title bar are two surfaces of one window-wide
-/// origin, and each needs its own control: a `Select` draws its trigger and
-/// its menu from the state it is given, so one state drawn in two places at
-/// once would draw the same menu twice.
-#[derive(Clone, Copy)]
-pub(crate) enum OriginPickerSlot {
-    Diff,
-    TitleBar,
-}
-
 impl TerminalWindow {
     /// The Git status letter for one file of one checkout, or an empty string.
     ///
@@ -294,22 +282,17 @@ impl TerminalWindow {
     /// It is made when its surface is first drawn and kept for the window's
     /// life, and the names it offers follow the checkout: a picker that offered
     /// a branch this window has since learned differently would be a picker that
-    /// lies. What it confirms is the window's origin, so both pickers are
-    /// brought back to it every time they are drawn.
+    /// lies. What it confirms is the window's origin, so it is brought back to it
+    /// every time it is drawn.
     pub(crate) fn origin_picker(
         &mut self,
-        slot: OriginPickerSlot,
         checkout: &str,
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) -> Entity<SelectState<SearchableVec<DiffOriginChoice>>> {
         let choices = self.diff_origin_choices(checkout);
         let origin = self.effective_origin(checkout);
-        let existing = match slot {
-            OriginPickerSlot::Diff => self.diff_origin_picker.clone(),
-            OriginPickerSlot::TitleBar => self.titlebar_origin_picker.clone(),
-        };
-        let Some(picker) = existing else {
+        let Some(picker) = self.diff_origin_picker.clone() else {
             let selected = choices
                 .iter()
                 .position(|choice| choice.origin == origin)
@@ -331,29 +314,13 @@ impl TerminalWindow {
                 };
                 app.set_diff_origin(origin.clone(), cx);
             });
-            match slot {
-                OriginPickerSlot::Diff => {
-                    self.diff_origin_picker = Some(picker.clone());
-                    self.diff_origin_picker_events = Some(events);
-                    self.diff_origin_offered = choices;
-                }
-                OriginPickerSlot::TitleBar => {
-                    self.titlebar_origin_picker = Some(picker.clone());
-                    self.titlebar_origin_picker_events = Some(events);
-                    self.titlebar_origin_offered = choices;
-                }
-            }
+            self.diff_origin_picker = Some(picker.clone());
+            self.diff_origin_picker_events = Some(events);
+            self.diff_origin_offered = choices;
             return picker;
         };
-        let offered_changed = match slot {
-            OriginPickerSlot::Diff => self.diff_origin_offered != choices,
-            OriginPickerSlot::TitleBar => self.titlebar_origin_offered != choices,
-        };
-        if offered_changed {
-            match slot {
-                OriginPickerSlot::Diff => self.diff_origin_offered = choices.clone(),
-                OriginPickerSlot::TitleBar => self.titlebar_origin_offered = choices.clone(),
-            }
+        if self.diff_origin_offered != choices {
+            self.diff_origin_offered = choices.clone();
             picker.update(cx, |state, cx| {
                 state.set_items(SearchableVec::new(choices), &mut *window, cx);
             });
@@ -910,7 +877,7 @@ impl TerminalWindow {
             .unwrap_or_else(|| self.diff_comparison_label(checkout));
         // The picker that chooses what the change set is measured from, made
         // when the change set is first drawn and kept for the window's life.
-        let origin_picker = self.origin_picker(OriginPickerSlot::Diff, checkout, window, cx);
+        let origin_picker = self.origin_picker(checkout, window, cx);
         // The size the code in the diff is drawn at, which is the size the
         // document beside it is drawn at too.
         let mono = Theme::global(cx).mono_font_size;

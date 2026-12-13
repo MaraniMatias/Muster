@@ -16,7 +16,6 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
     command::{Command, CommandGroup, CommandItem, CommandState},
     popover::Popover,
-    select::Select,
     Disableable, Icon, IndexPath, Sizable, TitleBar,
 };
 use gpui_kit::{
@@ -24,12 +23,12 @@ use gpui_kit::{
     InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString, Styled,
     TestSupportExt, Window,
 };
+use muster_core::navigation::DiffOrigin;
 use muster_core::workspace::{Repo, RepoKind};
 
 use crate::app::{
     fitted_name, sidebar_faint_ink, sidebar_text_width, TerminalWindow, UI_FONT_FAMILY,
 };
-use crate::diff::OriginPickerSlot;
 use crate::file_icons;
 use crate::navigation::{checkout_title, foreground_program, ForegroundProgram};
 use crate::sidebar::foreground_program_icon;
@@ -72,6 +71,9 @@ pub(crate) fn crumb_glyph(crumb: Crumb, file: Option<&str>) -> CrumbGlyph {
     match crumb {
         Crumb::Workdir => CrumbGlyph::None,
         Crumb::Worktree => CrumbGlyph::Named(IconName::GitBranch),
+        // The base a change set is measured from is not a level of the sidebar,
+        // so it wears the glyph of the comparison itself rather than the branch's.
+        Crumb::Origin => CrumbGlyph::Named(IconName::GitCompare),
         // A whole change set names no file, and neither does a terminal, so both keep the glyph
         // they have always had rather than reaching for an icon nothing is drawn from.
         Crumb::Item => match file {
@@ -422,7 +424,7 @@ fn crumb_menu(
                 return;
             };
             let target = target.clone();
-            let _ = view.update(cx, |app, cx| app.select_crumb_target(&target, window, cx));
+            let _ = view.update(cx, |app, cx| app.select_crumb_row(target, window, cx));
         })
 }
 
@@ -435,6 +437,17 @@ pub(crate) enum Crumb {
     Worktree,
     /// What is open inside the workdir.
     Item,
+    /// What a whole change set is measured from.
+    Origin,
+}
+
+/// What a crumb menu does with the row that was confirmed.
+#[derive(Clone)]
+pub(crate) enum CrumbTarget {
+    /// A session or a checkout, which the sidebar names.
+    Navigation(String),
+    /// An origin a change set can be measured from.
+    Origin(DiffOrigin),
 }
 
 /// One row of a searchable crumb menu.
@@ -449,7 +462,7 @@ pub(crate) struct CrumbRow {
     keywords: Vec<String>,
     checked: bool,
     disabled: bool,
-    target: String,
+    target: CrumbTarget,
 }
 
 impl TerminalWindow {
@@ -469,7 +482,7 @@ impl TerminalWindow {
                     keywords: vec![session.name.clone()],
                     checked: self.navigation.active_session.as_deref() == Some(session.id.as_str()),
                     disabled: false,
-                    target: session.id.clone(),
+                    target: CrumbTarget::Navigation(session.id.clone()),
                 })
                 .collect(),
         )
@@ -479,6 +492,25 @@ impl TerminalWindow {
     ///
     /// The one path every crumb selection takes, so the header, the sidebar and
     /// the terminal cannot answer the same choice three different ways.
+    fn select_crumb_row(
+        &mut self,
+        target: CrumbTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            // A session or a checkout is a navigation, so it asks about a draft first.
+            CrumbTarget::Navigation(id) => self.select_crumb_target(&id, window, cx),
+            // An origin is not a move: it asks for the change set to be read again.
+            CrumbTarget::Origin(origin) => {
+                self.close_crumb_menu(cx);
+                self.set_diff_origin(origin, cx);
+            }
+        }
+    }
+
+    /// The name of the open crumb goes back to nothing, so no menu is left
+    /// standing over what was chosen.
     fn close_crumb_menu(&mut self, cx: &mut Context<Self>) {
         self.open_crumb = None;
         cx.notify();
@@ -529,9 +561,6 @@ impl TerminalWindow {
                 path.is_none() && Some(id) == self.navigation.active_checkout.as_ref()
             })
             .map(|(id, _)| id.clone());
-        let comparison_picker = comparison_checkout
-            .as_deref()
-            .map(|id| self.origin_picker(OriginPickerSlot::TitleBar, id, window, cx));
         let navigation = &self.navigation;
         let active = self
             .navigation
@@ -566,14 +595,14 @@ impl TerminalWindow {
             .as_ref()
             .filter(|(id, _)| Some(id) == self.navigation.active_checkout.as_ref())
             .and_then(|(_, path)| path.clone());
-        let document_is_active = comparison_picker.is_some()
+        let document_is_active = comparison_checkout.is_some()
             || diff_label.is_some()
             || document_checkout
                 .is_some_and(|id| Some(id) == self.navigation.active_checkout.as_deref());
         let item_label = if let Some(id) = comparison_checkout.as_deref() {
             let origin = self.effective_origin(id);
-            self.titlebar_origin_offered
-                .iter()
+            self.diff_origin_choices(id)
+                .into_iter()
                 .find(|choice| choice.origin == origin)
                 .map(|choice| choice.label.to_string())
         } else if document_is_active {
@@ -613,8 +642,8 @@ impl TerminalWindow {
         };
         let workdir_glyph = crumb_glyph(Crumb::Workdir, None);
         let worktree_glyph = crumb_glyph(Crumb::Worktree, None);
-        let item_glyph = if comparison_picker.is_some() {
-            CrumbGlyph::Named(IconName::ChevronDown)
+        let item_glyph = if comparison_checkout.is_some() {
+            crumb_glyph(Crumb::Origin, None)
         } else {
             item_file
                 .as_deref()
@@ -631,14 +660,7 @@ impl TerminalWindow {
             .unwrap_or(0.);
         let mut item_budget = item_label
             .as_deref()
-            .map(|label| {
-                let width = titlebar_crumb_width(window, label, &item_glyph);
-                if comparison_picker.is_some() {
-                    width + 8.
-                } else {
-                    width
-                }
-            })
+            .map(|label| titlebar_crumb_width(window, label, &item_glyph))
             .unwrap_or(0.);
         let crumb_count = usize::from(repo.is_some())
             + usize::from(worktree_label.is_some())
@@ -695,7 +717,7 @@ impl TerminalWindow {
                                 == Some(checkout.id.as_str()),
                             disabled: checkout.is_missing
                                 || navigation.archived.contains(&checkout.id),
-                            target: checkout.id.clone(),
+                            target: CrumbTarget::Navigation(checkout.id.clone()),
                         })
                     })
                     .collect::<Vec<_>>(),
@@ -780,7 +802,7 @@ impl TerminalWindow {
                                 == Some(checkout.id.as_str()),
                             disabled: checkout.is_missing
                                 || self.navigation.archived.contains(&checkout.id),
-                            target: checkout.id.clone(),
+                            target: CrumbTarget::Navigation(checkout.id.clone()),
                         })
                         .collect::<Vec<_>>(),
                 );
@@ -851,20 +873,67 @@ impl TerminalWindow {
             }
             // Name only the terminal that is currently presented, not a saved
             // session whose process has no live terminal view.
-            if let Some(picker) = comparison_picker {
+            // The base a whole change set is measured from is a crumb of this
+            // bar, not a control of the diff's own: it wears the crumb's button
+            // and opens the bar's searchable menu, so opening it closes the
+            // other crumbs the way opening one of them does.
+            if let Some(id) = comparison_checkout.as_deref() {
+                let origin = self.effective_origin(id);
+                let rows = Rc::new(
+                    self.diff_origin_choices(id)
+                        .into_iter()
+                        .map(|choice| CrumbRow {
+                            label: choice.label.to_string(),
+                            hint: None,
+                            tooltip: None,
+                            icon: match choice.origin {
+                                DiffOrigin::WorkingTree => IconName::FileDiff,
+                                _ => IconName::GitBranch,
+                            },
+                            keywords: vec![choice.label.to_string()],
+                            checked: choice.origin == origin,
+                            disabled: false,
+                            target: CrumbTarget::Origin(choice.origin),
+                        })
+                        .collect::<Vec<_>>(),
+                );
+                crumbs.push(crumb_separator(cx));
+                let origin_state = titlebar_command_state(window, cx, "origin");
+                let origin_focus = origin_state.focus_handle(cx);
                 crumbs.push(
-                    div()
-                        .w(px(item_budget))
-                        .min_w_0()
-                        .child(
-                            Select::new(&picker)
-                                .id("titlebar-origin-select")
-                                .xsmall()
-                                .bg(roles.surface_base)
-                                .search_placeholder("Search branches")
-                                .menu_width(px(300.))
-                                .accessibility_label("Diff comparison base"),
-                        )
+                    titlebar_menu_popover(cx, "popover:origin-crumb")
+                        .open(self.open_crumb == Some(Crumb::Origin))
+                        .on_open_change(crumb_opened(
+                            Crumb::Origin,
+                            view.clone(),
+                            origin_focus.clone(),
+                        ))
+                        .track_focus(&origin_focus)
+                        .trigger(titlebar_crumb(
+                            window,
+                            "origin-crumb",
+                            item_label.as_deref().unwrap_or_default(),
+                            item_budget,
+                            &item_glyph,
+                            sidebar_faint_ink(cx),
+                            roles,
+                        ))
+                        .content({
+                            let rows = rows.clone();
+                            let state = origin_state.clone();
+                            let menu = view.clone();
+                            move |_, _, cx| {
+                                crumb_menu(
+                                    &state,
+                                    rows.clone(),
+                                    "Search bases…",
+                                    "Compare with",
+                                    None,
+                                    menu.clone(),
+                                    cx,
+                                )
+                            }
+                        })
                         .into_any_element(),
                 );
             } else if let Some(label) = item_label.as_deref() {

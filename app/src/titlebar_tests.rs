@@ -91,6 +91,12 @@ fn a_crumb_wears_the_glyph_of_the_row_it_names() {
         crumb_glyph(Crumb::Item, None),
         CrumbGlyph::Named(IconName::SquareTerminal)
     );
+    // The base a change set is measured from is not a level of the sidebar, so it
+    // wears the comparison's own glyph rather than the branch's.
+    assert_eq!(
+        crumb_glyph(Crumb::Origin, None),
+        CrumbGlyph::Named(IconName::GitCompare)
+    );
 }
 
 /// A crumb that names a file wears that file's own icon, under the last segment of its path:

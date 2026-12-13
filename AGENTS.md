@@ -745,10 +745,13 @@ row.
 
 The diff header keeps its chooser beside the title. When the whole change set
 is open, the title bar also offers a searchable chooser showing only the selected
-comparison base. The worktree crumb already names the current checkout, so the
-base selector does not repeat it. The Changes panel has no origin chooser.
-Both controls update the same window-wide origin and have separate `Select`
-states so each menu is anchored to its own trigger.
+comparison base. **That chooser is a crumb of the bar and nothing else**: it
+wears the crumb's own button and opens the bar's own searchable menu, so it
+holds the line's one open name and opening it closes the other crumbs. It is not
+a second `Select` moved up from the diff — the diff keeps its own. The worktree
+crumb already names the current checkout, so the base crumb does not repeat it.
+The Changes panel has no origin chooser. Both controls update the same
+window-wide origin.
 
 A row is the branch's own name and nothing else. The menu is wider than the
 trigger in both choosers to make long branch names easier to read.
@@ -792,8 +795,10 @@ The rules it depends on, each pinned by a test:
   `app/src/inspector_tests.rs` pins it.
 - **The diff header names both sides.**
   `the_change_set_names_what_it_is_compared` in `app/src/inspector_tests.rs`.
-- **The title bar can choose the comparison base.**
-  `the_titlebar_can_choose_the_diff_origin` in `app/src/inspector_tests.rs`.
+- **The title bar can choose the comparison base, as a crumb of the bar.**
+  `the_titlebar_can_choose_the_diff_origin` in `app/src/inspector_tests.rs`,
+  and `a_crumb_wears_the_glyph_of_the_row_it_names` in
+  `app/src/titlebar_tests.rs` for the glyph it wears.
 - **How far the branch is above the default branch is a fact about the commits.**
   It is counted from the merge base with the default branch in every origin,
   because it is not a statement about what the changes are measured from. A
@@ -813,8 +818,9 @@ The rules it depends on, each pinned by a test:
   and `the_origin_chooser_searches_the_branches_it_offers` in
   `app/src/inspector_tests.rs` pin them.
 - **The menu is wider than the control that opens it.** A menu as wide as its
-  control would cut a long branch name to the control's width, so the menu is
-  wider in both choosers.
+  control would cut a long branch name to the control's width, so the diff's menu
+  is wider than the `Select` that opens it, and the title bar's crumb opens the
+  bar's own 288px panel rather than a menu of its own.
   `the_origin_chooser_opens_a_menu_wider_than_its_control` in
   `app/src/inspector_tests.rs` pins it.
 
