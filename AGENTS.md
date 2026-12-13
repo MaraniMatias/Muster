@@ -731,7 +731,7 @@ The rules it depends on, each pinned by a test in
 A change set has two origins, and the diff view says which one it is showing.
 **The default branch** — the chooser's first row is that branch's own name, so
 `main` — is the merge base with it: every commit the checkout holds above that
-base, and what is on disk on top of them. **Uncommitted** — what `git status`
+base, and what is on disk on top of them. **On disk** — what `git status`
 reports — is the files on disk against the last commit.
 
 **Any other branch** is the same answer measured from that branch's own
@@ -758,7 +758,7 @@ A row is the branch's own name and nothing else. The menu is wider than the
 crumb that opens it, so long branch names are easier to read.
 
 The diff header names the two sides as `All changes · main ← feature`, or
-`All changes · Uncommitted` for the working tree. A detached HEAD names the
+`All changes · On disk` for the working tree. A detached HEAD names the
 commit it is on, and a checkout whose status has not been read says `All changes`.
 
 The origin is the **window's**, not the pane's. The change list in the sidebar,

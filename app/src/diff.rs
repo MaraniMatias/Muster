@@ -184,7 +184,7 @@ impl TerminalWindow {
             },
             DiffOriginChoice {
                 origin: DiffOrigin::WorkingTree,
-                label: "Uncommitted".into(),
+                label: "On disk".into(),
             },
         ];
         let default = repo.and_then(|repo| repo.default_branch.as_deref());
@@ -245,7 +245,7 @@ impl TerminalWindow {
             return "All changes".to_owned();
         };
         let base = match self.effective_origin(checkout) {
-            DiffOrigin::WorkingTree => return "All changes · Uncommitted".to_owned(),
+            DiffOrigin::WorkingTree => return "All changes · On disk".to_owned(),
             DiffOrigin::DefaultBranch => self.default_branch_name(checkout),
             DiffOrigin::Branch(name) => name,
         };

@@ -1580,7 +1580,7 @@ async fn the_diff_origin_chooser_asks_for_another_change_set(cx: &mut TestAppCon
     .unwrap();
     cx.run_until_parked();
     cx.update_window(fixture.handle, |_, window, cx| {
-        window.input("Uncommitted", cx);
+        window.input("On disk", cx);
         window.press("enter", cx);
     })
     .unwrap();
@@ -1640,7 +1640,7 @@ async fn the_origin_chooser_offers_the_repositories_branches_after_the_current_r
             labels,
             vec![
                 "main".to_owned(),
-                "Uncommitted".to_owned(),
+                "On disk".to_owned(),
                 "another".to_owned(),
                 "feature".to_owned()
             ]
@@ -1790,12 +1790,12 @@ async fn the_change_set_names_what_it_is_compared(cx: &mut TestAppContext) {
     fixture.view.read_with(cx, |app, _| {
         assert_eq!(
             app.diff_comparison_label(&fixture.checkout),
-            "All changes · Uncommitted"
+            "All changes · On disk"
         );
     });
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find("origin-crumb").label(), Some("Uncommitted"));
+        assert_eq!(window.find("origin-crumb").label(), Some("On disk"));
     })
     .unwrap();
     close(&fixture, cx);
