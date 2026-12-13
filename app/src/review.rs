@@ -22,6 +22,7 @@ use muster_core::review::{
     self, review_anchor_hash, ReviewContext, ReviewNote, ReviewSide, ReviewStorage,
     MAX_NOTE_CODE_BYTES, MAX_NOTE_CONTENT_BYTES, MAX_REVIEW_NOTES,
 };
+use muster_core::workspace::Checkout;
 
 static NEXT_NOTE_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -560,6 +561,29 @@ fn review_save_keys(
 }
 
 impl TerminalWindow {
+    /// The change set a review of this origin is about, as the export names it.
+    ///
+    /// A branch range names two commits and a change set names one thing: a file that
+    /// named a range about the files on disk would be naming another change set.
+    pub(crate) fn review_range(&self, checkout: &Checkout, origin: &DiffOrigin) -> String {
+        let branch = checkout.branch.as_deref();
+        match origin {
+            DiffOrigin::DefaultBranch => {
+                let base = self.default_branch_name(&checkout.id);
+                match branch {
+                    Some(branch) => format!("{base}..{branch}"),
+                    None => base,
+                }
+            }
+            DiffOrigin::Branch(name) => match branch {
+                Some(branch) => format!("{name}..{branch}"),
+                None => name.clone(),
+            },
+            DiffOrigin::WorkingTree => review::ON_DISK.to_owned(),
+            DiffOrigin::Staged => review::STAGED.to_owned(),
+        }
+    }
+
     fn complete_review_notes(
         &mut self,
         checkout: &str,
@@ -1438,19 +1462,11 @@ impl TerminalWindow {
             }
         };
         let origin = self.effective_origin(&checkout_id);
-        let resolved_default = self.default_branch_name(&checkout_id);
+        let range = self.review_range(&checkout, &origin);
         let markdown = review::build_review_markdown(
             &notes,
             &ReviewContext {
-                branch: match &origin {
-                    DiffOrigin::DefaultBranch | DiffOrigin::Branch(_) => checkout.branch.as_deref(),
-                    DiffOrigin::WorkingTree => None,
-                },
-                default_branch: match &origin {
-                    DiffOrigin::DefaultBranch => Some(resolved_default.as_str()),
-                    DiffOrigin::Branch(name) => Some(name.as_str()),
-                    DiffOrigin::WorkingTree => None,
-                },
+                range: &range,
                 date: &date,
                 language: crate::document::syntax_language,
             },
@@ -2235,16 +2251,7 @@ impl TerminalWindow {
             return;
         }
         let origin = self.effective_origin(&checkout_id);
-        let branch = checkout.branch.clone();
-        let default_branch = self.default_branch_name(&checkout_id);
-        // A review of the working tree is a review of the working tree, and a
-        // file that names a branch range about one is a file that names another
-        // change set.
-        let (branch, default_branch) = match origin {
-            DiffOrigin::DefaultBranch => (branch, Some(default_branch)),
-            DiffOrigin::Branch(name) => (branch, Some(name)),
-            DiffOrigin::WorkingTree => (None, None),
-        };
+        let range = self.review_range(&checkout, &origin);
         let storage = self.navigation.review_storage;
         let completed = notes.iter().map(review::review_note_key).collect();
         let note_paths = notes.iter().map(|note| note.path.clone()).collect();
@@ -2262,8 +2269,7 @@ impl TerminalWindow {
             let markdown = review::build_review_markdown(
                 &notes,
                 &ReviewContext {
-                    branch: branch.as_deref(),
-                    default_branch: default_branch.as_deref(),
+                    range: &range,
                     date: &date,
                     language: crate::document::syntax_language,
                 },

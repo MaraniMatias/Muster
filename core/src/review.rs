@@ -353,8 +353,12 @@ pub fn anchor_outcome_hash(
 
 #[derive(Clone, Debug)]
 pub struct ReviewContext<'a> {
-    pub branch: Option<&'a str>,
-    pub default_branch: Option<&'a str>,
+    /// The change set the review is about, as the export names it.
+    ///
+    /// A branch range (`main..feature`) names two commits, and the name of a change set
+    /// (`on disk`, `staged`) names one thing: a file that named a range about the files
+    /// on disk would be naming another change set.
+    pub range: &'a str,
     pub date: &'a str,
     /// The host's existing filename-to-language resolver.
     pub language: fn(&str) -> &'static str,
@@ -363,13 +367,18 @@ pub struct ReviewContext<'a> {
 impl Default for ReviewContext<'_> {
     fn default() -> Self {
         Self {
-            branch: None,
-            default_branch: None,
+            range: ON_DISK,
             date: "",
             language: |_| "",
         }
     }
 }
+
+/// The name the export gives the change set the files on disk hold against the last commit.
+pub const ON_DISK: &str = "on disk";
+
+/// The name the export gives the change set the index holds against the last commit.
+pub const STAGED: &str = "staged";
 
 /// Markdown in the default CodeReview.nvim format, prefixed with the ownership marker.
 pub fn build_review_markdown(notes: &[ReviewNote], context: &ReviewContext<'_>) -> String {
@@ -382,15 +391,10 @@ pub fn build_review_markdown(notes: &[ReviewNote], context: &ReviewContext<'_>) 
         .collect::<Vec<_>>();
     paths.sort_unstable();
     paths.dedup();
-    let range = [context.default_branch, context.branch]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join("..");
-    let range = if range.is_empty() {
-        "working tree"
+    let range = if context.range.is_empty() {
+        ON_DISK
     } else {
-        &range
+        context.range
     };
     let mut sections = Vec::new();
     for path in &paths {
@@ -747,8 +751,7 @@ mod tests {
             build_review_markdown(
                 &notes,
                 &ReviewContext {
-                    branch: Some("feature"),
-                    default_branch: Some("main"),
+                    range: "main..feature",
                     date: "2026-03-14",
                     language: |_| "js",
                 }
@@ -808,8 +811,7 @@ function handleUser(user) {
             build_review_markdown(
                 &[note(code)],
                 &ReviewContext {
-                    branch: Some("feature"),
-                    default_branch: Some("main"),
+                    range: "main..feature",
                     date: "2026-03-14",
                     language: |_| "md",
                 },

@@ -183,6 +183,10 @@ impl TerminalWindow {
                 label: base.clone().into(),
             },
             DiffOriginChoice {
+                origin: DiffOrigin::Staged,
+                label: "Staged".into(),
+            },
+            DiffOriginChoice {
                 origin: DiffOrigin::WorkingTree,
                 label: "On disk".into(),
             },
@@ -246,6 +250,7 @@ impl TerminalWindow {
         };
         let base = match self.effective_origin(checkout) {
             DiffOrigin::WorkingTree => return "All changes · On disk".to_owned(),
+            DiffOrigin::Staged => return "All changes · Staged".to_owned(),
             DiffOrigin::DefaultBranch => self.default_branch_name(checkout),
             DiffOrigin::Branch(name) => name,
         };
@@ -867,6 +872,7 @@ impl TerminalWindow {
                         DiffOrigin::WorkingTree => {
                             "No uncommitted changes in this file.".to_owned()
                         }
+                        DiffOrigin::Staged => "No staged changes in this file.".to_owned(),
                     })
                 } else {
                     None

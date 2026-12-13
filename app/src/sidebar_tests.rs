@@ -5009,12 +5009,20 @@ async fn a_worktree_removed_by_git_keeps_its_terminal_accessible_until_closed(
     cx: &mut TestAppContext,
 ) {
     let fixture = open_git(cx);
-    cx.update_window(fixture.handle, |_, window, cx| {
-        fixture.view.update(cx, |app, cx| {
-            app.request_terminal(&fixture.checkout, window, cx);
-        });
-    })
-    .unwrap();
+    let start_idle_terminal = |checkout, cx: &mut TestAppContext| {
+        cx.update_window(fixture.handle, |_, window, cx| {
+            fixture.view.update(cx, |app, cx| {
+                let mut request = app.prepare_terminal(checkout, cx).unwrap();
+                // Keep a real PTY open without login hooks or Git-aware prompts
+                // that could write to Git's metadata during external removal.
+                request.program = Some(PathBuf::from("/bin/sh"));
+                request.args = Some(vec!["-c".into(), "IFS= read -r line".into()]);
+                app.start_terminal(request, window, cx);
+            });
+        })
+        .unwrap();
+    };
+    start_idle_terminal(fixture.checkout.as_str(), cx);
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
         fixture.view.read(cx).navigation.active_session.is_some()
     })
@@ -5023,12 +5031,7 @@ async fn a_worktree_removed_by_git_keeps_its_terminal_accessible_until_closed(
         .view
         .read_with(cx, |app, _| app.navigation.active_session.clone().unwrap());
     let (id, path) = add_worktree(&fixture, cx);
-    cx.update_window(fixture.handle, |_, window, cx| {
-        fixture.view.update(cx, |app, cx| {
-            app.request_terminal(&id, window, cx);
-        });
-    })
-    .unwrap();
+    start_idle_terminal(id.as_str(), cx);
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
         fixture
             .view

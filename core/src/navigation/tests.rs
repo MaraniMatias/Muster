@@ -1513,6 +1513,126 @@ fn the_working_tree_origin_is_what_git_status_reports_and_is_measured_from_head(
 
 /// A branch the change set is measured from is that branch's own merge base, and a
 /// repository that holds no branch by that name has no base to offer.
+/// The staged change set is the index against the last commit, and a file that was
+/// staged and then edited again is two changes in one file.
+#[test]
+fn the_staged_origin_is_the_index_against_the_last_commit() {
+    let temp = tempdir().unwrap();
+    let repo = main_repo(temp.path());
+    let root = Path::new(&repo.root);
+    write_and_commit(root, "committed.txt", "one\n");
+    let checkout = &repo.checkouts[0];
+
+    fs::write(root.join("staged.txt"), "staged\n").unwrap();
+    git(root, &["add", "staged.txt"]);
+    // The file was edited again after it was staged: the index still holds what was
+    // staged, and the file on disk holds something else.
+    fs::write(root.join("staged.txt"), "staged\nmore\n").unwrap();
+    fs::write(root.join("unstaged.txt"), "unstaged\n").unwrap();
+
+    let staged = status(
+        &repo,
+        checkout,
+        DiffOrigin::Staged,
+        GitReadBudget::default(),
+    )
+    .unwrap();
+    let names = staged
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, vec!["staged.txt"], "{names:?}");
+    // The file on disk is not staged, so it is not in this change set.
+    assert!(!names.contains(&"unstaged.txt"), "{names:?}");
+    assert_eq!(staged.files[0].additions, Some(1));
+    assert_eq!(staged.files[0].deletions, Some(0));
+
+    // The diff's new side is the blob the index holds, and not the file on disk.
+    let diff = file_diff(
+        &repo,
+        checkout,
+        "staged.txt",
+        DiffOrigin::Staged,
+        GitReadBudget::default(),
+    )
+    .unwrap();
+    assert!(diff.patch.contains("+staged"), "{}", diff.patch);
+    assert!(!diff.patch.contains("+more"), "{}", diff.patch);
+
+    // The working tree's change set is the other half of that file.
+    let working = file_diff(
+        &repo,
+        checkout,
+        "staged.txt",
+        DiffOrigin::WorkingTree,
+        GitReadBudget::default(),
+    )
+    .unwrap();
+    assert!(working.patch.contains("+more"), "{}", working.patch);
+
+    // A file the index does not hold is not in this change set.
+    assert!(file_diff(
+        &repo,
+        checkout,
+        "unstaged.txt",
+        DiffOrigin::Staged,
+        GitReadBudget::default()
+    )
+    .is_err());
+
+    // The counts are counted from the index, so the edit that came after the stage
+    // is not part of them.
+    assert_eq!(
+        diff_totals_for_checkout(
+            &repo,
+            checkout,
+            DiffOrigin::Staged,
+            GitReadBudget::default()
+        )
+        .unwrap(),
+        DiffTotals {
+            additions: 1,
+            deletions: 0
+        }
+    );
+}
+
+/// A staged file that is also changed on disk is one file with two changes in it, and
+/// the one the index holds is the one the pane shows.
+#[test]
+fn a_staged_change_is_read_from_the_index_and_not_from_the_file_on_disk() {
+    let temp = tempdir().unwrap();
+    let repo = main_repo(temp.path());
+    let root = Path::new(&repo.root);
+    write_and_commit(root, "committed.txt", "one\n");
+    let checkout = &repo.checkouts[0];
+
+    fs::write(root.join("both.txt"), "staged\n").unwrap();
+    git(root, &["add", "both.txt"]);
+    fs::write(root.join("both.txt"), "staged\nlater\n").unwrap();
+
+    let staged = file_diff(
+        &repo,
+        checkout,
+        "both.txt",
+        DiffOrigin::Staged,
+        GitReadBudget::default(),
+    )
+    .unwrap();
+    let working = file_diff(
+        &repo,
+        checkout,
+        "both.txt",
+        DiffOrigin::WorkingTree,
+        GitReadBudget::default(),
+    )
+    .unwrap();
+    assert!(staged.patch.contains("+staged"), "{}", staged.patch);
+    assert!(!staged.patch.contains("+later"), "{}", staged.patch);
+    assert!(working.patch.contains("+later"), "{}", working.patch);
+}
+
 #[test]
 fn a_named_branch_is_measured_from_its_own_merge_base() {
     let temp = tempdir().unwrap();

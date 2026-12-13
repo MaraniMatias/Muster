@@ -6,9 +6,10 @@ use super::*;
 
 /// What a change set is measured from.
 ///
-/// Three answers, and they are three different change sets rather than three views of one:
+/// Four answers, and they are four different change sets rather than four views of one:
 /// the checkout's own changes since it left the default branch, its changes since it left
-/// another branch, and the change set `git status` reports about the files on disk.
+/// another branch, the change set `git status` reports about the files on disk, and the
+/// change set the index holds against the last commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiffOrigin {
     /// The merge base with the repository's own default branch: every commit this checkout
@@ -23,6 +24,13 @@ pub enum DiffOrigin {
     /// `HEAD`: the files on disk against the last commit, which is what `git status`
     /// reports.
     WorkingTree,
+    /// `HEAD`: the files in the index against the last commit, which is what
+    /// `git diff --cached` reports -- the changes the next commit will contain.
+    ///
+    /// A file that was staged and then edited again is two changes in one file, and this
+    /// origin is the one that was staged: the edit that came after it belongs to the
+    /// working tree's change set.
+    Staged,
 }
 
 /// What a checkout changed, against the base its origin measures it from.
@@ -204,7 +212,7 @@ pub fn status(
         within,
     )?;
     let mut files = changed_files(root.as_path(), &base, &origin, within)?;
-    let counts = numstat_counts(root.as_path(), &base, within)?;
+    let counts = numstat_counts(root.as_path(), &base, &origin, within)?;
     let untracked = untracked_counts(&root, &files, within)?;
     for file in &mut files {
         match counts.get(file.path.as_str()) {
@@ -283,7 +291,7 @@ pub(super) fn file_diff_before_git(
     // a checkout with no common ancestor with the default branch still shows its own
     // changes.
     let default = match origin {
-        DiffOrigin::WorkingTree => None,
+        DiffOrigin::WorkingTree | DiffOrigin::Staged => None,
         _ => checkout_default_ref(repo, root.as_path(), within)?,
     };
     let (base, _) = base_commit(
@@ -302,7 +310,14 @@ pub(super) fn file_diff_before_git(
             DiffOrigin::WorkingTree => {
                 "Git does not report this file as changed in the working tree"
             }
+            DiffOrigin::Staged => "Git does not report this file as staged in this checkout",
         })?;
+    // The staged change set is the index against the last commit. Its new side is the
+    // blob the index holds and not the file on disk, so nothing is copied out of the
+    // checkout and no working path is read at all.
+    if matches!(origin, DiffOrigin::Staged) {
+        return staged_file_diff(&root, path, &changed, within, before_git);
+    }
     let snapshot = tempfile::Builder::new()
         .prefix("muster-diff-")
         .tempdir()
@@ -420,6 +435,133 @@ pub(super) fn file_diff_before_git(
         diff.syntax_sources = sources;
     }
     Ok(diff)
+}
+
+/// One file's staged change: the index against the last commit.
+///
+/// The new side of this diff is the blob the index holds and not the file on disk: a file
+/// that was staged and then edited again is compared as it was staged, and the edit that
+/// came after it belongs to another change set. Nothing is copied out of the checkout,
+/// because the index is not a path that can be pointed somewhere else.
+fn staged_file_diff(
+    root: &Path,
+    path: &str,
+    changed: &ChangedFile,
+    within: GitReadBudget,
+    before_git: impl FnOnce(),
+) -> Result<FileDiff, String> {
+    let base = "HEAD";
+    let bytes = match index_content(root, path, within)? {
+        IndexContent::Missing => Vec::new(),
+        IndexContent::TooLarge => return Ok(too_large(path)),
+        IndexContent::Bytes(bytes) => bytes,
+    };
+    let header = if bytes.is_empty() {
+        None
+    } else {
+        Some(bytes[..HEADER_BYTES.min(bytes.len())].to_vec())
+    };
+    let mut args = vec![
+        "diff".to_owned(),
+        "--cached".to_owned(),
+        "--no-ext-diff".to_owned(),
+        "--no-textconv".to_owned(),
+        "--no-color".to_owned(),
+        "--find-renames".to_owned(),
+        "--unified=3".to_owned(),
+        base.to_owned(),
+        "--".to_owned(),
+    ];
+    if let Some(old) = &changed.old_path {
+        args.push(literal_pathspec(old));
+    }
+    args.push(literal_pathspec(path));
+    before_git();
+    let borrowed = args.iter().map(String::as_str).collect::<Vec<_>>();
+    let output = match git_output(root, &borrowed, within) {
+        Ok(output) => output,
+        Err(error) if is_output_overflow(&error) => return Ok(too_large(path)),
+        Err(error) => return Err(error),
+    };
+    if !output.status.success() {
+        return Err(git_error("Git could not diff this file", &output));
+    }
+    let mut diff = scan(path.to_owned(), &output.stdout)?;
+    diff.image = image_format(header.as_deref(), path);
+    if !diff.is_binary && !diff.too_large && !diff.patch.is_empty() {
+        // Highlighting must read exactly the inputs Git compared: the commit the change
+        // is measured from and the blob the index holds.
+        let sources = (|| {
+            let old = if diff.patch.lines().any(|line| line == "--- /dev/null") {
+                Vec::new()
+            } else {
+                let old_path = changed.old_path.as_deref().unwrap_or(path);
+                git_success(root, &["show", &format!("{base}:{old_path}")], within)
+                    .ok()?
+                    .stdout
+            };
+            let source = |bytes: Vec<u8>| {
+                if bytes.len() > MAX_DIFF_BYTES
+                    || bytes.iter().filter(|byte| **byte == b'\n').count() > MAX_DIFF_LINES
+                {
+                    return None;
+                }
+                String::from_utf8(bytes)
+                    .ok()
+                    .map(std::sync::Arc::<str>::from)
+            };
+            Some([source(old)?, source(bytes)?])
+        })();
+        if let Some(sources) = &sources {
+            // A change outside the displayed hunks can change their parse context.
+            diff.revision.push_str(&digest(sources[0].as_bytes()));
+            diff.revision.push_str(&digest(sources[1].as_bytes()));
+        }
+        diff.syntax_sources = sources;
+    }
+    Ok(diff)
+}
+
+/// What the index holds for one path.
+enum IndexContent {
+    /// The index holds no blob for the path: a file that was staged as deleted, one that
+    /// was never staged, or a submodule, which is a commit in the index and not a blob.
+    Missing,
+    /// The blob is larger than this build reads.
+    TooLarge,
+    /// The blob's own bytes.
+    Bytes(Vec<u8>),
+}
+
+/// The bytes the index holds for one path, under the caps the working tree's copy is read under.
+///
+/// The index is read through Git rather than off the disk: the blob is named by the
+/// index's own entry, and a path the index does not hold has no staged content at all.
+fn index_content(root: &Path, path: &str, within: GitReadBudget) -> Result<IndexContent, String> {
+    let reference = format!(":{path}");
+    let kind = git_output(root, &["cat-file", "-t", &reference], within)?;
+    if !kind.status.success() {
+        // A path the index does not hold is not a failure here: it is a file that was
+        // staged as deleted, or one that was never staged.
+        return Ok(IndexContent::Missing);
+    }
+    if String::from_utf8_lossy(&kind.stdout).trim() != "blob" {
+        // A submodule is a commit in the index, and it has no text to read.
+        return Ok(IndexContent::Missing);
+    }
+    let size = git_output(root, &["cat-file", "-s", &reference], within)?;
+    let size = String::from_utf8_lossy(&size.stdout)
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| "Git returned an invalid object size".to_owned())?;
+    if size > MAX_DIFF_BYTES as u64 {
+        return Ok(IndexContent::TooLarge);
+    }
+    let blob = git_output(root, &["show", &reference], within)?;
+    if !blob.status.success() {
+        return Ok(IndexContent::Missing);
+    }
+    Ok(IndexContent::Bytes(blob.stdout))
 }
 
 enum Snapshot {
@@ -599,6 +741,7 @@ pub(super) fn base_commit(
 ) -> Result<(String, DiffOrigin), String> {
     match origin {
         DiffOrigin::WorkingTree => Ok(("HEAD".to_owned(), DiffOrigin::WorkingTree)),
+        DiffOrigin::Staged => Ok(("HEAD".to_owned(), DiffOrigin::Staged)),
         DiffOrigin::DefaultBranch => {
             let reference =
                 default_reference.ok_or("Git could not determine a valid default branch")?;
@@ -708,6 +851,24 @@ fn changed_files(
     origin: &DiffOrigin,
     within: GitReadBudget,
 ) -> Result<Vec<ChangedFile>, String> {
+    // The staged change set is the index against the last commit, and the index is the
+    // only thing that answers it: `git status` reports the files on disk as well, and a
+    // file that was staged and then edited again is one file with two changes in it.
+    if matches!(origin, DiffOrigin::Staged) {
+        let staged = git_success(
+            root,
+            &[
+                "diff",
+                "--cached",
+                "--name-status",
+                "-z",
+                "--find-renames",
+                base,
+            ],
+            within,
+        )?;
+        return parse_name_status(&staged.stdout);
+    }
     let status = git_success(
         root,
         &["status", "--porcelain=v2", "-z", "--untracked-files=all"],
@@ -742,9 +903,30 @@ fn changed_files(
     Ok(files.into_values().collect())
 }
 
-fn numstat_counts(root: &Path, base: &str, within: GitReadBudget) -> Result<NumstatCounts, String> {
-    let output = git_success(
-        root,
+/// The lines each changed file adds and removes.
+///
+/// The staged counts are the index against the last commit, and they are counted apart
+/// from the files on disk: a file that was staged and then edited again has two changes
+/// in it, and only one of them is staged.
+fn numstat_counts(
+    root: &Path,
+    base: &str,
+    origin: &DiffOrigin,
+    within: GitReadBudget,
+) -> Result<NumstatCounts, String> {
+    let args: &[&str] = if matches!(origin, DiffOrigin::Staged) {
+        &[
+            "diff",
+            "--cached",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--numstat",
+            "-z",
+            "--find-renames",
+            base,
+            "--",
+        ]
+    } else {
         &[
             "diff",
             "--no-ext-diff",
@@ -754,9 +936,9 @@ fn numstat_counts(root: &Path, base: &str, within: GitReadBudget) -> Result<Nums
             "--find-renames",
             base,
             "--",
-        ],
-        within,
-    )?;
+        ]
+    };
+    let output = git_success(root, args, within)?;
     parse_numstat_by_path(&output.stdout)
 }
 

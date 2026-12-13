@@ -34,7 +34,7 @@ pub fn diff_totals_for_checkout(
     // The merge base is where the branch's own changes are measured from; the working
     // tree's are measured from the last commit, so the merge base is not asked for.
     let default = match origin {
-        DiffOrigin::WorkingTree => None,
+        DiffOrigin::WorkingTree | DiffOrigin::Staged => None,
         _ => checkout_default_ref(repo, root.as_path(), within)?,
     };
     let (base, _) = base_commit(
@@ -43,21 +43,27 @@ pub fn diff_totals_for_checkout(
         default.as_ref().map(|(_, reference)| reference.as_str()),
         within,
     )?;
-    let output = git_success(
-        root.as_path(),
-        &[
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--numstat",
-            "-z",
-            "--find-renames",
-            &base,
-            "--",
-        ],
-        within,
-    )?;
+    let staged = matches!(origin, DiffOrigin::Staged);
+    let mut args = vec![
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--numstat",
+        "-z",
+        "--find-renames",
+        base.as_str(),
+        "--",
+    ];
+    if staged {
+        args.insert(1, "--cached");
+    }
+    let output = git_success(root.as_path(), &args, within)?;
     let mut totals = parse_numstat_totals(&output.stdout)?;
+    if staged {
+        // An untracked file is not staged, so its lines are not part of the change set
+        // the index holds.
+        return Ok(totals);
+    }
     let untracked = git_success(
         root.as_path(),
         &["ls-files", "--others", "--exclude-standard", "-z"],

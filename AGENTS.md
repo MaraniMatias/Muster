@@ -18,10 +18,12 @@ docs/             the migration plan, and what the port has to satisfy
 
 ## Development and verification
 
-- The toolchain is pinned in `rust-toolchain.toml`. Use that `cargo`, not another
-  one that happens to be earlier in `PATH`. Put the directory returned by
-  `dirname "$(rustup which --toolchain 1.100.1 rustc)"` first on `PATH`, then
-  confirm both `rustc --version` and `cargo --version` are 1.100.1.
+- The toolchain is pinned in `rust-toolchain.toml`. Run it explicitly, as the
+  scripts and `docs/release-profile-benchmark.md` already do:
+  `rustup run 1.100.1 cargo …` and `rustup run 1.100.1 rustc …`, then confirm
+  both report 1.100.1. Do not select it by putting a directory on `PATH`: the
+  agent shell refuses a `PATH=` prefix and refuses a `$(…)` command word, and
+  `rustup run` needs neither.
 - `cargo test --workspace` covers both crates. `cargo clippy --locked --workspace
 --all-targets -- -D warnings` and `cargo fmt --all --check` are both clean and
   are expected to stay that way.
@@ -732,10 +734,19 @@ A change set has two origins, and the diff view says which one it is showing.
 **The default branch** — the chooser's first row is that branch's own name, so
 `main` — is the merge base with it: every commit the checkout holds above that
 base, and what is on disk on top of them. **On disk** — what `git status`
-reports — is the files on disk against the last commit.
+reports — is the files on disk against the last commit. **Staged** — what
+`git diff --cached` reports — is the files in the index against the last
+commit: the changes the next commit will contain.
+
+**Staged is the index and not the file on disk.** A file that was staged and
+then edited again is two changes in one file, and this origin is the one that
+was staged: the edit that came after it belongs to the working tree's change
+set. Its new side is therefore the blob the index holds, and nothing is copied
+out of the checkout to produce it — the index is not a path that can be pointed
+somewhere else.
 
 **Any other branch** is the same answer measured from that branch's own
-merge base, and the chooser offers the repository's own branches after the two
+merge base, and the chooser offers the repository's own branches after the
 answers it has always offered. A repository with many branches has more of them
 than a menu has room for, so the menu takes a query and answers with the branch
 it names. The branches are the repository's own shape — `Repo::branches`, read
@@ -758,8 +769,9 @@ A row is the branch's own name and nothing else. The menu is wider than the
 crumb that opens it, so long branch names are easier to read.
 
 The diff header names the two sides as `All changes · main ← feature`, or
-`All changes · On disk` for the working tree. A detached HEAD names the
-commit it is on, and a checkout whose status has not been read says `All changes`.
+`All changes · On disk` for the files on disk and `All changes · Staged` for
+the index. A detached HEAD names the commit it is on, and a checkout whose
+status has not been read says `All changes`.
 
 The origin is the **window's**, not the pane's. The change list in the sidebar,
 the figures on a workdir row and the diff itself are one answer, so they are
@@ -779,10 +791,11 @@ answers about another change set, so it is dropped rather than drawn.
 
 A note written against one origin is written against the other's lines, so it
 goes stale when the origin changes — that is what the diff's own "outdated"
-answer is for. A review of the working tree says so: the exported Markdown names
-`working tree` rather than a branch range, because a file that named a range
-about it would be naming another change set. A review measured from another
-branch names that branch, so the file names the change set it is about.
+answer is for. A review of the files on disk says so: the exported Markdown
+names `on disk` rather than a branch range, and a review of the index names
+`staged`, because a file that named a range about either would be naming
+another change set. A review measured from another branch names that branch, so
+the file names the change set it is about.
 
 The rules it depends on, each pinned by a test:
 
@@ -791,6 +804,15 @@ The rules it depends on, each pinned by a test:
   the other origin's change set.
   `the_working_tree_origin_is_what_git_status_reports_and_is_measured_from_head`
   in `core/src/navigation/tests.rs` pins it.
+- **The staged origin is the index and not the file on disk.**
+  `the_staged_origin_is_the_index_against_the_last_commit` and
+  `a_staged_change_is_read_from_the_index_and_not_from_the_file_on_disk` in
+  `core/src/navigation/tests.rs` pin it, and
+  `the_staged_origin_names_the_index_against_the_last_commit` in
+  `app/src/inspector_tests.rs` pins what the pane says about it.
+- **A review names the change set it is about.**
+  `a_review_names_the_change_set_it_is_about` in
+  `app/src/inspector_tests.rs` pins it.
 - **The chooser asks for another change set.**
   `the_diff_origin_chooser_asks_for_another_change_set` in
   `app/src/inspector_tests.rs` pins it.

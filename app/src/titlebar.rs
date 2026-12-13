@@ -888,6 +888,9 @@ impl TerminalWindow {
                             tooltip: None,
                             icon: match choice.origin {
                                 DiffOrigin::WorkingTree => IconName::FileDiff,
+                                // The index is what the next commit will hold, so
+                                // the row wears the commit's own glyph.
+                                DiffOrigin::Staged => IconName::GitCommitHorizontal,
                                 _ => IconName::GitBranch,
                             },
                             keywords: vec![choice.label.to_string()],

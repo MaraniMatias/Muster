@@ -1640,6 +1640,7 @@ async fn the_origin_chooser_offers_the_repositories_branches_after_the_current_r
             labels,
             vec![
                 "main".to_owned(),
+                "Staged".to_owned(),
                 "On disk".to_owned(),
                 "another".to_owned(),
                 "feature".to_owned()
@@ -1798,6 +1799,99 @@ async fn the_change_set_names_what_it_is_compared(cx: &mut TestAppContext) {
         assert_eq!(window.find("origin-crumb").label(), Some("On disk"));
     })
     .unwrap();
+    close(&fixture, cx);
+}
+
+/// The staged change set is the index against the last commit, and the pane says so.
+#[gpui_kit::test]
+async fn the_staged_origin_names_the_index_against_the_last_commit(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    std::fs::write(fixture.root.join("staged.txt"), "staged\n").unwrap();
+    let output = std::process::Command::new("git")
+        .current_dir(&fixture.root)
+        .args(["add", "staged.txt"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    // The file was edited again after it was staged: the index still holds what was
+    // staged, and the file on disk holds something else.
+    std::fs::write(fixture.root.join("staged.txt"), "staged\nmore\n").unwrap();
+    fixture.view.update(cx, |app, cx| {
+        app.open_changes(&fixture.checkout, None, cx);
+    });
+    read_status(&fixture, &fixture.checkout, cx).await;
+    fixture.view.update(cx, |app, cx| {
+        app.set_diff_origin(DiffOrigin::Staged, cx);
+    });
+    read_status(&fixture, &fixture.checkout, cx).await;
+    fixture.view.read_with(cx, |app, _| {
+        assert_eq!(
+            app.diff_comparison_label(&fixture.checkout),
+            "All changes · Staged"
+        );
+    });
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("origin-crumb").label(), Some("Staged"));
+    })
+    .unwrap();
+    // The pane shows the change the index holds, and not the edit that came after it.
+    fixture.view.update(cx, |app, cx| {
+        app.open_changes(&fixture.checkout, Some("staged.txt".into()), cx)
+    });
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture
+            .view
+            .read(cx)
+            .git_diff
+            .contains_key(&(fixture.checkout.clone(), "staged.txt".into()))
+    })
+    .await;
+    fixture.view.read_with(cx, |app, _| {
+        let diff = app
+            .git_diff
+            .get(&(fixture.checkout.clone(), "staged.txt".to_owned()))
+            .unwrap();
+        assert!(diff.patch.contains("+staged"), "{}", diff.patch);
+        assert!(!diff.patch.contains("+more"), "{}", diff.patch);
+    });
+    close(&fixture, cx);
+}
+
+/// A review names the change set it is about: the files on disk are one thing and the
+/// index another, and a file that named a branch range about either would be naming
+/// another change set.
+#[gpui_kit::test]
+async fn a_review_names_the_change_set_it_is_about(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    std::fs::write(fixture.root.join("change.txt"), "review\n").unwrap();
+    fixture.view.update(cx, |app, cx| {
+        app.open_changes(&fixture.checkout, Some("change.txt".into()), cx)
+    });
+    read_status(&fixture, &fixture.checkout, cx).await;
+    let checkout = fixture.view.read_with(cx, |app, _| {
+        app.navigation.checkout(&fixture.checkout).cloned().unwrap()
+    });
+    fixture.view.read_with(cx, |app, _| {
+        let origin = app.effective_origin(&fixture.checkout);
+        assert_eq!(app.review_range(&checkout, &origin), "main..main");
+    });
+    fixture.view.update(cx, |app, cx| {
+        app.set_diff_origin(DiffOrigin::WorkingTree, cx);
+    });
+    read_status(&fixture, &fixture.checkout, cx).await;
+    fixture.view.read_with(cx, |app, _| {
+        let origin = app.effective_origin(&fixture.checkout);
+        assert_eq!(app.review_range(&checkout, &origin), "on disk");
+    });
+    fixture.view.update(cx, |app, cx| {
+        app.set_diff_origin(DiffOrigin::Staged, cx);
+    });
+    read_status(&fixture, &fixture.checkout, cx).await;
+    fixture.view.read_with(cx, |app, _| {
+        let origin = app.effective_origin(&fixture.checkout);
+        assert_eq!(app.review_range(&checkout, &origin), "staged");
+    });
     close(&fixture, cx);
 }
 
