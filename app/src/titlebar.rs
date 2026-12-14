@@ -553,7 +553,6 @@ impl TerminalWindow {
     /// level of it and opens the list of that level.
     pub(crate) fn titlebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let roles = Roles::of(cx);
-        let view = cx.weak_entity();
         let comparison_checkout = self
             .open_diff
             .as_ref()
@@ -561,7 +560,6 @@ impl TerminalWindow {
                 path.is_none() && Some(id) == self.navigation.active_checkout.as_ref()
             })
             .map(|(id, _)| id.clone());
-        let navigation = &self.navigation;
         let active = self
             .navigation
             .active_checkout
@@ -575,11 +573,152 @@ impl TerminalWindow {
         });
         // Keep the breadcrumb line within the reference's 70% cap; each crumb
         // gets its measured content width, and the branch gives up space first.
-        let share = px((window.viewport_size().width.as_f32() * 0.7).max(0.));
+        let share = Self::titlebar_crumb_share(window);
         let worktree_label = active
             .zip(repo)
             .filter(|(_, repo)| repo.kind == RepoKind::Git)
             .map(|(checkout, repo)| titlebar_worktree_title(repo, checkout));
+        let (document_is_active, item_label, item_glyph) =
+            self.titlebar_item_state(comparison_checkout.as_deref());
+        let (repo_budget, worktree_budget, item_budget) = Self::titlebar_crumb_budgets(
+            window,
+            share,
+            repo,
+            worktree_label.as_deref(),
+            item_label.as_deref(),
+            &item_glyph,
+        );
+        let mut crumbs = Vec::<AnyElement>::new();
+        if let (Some(checkout), Some(repo)) = (active, repo) {
+            crumbs.push(self.titlebar_workdir_crumb(window, cx, repo, repo_budget));
+            if repo.kind == RepoKind::Git {
+                crumbs.push(crumb_separator(cx));
+                crumbs.push(self.titlebar_worktree_crumb(
+                    window,
+                    cx,
+                    repo,
+                    worktree_label.as_deref(),
+                    worktree_budget,
+                ));
+            }
+            // Name only the terminal that is currently presented, not a saved
+            // session whose process has no live terminal view.
+            // The base a whole change set is measured from is a crumb of this
+            // bar, not a control of the diff's own: it wears the crumb's button
+            // and opens the bar's searchable menu, so opening it closes the
+            // other crumbs the way opening one of them does.
+            if let Some(id) = comparison_checkout.as_deref() {
+                crumbs.push(crumb_separator(cx));
+                crumbs.push(self.titlebar_origin_crumb(
+                    window,
+                    cx,
+                    id,
+                    item_label.as_deref(),
+                    item_budget,
+                    &item_glyph,
+                ));
+            } else if let Some(label) = item_label.as_deref() {
+                if !document_is_active {
+                    crumbs.push(crumb_separator(cx));
+                }
+                crumbs.push(self.titlebar_item_crumb(
+                    window,
+                    cx,
+                    &checkout.id,
+                    label,
+                    item_budget,
+                    &item_glyph,
+                    document_is_active,
+                ));
+            }
+        }
+        let mut bar: Vec<AnyElement> = Vec::new();
+        if !crumbs.is_empty() {
+            bar.push(Self::titlebar_crumb_line(crumbs, share));
+        }
+        // The room between the line and the actions is the window's to drag.
+        bar.push(div().flex_1().min_w(px(8.)).into_any_element());
+        bar.push(Self::titlebar_settings_action(cx));
+        bar.push(self.titlebar_panels_action(cx));
+        let close = cx.weak_entity();
+        TitleBar::new()
+            .h(px(32.))
+            .bg(roles.surface)
+            .border_b_1()
+            .border_color(roles.border)
+            .children(bar)
+            // The window's own close control, for the window that draws its
+            // own frame: without this the close would take the window down
+            // without closing what is running in it. Only Linux draws that
+            // control, and only when the window manager is not drawing the
+            // frame itself.
+            .on_close_window(move |_, _window, cx| {
+                let _ = close.update_in(cx, |app, window, cx| app.request_window_close(window, cx));
+            })
+            .into_any_element()
+    }
+
+    fn titlebar_crumb_share(window: &Window) -> f32 {
+        (window.viewport_size().width.as_f32() * 0.7).max(0.)
+    }
+
+    fn titlebar_crumb_budgets(
+        window: &Window,
+        share: f32,
+        repo: Option<&Repo>,
+        worktree_label: Option<&str>,
+        item_label: Option<&str>,
+        item_glyph: &CrumbGlyph,
+    ) -> (f32, f32, f32) {
+        let workdir_glyph = crumb_glyph(Crumb::Workdir, None);
+        let worktree_glyph = crumb_glyph(Crumb::Worktree, None);
+        let mut repo_budget = repo
+            .map(|repo| titlebar_crumb_width(window, &repo.name, &workdir_glyph))
+            .unwrap_or(0.);
+        let mut worktree_budget = worktree_label
+            .map(|label| titlebar_crumb_width(window, label, &worktree_glyph))
+            .unwrap_or(0.);
+        let mut item_budget = item_label
+            .map(|label| titlebar_crumb_width(window, label, item_glyph))
+            .unwrap_or(0.);
+        let crumb_count = usize::from(repo.is_some())
+            + usize::from(worktree_label.is_some())
+            + usize::from(item_label.is_some());
+        let separators_width = if crumb_count > 1 {
+            (crumb_count - 1) as f32 * (sidebar_text_width(window, "/", 14.).as_f32() + 12.)
+        } else {
+            0.
+        };
+        let available = (share - separators_width).max(0.);
+        let mut excess = (repo_budget + worktree_budget + item_budget - available).max(0.);
+        if worktree_label.is_some() {
+            shrink_titlebar_crumb(
+                &mut worktree_budget,
+                titlebar_crumb_min_width(&worktree_glyph),
+                &mut excess,
+            );
+        }
+        if item_label.is_some() {
+            shrink_titlebar_crumb(
+                &mut item_budget,
+                titlebar_crumb_min_width(item_glyph),
+                &mut excess,
+            );
+        }
+        if repo.is_some() {
+            shrink_titlebar_crumb(
+                &mut repo_budget,
+                titlebar_crumb_min_width(&workdir_glyph),
+                &mut excess,
+            );
+        }
+        (repo_budget, worktree_budget, item_budget)
+    }
+
+    fn titlebar_item_state(
+        &self,
+        comparison_checkout: Option<&str>,
+    ) -> (bool, Option<String>, CrumbGlyph) {
         let document_path = self
             .document_target
             .as_ref()
@@ -599,7 +738,7 @@ impl TerminalWindow {
             || diff_label.is_some()
             || document_checkout
                 .is_some_and(|id| Some(id) == self.navigation.active_checkout.as_deref());
-        let item_label = if let Some(id) = comparison_checkout.as_deref() {
+        let item_label = if let Some(id) = comparison_checkout {
             let origin = self.effective_origin(id);
             self.diff_origin_choices(id)
                 .into_iter()
@@ -640,8 +779,6 @@ impl TerminalWindow {
         } else {
             None
         };
-        let workdir_glyph = crumb_glyph(Crumb::Workdir, None);
-        let worktree_glyph = crumb_glyph(Crumb::Worktree, None);
         let item_glyph = if comparison_checkout.is_some() {
             crumb_glyph(Crumb::Origin, None)
         } else {
@@ -651,445 +788,405 @@ impl TerminalWindow {
                 .or_else(|| item_program.map(CrumbGlyph::Program))
                 .unwrap_or_else(|| crumb_glyph(Crumb::Item, None))
         };
-        let mut repo_budget = repo
-            .map(|repo| titlebar_crumb_width(window, &repo.name, &workdir_glyph))
-            .unwrap_or(0.);
-        let mut worktree_budget = worktree_label
-            .as_deref()
-            .map(|label| titlebar_crumb_width(window, label, &worktree_glyph))
-            .unwrap_or(0.);
-        let mut item_budget = item_label
-            .as_deref()
-            .map(|label| titlebar_crumb_width(window, label, &item_glyph))
-            .unwrap_or(0.);
-        let crumb_count = usize::from(repo.is_some())
-            + usize::from(worktree_label.is_some())
-            + usize::from(item_label.is_some());
-        let separators_width = if crumb_count > 1 {
-            (crumb_count - 1) as f32 * (sidebar_text_width(window, "/", 14.).as_f32() + 12.)
-        } else {
-            0.
-        };
-        let available = (share.as_f32() - separators_width).max(0.);
-        let mut excess = (repo_budget + worktree_budget + item_budget - available).max(0.);
-        if worktree_label.is_some() {
-            shrink_titlebar_crumb(
-                &mut worktree_budget,
-                titlebar_crumb_min_width(&worktree_glyph),
-                &mut excess,
-            );
-        }
-        if item_label.is_some() {
-            shrink_titlebar_crumb(
-                &mut item_budget,
-                titlebar_crumb_min_width(&item_glyph),
-                &mut excess,
-            );
-        }
-        if repo.is_some() {
-            shrink_titlebar_crumb(
-                &mut repo_budget,
-                titlebar_crumb_min_width(&workdir_glyph),
-                &mut excess,
-            );
-        }
-        let mut crumbs = Vec::<AnyElement>::new();
-        if let (Some(checkout), Some(repo)) = (active, repo) {
-            // Every checkout this window has open, named the way the sidebar
-            // names its rows, with the path behind the name as the words a
-            // search matches on.
-            let workdirs = Rc::new(
-                self.navigation
-                    .repos
-                    .iter()
-                    .flat_map(|repo| {
-                        repo.checkouts.iter().map(move |checkout| CrumbRow {
-                            label: checkout_title(repo, checkout),
-                            hint: None,
-                            tooltip: Some(checkout.path.clone()),
-                            icon: if repo.kind == RepoKind::Git {
-                                IconName::FolderGit2
-                            } else {
-                                IconName::Folder
-                            },
-                            keywords: vec![checkout.path.clone(), repo.root.clone()],
-                            checked: navigation.active_checkout.as_deref()
-                                == Some(checkout.id.as_str()),
-                            disabled: checkout.is_missing
-                                || navigation.archived.contains(&checkout.id),
-                            target: CrumbTarget::Navigation(checkout.id.clone()),
-                        })
+        (document_is_active, item_label, item_glyph)
+    }
+
+    fn titlebar_workdir_crumb(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        repo: &Repo,
+        budget: f32,
+    ) -> AnyElement {
+        let roles = Roles::of(cx);
+        let view = cx.weak_entity();
+        let workdir_glyph = crumb_glyph(Crumb::Workdir, None);
+        // Every checkout this window has open, named the way the sidebar
+        // names its rows, with the path behind the name as the words a
+        // search matches on.
+        let workdirs = Rc::new(
+            self.navigation
+                .repos
+                .iter()
+                .flat_map(|repo| {
+                    repo.checkouts.iter().map(move |checkout| CrumbRow {
+                        label: checkout_title(repo, checkout),
+                        hint: None,
+                        tooltip: Some(checkout.path.clone()),
+                        icon: if repo.kind == RepoKind::Git {
+                            IconName::FolderGit2
+                        } else {
+                            IconName::Folder
+                        },
+                        keywords: vec![checkout.path.clone(), repo.root.clone()],
+                        checked: self.navigation.active_checkout.as_deref()
+                            == Some(checkout.id.as_str()),
+                        disabled: checkout.is_missing
+                            || self.navigation.archived.contains(&checkout.id),
+                        target: CrumbTarget::Navigation(checkout.id.clone()),
                     })
-                    .collect::<Vec<_>>(),
-            );
-            // The workdir wears no glyph: it is the name that is always there,
-            // and one would only repeat a word that never changes.
-            let workdir_state = titlebar_command_state(window, cx, "workdir");
-            let workdir_focus = workdir_state.focus_handle(cx);
-            crumbs.push(
-                titlebar_menu_popover(cx, "popover:repo-crumb")
-                    .open(self.open_crumb == Some(Crumb::Workdir))
-                    .on_open_change(crumb_opened(
-                        Crumb::Workdir,
-                        view.clone(),
-                        workdir_focus.clone(),
-                    ))
-                    .track_focus(&workdir_focus)
-                    .trigger(titlebar_crumb(
-                        window,
-                        "repo-crumb",
-                        &repo.name,
-                        repo_budget,
-                        &workdir_glyph,
-                        roles.text,
-                        roles,
-                    ))
-                    .content({
-                        let rows = workdirs.clone();
-                        let state = workdir_state.clone();
-                        let menu = view.clone();
-                        let chooser = view.clone();
-                        move |_, _, cx| {
-                            crumb_menu(
-                                &state,
-                                rows.clone(),
-                                "Search workdirs…",
-                                "This Window",
-                                Some(Rc::new({
-                                    let chooser = chooser.clone();
-                                    move || {
-                                        let chooser = chooser.clone();
-                                        Button::new("workdir-open-directory")
-                                            .ghost()
-                                            .small()
-                                            .label("Open directory")
-                                            .icon(Icon::new(IconName::FolderPlus).size_4())
-                                            .on_click(move |_, window, cx| {
-                                                let _ = chooser.update(cx, |app, cx| {
-                                                    app.close_crumb_menu(cx);
-                                                    app.choose_directory(window, cx)
-                                                });
-                                            })
-                                    }
-                                })),
-                                menu.clone(),
-                                cx,
-                            )
-                        }
-                    })
-                    .into_any_element(),
-            );
-            if repo.kind == RepoKind::Git {
-                // The worktree is the one level only a Git repository has, and
-                // its detached state is still a name worth showing.
-                crumbs.push(crumb_separator(cx));
-                let worktrees = Rc::new(
-                    repo.checkouts
-                        .iter()
-                        .map(|checkout| CrumbRow {
-                            label: titlebar_worktree_title(repo, checkout),
-                            hint: None,
-                            tooltip: Some(checkout.path.clone()),
-                            icon: if checkout.is_missing {
-                                IconName::FolderX
-                            } else if checkout.is_primary {
-                                IconName::FolderGit2
-                            } else {
-                                IconName::GitBranch
-                            },
-                            keywords: vec![checkout.path.clone()],
-                            checked: self.navigation.active_checkout.as_deref()
-                                == Some(checkout.id.as_str()),
-                            disabled: checkout.is_missing
-                                || self.navigation.archived.contains(&checkout.id),
-                            target: CrumbTarget::Navigation(checkout.id.clone()),
-                        })
-                        .collect::<Vec<_>>(),
-                );
-                // A worktree is added to the repository's root, wherever the
-                // active workdir is, so the action names the repository.
-                let dialog = view.clone();
-                let repo_id = repo.id.clone();
-                let worktree_state = titlebar_command_state(window, cx, "worktree");
-                let worktree_focus = worktree_state.focus_handle(cx);
-                crumbs.push(
-                    titlebar_menu_popover(cx, "popover:worktree-crumb")
-                        .open(self.open_crumb == Some(Crumb::Worktree))
-                        .on_open_change(crumb_opened(
-                            Crumb::Worktree,
-                            view.clone(),
-                            worktree_focus.clone(),
-                        ))
-                        .track_focus(&worktree_focus)
-                        .trigger(titlebar_crumb(
-                            window,
-                            "worktree-crumb",
-                            worktree_label.as_deref().unwrap_or("Detached"),
-                            worktree_budget,
-                            &worktree_glyph,
-                            sidebar_faint_ink(cx),
-                            roles,
-                        ))
-                        .content({
-                            let rows = worktrees.clone();
-                            let state = worktree_state.clone();
-                            let menu = view.clone();
-                            let repo_id = repo_id.clone();
-                            let dialog = dialog.clone();
-                            move |_, _, cx| {
-                                crumb_menu(
-                                    &state,
-                                    rows.clone(),
-                                    "Search worktrees…",
-                                    "Worktrees",
-                                    Some(Rc::new({
-                                        let dialog = dialog.clone();
-                                        let repo_id = repo_id.clone();
-                                        move || {
-                                            let dialog = dialog.clone();
-                                            let repo_id = repo_id.clone();
-                                            Button::new("worktree-new")
-                                                .ghost()
-                                                .small()
-                                                .label("New worktree")
-                                                .icon(Icon::new(IconName::GitBranchPlus).size_4())
-                                                .on_click(move |_, window, cx| {
-                                                    let _ = dialog.update(cx, |app, cx| {
-                                                        app.close_crumb_menu(cx);
-                                                        app.open_worktree_dialog(
-                                                            &repo_id, window, cx,
-                                                        )
-                                                    });
-                                                })
-                                        }
-                                    })),
-                                    menu.clone(),
-                                    cx,
-                                )
+                })
+                .collect::<Vec<_>>(),
+        );
+        // The workdir wears no glyph: it is the name that is always there,
+        // and one would only repeat a word that never changes.
+        let workdir_state = titlebar_command_state(window, cx, "workdir");
+        let workdir_focus = workdir_state.focus_handle(cx);
+        titlebar_menu_popover(cx, "popover:repo-crumb")
+            .open(self.open_crumb == Some(Crumb::Workdir))
+            .on_open_change(crumb_opened(
+                Crumb::Workdir,
+                view.clone(),
+                workdir_focus.clone(),
+            ))
+            .track_focus(&workdir_focus)
+            .trigger(titlebar_crumb(
+                window,
+                "repo-crumb",
+                &repo.name,
+                budget,
+                &workdir_glyph,
+                roles.text,
+                roles,
+            ))
+            .content({
+                let rows = workdirs.clone();
+                let state = workdir_state.clone();
+                let menu = view.clone();
+                let chooser = view.clone();
+                move |_, _, cx| {
+                    crumb_menu(
+                        &state,
+                        rows.clone(),
+                        "Search workdirs…",
+                        "This Window",
+                        Some(Rc::new({
+                            let chooser = chooser.clone();
+                            move || {
+                                let chooser = chooser.clone();
+                                Button::new("workdir-open-directory")
+                                    .ghost()
+                                    .small()
+                                    .label("Open directory")
+                                    .icon(Icon::new(IconName::FolderPlus).size_4())
+                                    .on_click(move |_, window, cx| {
+                                        let _ = chooser.update(cx, |app, cx| {
+                                            app.close_crumb_menu(cx);
+                                            app.choose_directory(window, cx)
+                                        });
+                                    })
                             }
-                        })
-                        .into_any_element(),
-                );
-            }
-            // Name only the terminal that is currently presented, not a saved
-            // session whose process has no live terminal view.
-            // The base a whole change set is measured from is a crumb of this
-            // bar, not a control of the diff's own: it wears the crumb's button
-            // and opens the bar's searchable menu, so opening it closes the
-            // other crumbs the way opening one of them does.
-            if let Some(id) = comparison_checkout.as_deref() {
-                let origin = self.effective_origin(id);
-                let rows = Rc::new(
-                    self.diff_origin_choices(id)
-                        .into_iter()
-                        .map(|choice| CrumbRow {
-                            label: choice.label.to_string(),
-                            hint: None,
-                            tooltip: None,
-                            icon: match choice.origin {
-                                DiffOrigin::WorkingTree => IconName::FileDiff,
-                                // The index is what the next commit will hold, so
-                                // the row wears the commit's own glyph.
-                                DiffOrigin::Staged => IconName::GitCommitHorizontal,
-                                _ => IconName::GitBranch,
-                            },
-                            keywords: vec![choice.label.to_string()],
-                            checked: choice.origin == origin,
-                            disabled: false,
-                            target: CrumbTarget::Origin(choice.origin),
-                        })
-                        .collect::<Vec<_>>(),
-                );
-                crumbs.push(crumb_separator(cx));
-                let origin_state = titlebar_command_state(window, cx, "origin");
-                let origin_focus = origin_state.focus_handle(cx);
-                crumbs.push(
-                    titlebar_menu_popover(cx, "popover:origin-crumb")
-                        .open(self.open_crumb == Some(Crumb::Origin))
-                        .on_open_change(crumb_opened(
-                            Crumb::Origin,
-                            view.clone(),
-                            origin_focus.clone(),
-                        ))
-                        .track_focus(&origin_focus)
-                        .trigger(titlebar_crumb(
-                            window,
-                            "origin-crumb",
-                            item_label.as_deref().unwrap_or_default(),
-                            item_budget,
-                            &item_glyph,
-                            sidebar_faint_ink(cx),
-                            roles,
-                        ))
-                        .content({
-                            let rows = rows.clone();
-                            let state = origin_state.clone();
-                            let menu = view.clone();
-                            move |_, _, cx| {
-                                crumb_menu(
-                                    &state,
-                                    rows.clone(),
-                                    "Search bases…",
-                                    "Compare with",
-                                    None,
-                                    menu.clone(),
-                                    cx,
-                                )
-                            }
-                        })
-                        .into_any_element(),
-                );
-            } else if let Some(label) = item_label.as_deref() {
-                if !document_is_active {
-                    crumbs.push(crumb_separator(cx));
+                        })),
+                        menu.clone(),
+                        cx,
+                    )
                 }
-                let document = document_is_active;
-                let rows = if document {
-                    Rc::new(Vec::new())
-                } else {
-                    self.session_rows(&checkout.id)
-                };
-                let session_state = titlebar_command_state(window, cx, "session");
-                let session_focus = session_state.focus_handle(cx);
-                let add = view.clone();
-                let checkout_id = checkout.id.clone();
-                crumbs.push(
-                    titlebar_menu_popover(cx, "popover:item-crumb")
-                        .open(self.open_crumb == Some(Crumb::Item))
-                        .on_open_change(crumb_opened(
-                            Crumb::Item,
-                            view.clone(),
-                            session_focus.clone(),
-                        ))
-                        .track_focus(&session_focus)
-                        .trigger(titlebar_crumb(
-                            window,
-                            "item-crumb",
-                            label,
-                            item_budget,
-                            &item_glyph,
-                            sidebar_faint_ink(cx),
-                            roles,
-                        ))
-                        .content({
-                            let rows = rows.clone();
-                            let state = session_state.clone();
-                            let menu = view.clone();
-                            move |_, _, cx| {
-                                crumb_menu(
-                                    &state,
-                                    rows.clone(),
-                                    "Search terminals…",
-                                    "Terminals",
-                                    if document {
-                                        None
-                                    } else {
-                                        Some(Rc::new({
-                                            let add = add.clone();
-                                            let checkout_id = checkout_id.clone();
-                                            move || {
-                                                let add = add.clone();
-                                                let checkout_id = checkout_id.clone();
-                                                Button::new("item-new-terminal")
-                                                    .ghost()
-                                                    .small()
-                                                    .label("New terminal")
-                                                    .icon(Icon::new(IconName::Plus).size_4())
-                                                    .on_click(move |_, window, cx| {
-                                                        let _ = add.update(cx, |app, cx| {
-                                                            app.close_crumb_menu(cx);
-                                                            app.request_terminal(
-                                                                &checkout_id,
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        });
-                                                    })
-                                            }
-                                        }))
-                                    },
-                                    menu.clone(),
-                                    cx,
-                                )
+            })
+            .into_any_element()
+    }
+
+    fn titlebar_worktree_crumb(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        repo: &Repo,
+        label: Option<&str>,
+        budget: f32,
+    ) -> AnyElement {
+        let roles = Roles::of(cx);
+        let view = cx.weak_entity();
+        let worktree_glyph = crumb_glyph(Crumb::Worktree, None);
+        // The worktree is the one level only a Git repository has, and
+        // its detached state is still a name worth showing.
+        let worktrees = Rc::new(
+            repo.checkouts
+                .iter()
+                .map(|checkout| CrumbRow {
+                    label: titlebar_worktree_title(repo, checkout),
+                    hint: None,
+                    tooltip: Some(checkout.path.clone()),
+                    icon: if checkout.is_missing {
+                        IconName::FolderX
+                    } else if checkout.is_primary {
+                        IconName::FolderGit2
+                    } else {
+                        IconName::GitBranch
+                    },
+                    keywords: vec![checkout.path.clone()],
+                    checked: self.navigation.active_checkout.as_deref()
+                        == Some(checkout.id.as_str()),
+                    disabled: checkout.is_missing
+                        || self.navigation.archived.contains(&checkout.id),
+                    target: CrumbTarget::Navigation(checkout.id.clone()),
+                })
+                .collect::<Vec<_>>(),
+        );
+        // A worktree is added to the repository's root, wherever the
+        // active workdir is, so the action names the repository.
+        let dialog = view.clone();
+        let repo_id = repo.id.clone();
+        let worktree_state = titlebar_command_state(window, cx, "worktree");
+        let worktree_focus = worktree_state.focus_handle(cx);
+        titlebar_menu_popover(cx, "popover:worktree-crumb")
+            .open(self.open_crumb == Some(Crumb::Worktree))
+            .on_open_change(crumb_opened(
+                Crumb::Worktree,
+                view.clone(),
+                worktree_focus.clone(),
+            ))
+            .track_focus(&worktree_focus)
+            .trigger(titlebar_crumb(
+                window,
+                "worktree-crumb",
+                label.unwrap_or("Detached"),
+                budget,
+                &worktree_glyph,
+                sidebar_faint_ink(cx),
+                roles,
+            ))
+            .content({
+                let rows = worktrees.clone();
+                let state = worktree_state.clone();
+                let menu = view.clone();
+                let repo_id = repo_id.clone();
+                let dialog = dialog.clone();
+                move |_, _, cx| {
+                    crumb_menu(
+                        &state,
+                        rows.clone(),
+                        "Search worktrees…",
+                        "Worktrees",
+                        Some(Rc::new({
+                            let dialog = dialog.clone();
+                            let repo_id = repo_id.clone();
+                            move || {
+                                let dialog = dialog.clone();
+                                let repo_id = repo_id.clone();
+                                Button::new("worktree-new")
+                                    .ghost()
+                                    .small()
+                                    .label("New worktree")
+                                    .icon(Icon::new(IconName::GitBranchPlus).size_4())
+                                    .on_click(move |_, window, cx| {
+                                        let _ = dialog.update(cx, |app, cx| {
+                                            app.close_crumb_menu(cx);
+                                            app.open_worktree_dialog(&repo_id, window, cx)
+                                        });
+                                    })
                             }
-                        })
-                        .into_any_element(),
-                );
-            }
-        }
-        let mut bar: Vec<AnyElement> = Vec::new();
-        if !crumbs.is_empty() {
-            // The line is held to the share: a name it cannot hold is given up
-            // by the crumb that wears it rather than by the window.
-            bar.push(
+                        })),
+                        menu.clone(),
+                        cx,
+                    )
+                }
+            })
+            .into_any_element()
+    }
+
+    fn titlebar_origin_crumb(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        id: &str,
+        label: Option<&str>,
+        budget: f32,
+        glyph: &CrumbGlyph,
+    ) -> AnyElement {
+        let roles = Roles::of(cx);
+        let view = cx.weak_entity();
+        let origin = self.effective_origin(id);
+        let rows = Rc::new(
+            self.diff_origin_choices(id)
+                .into_iter()
+                .map(|choice| CrumbRow {
+                    label: choice.label.to_string(),
+                    hint: None,
+                    tooltip: None,
+                    icon: match choice.origin {
+                        DiffOrigin::WorkingTree => IconName::FileDiff,
+                        // The index is what the next commit will hold, so
+                        // the row wears the commit's own glyph.
+                        DiffOrigin::Staged => IconName::GitCommitHorizontal,
+                        _ => IconName::GitBranch,
+                    },
+                    keywords: vec![choice.label.to_string()],
+                    checked: choice.origin == origin,
+                    disabled: false,
+                    target: CrumbTarget::Origin(choice.origin),
+                })
+                .collect::<Vec<_>>(),
+        );
+        let origin_state = titlebar_command_state(window, cx, "origin");
+        let origin_focus = origin_state.focus_handle(cx);
+        titlebar_menu_popover(cx, "popover:origin-crumb")
+            .open(self.open_crumb == Some(Crumb::Origin))
+            .on_open_change(crumb_opened(
+                Crumb::Origin,
+                view.clone(),
+                origin_focus.clone(),
+            ))
+            .track_focus(&origin_focus)
+            .trigger(titlebar_crumb(
+                window,
+                "origin-crumb",
+                label.unwrap_or_default(),
+                budget,
+                glyph,
+                sidebar_faint_ink(cx),
+                roles,
+            ))
+            .content({
+                let rows = rows.clone();
+                let state = origin_state.clone();
+                let menu = view.clone();
+                move |_, _, cx| {
+                    crumb_menu(
+                        &state,
+                        rows.clone(),
+                        "Search bases…",
+                        "Compare with",
+                        None,
+                        menu.clone(),
+                        cx,
+                    )
+                }
+            })
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn titlebar_item_crumb(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        checkout_id: &str,
+        label: &str,
+        budget: f32,
+        glyph: &CrumbGlyph,
+        document: bool,
+    ) -> AnyElement {
+        let roles = Roles::of(cx);
+        let view = cx.weak_entity();
+        let rows = if document {
+            Rc::new(Vec::new())
+        } else {
+            self.session_rows(checkout_id)
+        };
+        let session_state = titlebar_command_state(window, cx, "session");
+        let session_focus = session_state.focus_handle(cx);
+        let add = view.clone();
+        let checkout_id = checkout_id.to_owned();
+        titlebar_menu_popover(cx, "popover:item-crumb")
+            .open(self.open_crumb == Some(Crumb::Item))
+            .on_open_change(crumb_opened(
+                Crumb::Item,
+                view.clone(),
+                session_focus.clone(),
+            ))
+            .track_focus(&session_focus)
+            .trigger(titlebar_crumb(
+                window,
+                "item-crumb",
+                label,
+                budget,
+                glyph,
+                sidebar_faint_ink(cx),
+                roles,
+            ))
+            .content({
+                let rows = rows.clone();
+                let state = session_state.clone();
+                let menu = view.clone();
+                move |_, _, cx| {
+                    crumb_menu(
+                        &state,
+                        rows.clone(),
+                        "Search terminals…",
+                        "Terminals",
+                        if document {
+                            None
+                        } else {
+                            Some(Rc::new({
+                                let add = add.clone();
+                                let checkout_id = checkout_id.clone();
+                                move || {
+                                    let add = add.clone();
+                                    let checkout_id = checkout_id.clone();
+                                    Button::new("item-new-terminal")
+                                        .ghost()
+                                        .small()
+                                        .label("New terminal")
+                                        .icon(Icon::new(IconName::Plus).size_4())
+                                        .on_click(move |_, window, cx| {
+                                            let _ = add.update(cx, |app, cx| {
+                                                app.close_crumb_menu(cx);
+                                                app.request_terminal(&checkout_id, window, cx);
+                                            });
+                                        })
+                                }
+                            }))
+                        },
+                        menu.clone(),
+                        cx,
+                    )
+                }
+            })
+            .into_any_element()
+    }
+
+    fn titlebar_crumb_line(crumbs: Vec<AnyElement>, share: f32) -> AnyElement {
+        // The line is held to the share: a name it cannot hold is given up
+        // by the crumb that wears it rather than by the window.
+        div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .max_w(px(share))
+            .child(
                 div()
                     .flex()
                     .items_center()
                     .min_w_0()
-                    .max_w(share)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .min_w_0()
-                            .gap(px(6.))
-                            .children(crumbs),
-                    )
-                    .into_any_element(),
-            );
-        }
-        // The room between the line and the actions is the window's to drag.
-        bar.push(div().flex_1().min_w(px(8.)).into_any_element());
-        let open_settings = view.clone();
-        bar.push(
-            Button::new("settings")
-                .ghost()
-                .small()
-                .compact()
-                .mr(px(4.))
-                .icon(IconName::Settings)
-                .accessibility_label("Settings")
-                .resting_tooltip("Settings")
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, window, cx| {
-                    let _ = open_settings.update(cx, |app, cx| app.open_settings(window, cx));
-                })
-                .into_any_element(),
-        );
+                    .gap(px(6.))
+                    .children(crumbs),
+            )
+            .into_any_element()
+    }
+
+    fn titlebar_settings_action(cx: &mut Context<Self>) -> AnyElement {
+        let open_settings = cx.weak_entity();
+        Button::new("settings")
+            .ghost()
+            .small()
+            .compact()
+            .mr(px(4.))
+            .icon(IconName::Settings)
+            .accessibility_label("Settings")
+            .resting_tooltip("Settings")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, window, cx| {
+                let _ = open_settings.update(cx, |app, cx| app.open_settings(window, cx));
+            })
+            .into_any_element()
+    }
+
+    fn titlebar_panels_action(&self, cx: &mut Context<Self>) -> AnyElement {
         let (panels_icon, panels_label) = if self.all_panels_visible() {
             (IconName::PanelLeftClose, "Hide side panels")
         } else {
             (IconName::PanelLeftOpen, "Show side panels")
         };
-        bar.push(
-            Button::new("toggle-panels")
-                .ghost()
-                .small()
-                .compact()
-                .icon(panels_icon)
-                .accessibility_label(panels_label)
-                .resting_tooltip(format!("{panels_label} — {TOGGLE_PANELS_SHORTCUT}"))
-                // The bar moves the window from the press; a press on an action
-                // is the action, not a drag that starts one.
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|app, _, window, cx| app.toggle_panels(window, cx)))
-                .into_any_element(),
-        );
-        let close = view.clone();
-        TitleBar::new()
-            .h(px(32.))
-            .bg(roles.surface)
-            .border_b_1()
-            .border_color(roles.border)
-            .children(bar)
-            // The window's own close control, for the window that draws its
-            // own frame: without this the close would take the window down
-            // without closing what is running in it. Only Linux draws that
-            // control, and only when the window manager is not drawing the
-            // frame itself.
-            .on_close_window(move |_, _window, cx| {
-                let _ = close.update_in(cx, |app, window, cx| app.request_window_close(window, cx));
-            })
+        Button::new("toggle-panels")
+            .ghost()
+            .small()
+            .compact()
+            .icon(panels_icon)
+            .accessibility_label(panels_label)
+            .resting_tooltip(format!("{panels_label} — {TOGGLE_PANELS_SHORTCUT}"))
+            // The bar moves the window from the press; a press on an action
+            // is the action, not a drag that starts one.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|app, _, window, cx| app.toggle_panels(window, cx)))
             .into_any_element()
     }
 }
