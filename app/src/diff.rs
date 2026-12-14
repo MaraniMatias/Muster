@@ -422,6 +422,855 @@ impl TerminalWindow {
     }
 }
 
+// The header row of a file: the letter, the path and the counts, and
+// the row itself is the file's collapse control.
+//
+// The copy that is pinned at the top of the pane is a second element,
+// so it is named apart from the row in the list: two elements with one
+// id are one ambiguous target.
+//
+type DiffStatCounts = (String, Option<u64>, Option<u64>);
+type DiffStats = std::rc::Rc<std::collections::HashMap<String, DiffStatCounts>>;
+
+fn diff_file_header_row(
+    file: &DiffFile,
+    pinned: bool,
+    stats: &DiffStats,
+    header_state: &Entity<DiffState>,
+    header_weak: &gpui_kit::WeakEntity<TerminalWindow>,
+    header_id: &str,
+    roles: Roles,
+) -> AnyElement {
+    let (status, added, removed) = stats.get(file.path().as_str()).cloned().unwrap_or_default();
+    // Legacy's column order: the letter that says what Git did,
+    // then the path, then the counts.
+    let marker = crate::inspector::change_marker(&status);
+    let path = file.path().to_string();
+    // The pinned copy is named in a namespace of its own rather than
+    // with a suffix: a suffix is a name a file can have, so the copy
+    // of `a.rs` and the row of `a.rs-pinned` would be one id.
+    let copy = if pinned { "pinned-" } else { "" };
+    let toggle = ToggleDiffFile {
+        state: header_state.clone(),
+        weak: header_weak.clone(),
+        checkout: header_id.to_owned(),
+        path: path.clone(),
+    };
+    div()
+        .id(format!("diff-{copy}file-{path}"))
+        .test_support()
+        // The row is the file's collapse control, the way the
+        // chevron beside it is: one gesture and one meaning, on
+        // every pixel of the row rather than on sixteen of them.
+        .w_full()
+        .flex_1()
+        .flex()
+        .items_center()
+        .on_click(move |_, _, cx| toggle.apply(cx))
+        .min_w_0()
+        .gap(px(6.))
+        .when(!marker.is_empty(), |row| {
+            row.child(
+                div()
+                    .id(format!("diff-{copy}status-{}", file.path()))
+                    .test_support()
+                    .flex_shrink_0()
+                    .text_size(px(11.))
+                    .text_color(match marker.as_str() {
+                        "A" => roles.status.success,
+                        "D" => roles.status.danger_text,
+                        _ => roles.text_muted,
+                    })
+                    .child(marker),
+            )
+        })
+        .child(
+            div()
+                .id(format!("diff-{copy}path-{}", file.path()))
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(11.))
+                .child(file.path().clone()),
+        )
+        .when_some(added.filter(|n| *n != 0), |row, n| {
+            row.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(11.))
+                    .text_color(roles.status.success)
+                    .child(format!("+{n}")),
+            )
+        })
+        .when_some(removed.filter(|n| *n != 0), |row, n| {
+            row.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(11.))
+                    .text_color(roles.status.danger_text)
+                    .child(format!("−{n}")),
+            )
+        })
+        .when(on_disk(&status), |row| {
+            let weak = header_weak.clone();
+            let checkout_id = header_id.to_owned();
+            row.child(
+                Button::new(format!("diff-{copy}open-file-{path}"))
+                    .ghost()
+                    .xsmall()
+                    .compact()
+                    .flex_shrink_0()
+                    .icon(IconName::SquareArrowOutUpRight)
+                    .accessibility_label(format!("Open {path} in editor"))
+                    .resting_tooltip("Open in editor")
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        let _ = weak.update(cx, |app, cx| {
+                            if app.navigation.active_checkout.as_ref() != Some(&checkout_id)
+                                || !on_disk(&app.git_status_status(&checkout_id, &path))
+                            {
+                                return;
+                            }
+                            if let Some((repo, checkout)) = app.document_source(&checkout_id) {
+                                app.request_document(repo, checkout, path.clone(), window, cx);
+                            }
+                        });
+                    }),
+            )
+        })
+        .into_any_element()
+}
+
+fn review_composer_card(
+    composer_input: Option<&Entity<gpui_kit::component::input::TextareaState>>,
+    composer_picker: Option<&Entity<gpui_kit::component::select::SelectState<Vec<SharedString>>>>,
+    composer_start: usize,
+    composer_side: &str,
+    composer_can_save: bool,
+    annotation_weak: &gpui_kit::WeakEntity<TerminalWindow>,
+    roles: Roles,
+) -> AnyElement {
+    let (Some(input), Some(picker)) = (composer_input, composer_picker) else {
+        return div().into_any_element();
+    };
+    let save = annotation_weak.clone();
+    let cancel = annotation_weak.clone();
+    let start = composer_start;
+    let side = composer_side;
+    let save_shortcut_hint = if cfg!(target_os = "macos") {
+        "Cmd+Return to save"
+    } else {
+        "Ctrl+Return to save"
+    };
+    let cancel_escape = annotation_weak.clone();
+    div()
+        .id("review-composer-card")
+        .test_support()
+        .font_family(UI_FONT_FAMILY)
+        .text_size(px(12.))
+        // The toolkit draws every annotation inside a padded box.
+        // The composer is the one annotation that is a row of the
+        // diff rather than a card laid over it, so it takes that
+        // padding back — twelve pixels is the wrapper's own
+        // `px_3 py_3` — and sits flush between the lines above and
+        // below it.
+        .m_neg_3()
+        .border_1()
+        .border_color(roles.border)
+        .bg(roles.surface)
+        // What is inside the box is Legacy's: the field has room
+        // to write in and the buttons are not glued to it.
+        .p_2()
+        .on_key_down(move |event, _, cx| {
+            if event.keystroke.key.eq_ignore_ascii_case("escape") {
+                let _ = cancel_escape.update(cx, |app, cx| app.cancel_review_note(cx));
+                cx.stop_propagation();
+            }
+        })
+        .child(
+            // Keep the range label and its start picker together.
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(px(11.))
+                .text_color(roles.text_muted)
+                .child(
+                    div()
+                        .id("review-composer-range")
+                        .test_support()
+                        .min_w_0()
+                        .flex_shrink_0()
+                        .child(format!("{side} line {start}")),
+                )
+                .child(
+                    // The select fills whatever the wrapper is,
+                    // so the row's own width is what makes it
+                    // compact rather than a whole-field control.
+                    div().w(px(56.)).flex_shrink_0().child(
+                        Select::new(picker)
+                            .id("review-range-start")
+                            .xsmall()
+                            .bg(roles.surface_base)
+                            .menu_width(px(96.))
+                            .accessibility_label("First line of the range"),
+                    ),
+                ),
+        )
+        .child(
+            // Legacy's field: a field of its own that turns the
+            // accent blue while it has focus, which is what
+            // `.review-note-input:focus` did there. The state
+            // grows it from one row to six as the note is written.
+            Textarea::new(input)
+                .w_full()
+                .mt_2()
+                .bg(roles.surface_base)
+                .px_2()
+                .py_1()
+                .font_family(UI_FONT_FAMILY)
+                .text_size(px(12.))
+                .aria_label("Review note")
+                .into_any_element(),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .mt_2()
+                .flex_row_reverse()
+                .child(
+                    Button::new("save-review-note")
+                        .primary()
+                        .xsmall()
+                        .label("Save")
+                        .disabled(!composer_can_save)
+                        .on_click(move |_, _, cx| {
+                            let _ = save.update(cx, |app, cx| app.save_review_note(cx));
+                        }),
+                )
+                .child(
+                    Button::new("cancel-review-note")
+                        .ghost()
+                        .xsmall()
+                        .label("Cancel")
+                        .on_click(move |_, _, cx| {
+                            let _ = cancel.update(cx, |app, cx| app.cancel_review_note(cx));
+                        }),
+                )
+                .child(
+                    div()
+                        .id("review-composer-save-shortcut")
+                        .test_support()
+                        .text_size(px(10.))
+                        .text_color(roles.text_muted)
+                        .aria_label(save_shortcut_hint)
+                        .child(save_shortcut_hint),
+                ),
+        )
+        .into_any_element()
+}
+
+fn review_note_card(
+    note: &muster_core::review::ReviewNote,
+    outcome: AnchorOutcome,
+    annotation_weak: &gpui_kit::WeakEntity<TerminalWindow>,
+    checkout_id: &str,
+    roles: Roles,
+) -> AnyElement {
+    let note_id = note.id.clone();
+    let checkout_id = checkout_id.to_owned();
+    let edit = annotation_weak.clone();
+    let accept = annotation_weak.clone();
+    let delete = annotation_weak.clone();
+    // What a saved note can be asked to do goes where every other row
+    // of this app keeps its actions: at the right-hand end, on the
+    // note's own header row. They are icons rather than labelled
+    // buttons, so the note reads as the card's text and not as its
+    // footer, and each one names itself for the tooltip and for a
+    // screen reader that cannot see the drawing.
+    let mut card = div()
+        .id(format!("review-card-{}", note.id))
+        .test_support()
+        .px_3()
+        .py_2()
+        .bg(roles.surface)
+        .text_size(px(11.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(roles.text_muted)
+                        .child(format!(
+                            "{}:{}{}",
+                            note.side.as_str(),
+                            note.line_start,
+                            note.line_end
+                                .filter(|end| *end != note.line_start)
+                                .map(|end| format!("-{end}"))
+                                .unwrap_or_default()
+                        )),
+                )
+                .child({
+                    let id = note_id.clone();
+                    Button::new(format!("edit-review-{}", note.id))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Pencil)
+                        .accessibility_label("Edit this note")
+                        .resting_tooltip("Edit this note")
+                        .on_click(move |_, window, cx| {
+                            let _ = edit.update(cx, |app, cx| {
+                                app.edit_review_note(&id, window, cx);
+                            });
+                        })
+                })
+                .child({
+                    let (checkout, id) = (checkout_id.clone(), note_id.clone());
+                    Button::new(format!("delete-review-{}", note.id))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::X)
+                        .accessibility_label("Delete this note")
+                        .resting_tooltip("Delete this note")
+                        .on_click(move |_, _, cx| {
+                            let _ = delete.update(cx, |app, cx| {
+                                app.request_delete_review_note(&checkout, &id, cx);
+                            });
+                        })
+                }),
+        )
+        .child(div().py_1().child(note.content.clone()));
+    if note.outdated {
+        card = card.child(
+            div()
+                .text_color(roles.status.warning)
+                .child("This anchor changed; it is excluded from export unless included."),
+        );
+    } else if let Some(message) = match outcome {
+        AnchorOutcome::Changed => Some("This anchor changed."),
+        AnchorOutcome::Missing => Some("This line is no longer in the diff."),
+        AnchorOutcome::Unknown => Some("This part of the diff is not loaded."),
+        AnchorOutcome::Unchanged => None,
+    } {
+        card = card.child(div().text_color(roles.text_muted).child(message));
+    }
+    // Accepting a drifted anchor is a decision about the note rather
+    // than a thing to do to it, so it stays a labelled action below
+    // the note and is drawn only when there is an anchor to accept.
+    if note.outdated {
+        let id = note_id.clone();
+        let checkout = checkout_id.clone();
+        card = card.child(
+            div().pt_1().child(
+                Button::new(format!("accept-review-{}", note.id))
+                    .ghost()
+                    .small()
+                    .label("Accept")
+                    .resting_tooltip("Keep this note on the lines it names")
+                    .on_click(move |_, _, cx| {
+                        let _ = accept.update(cx, |app, cx| {
+                            app.accept_outdated_note(&checkout, &id, cx);
+                        });
+                    }),
+            ),
+        );
+    }
+    card.into_any_element()
+}
+
+fn diff_notice_row(
+    path: String,
+    message: String,
+    retry: bool,
+    mono: gpui_kit::Pixels,
+    annotation_weak: &gpui_kit::WeakEntity<TerminalWindow>,
+    id: &str,
+    roles: Roles,
+) -> AnyElement {
+    let mut row = div().px_3().py_2().child(
+        div()
+            .id(format!("diff-notice-text-{path}"))
+            .test_support()
+            .text_size(mono)
+            .text_color(roles.text_muted)
+            .child(message),
+    );
+    if retry {
+        let weak = annotation_weak.clone();
+        let id = id.to_owned();
+        row = row.child(
+            Button::new(format!("retry-diff-{path}"))
+                .small()
+                .label("Retry")
+                .on_click(move |_, _, cx| {
+                    let _ = weak.update(cx, |app, cx| app.request_file_diff(&id, &path, cx));
+                }),
+        );
+    }
+    row.into_any_element()
+}
+
+type ComposerInputRef<'a> = Option<&'a Entity<gpui_kit::component::input::TextareaState>>;
+type ComposerPickerRef<'a> =
+    Option<&'a Entity<gpui_kit::component::select::SelectState<Vec<SharedString>>>>;
+type ComposerInputs<'a, 'b, 'c> = (
+    ComposerInputRef<'a>,
+    ComposerPickerRef<'b>,
+    usize,
+    &'c str,
+    bool,
+);
+type ReviewNoteViews<'a> =
+    &'a std::collections::HashMap<String, (muster_core::review::ReviewNote, AnchorOutcome)>;
+type ReviewNotices<'a> = &'a std::collections::HashMap<String, (String, bool)>;
+type AnnotationNotes<'a, 'b> = (ReviewNoteViews<'a>, ReviewNotices<'b>);
+
+fn diff_annotation_element(
+    annotation: &DiffAnnotation,
+    roles: Roles,
+    mono: gpui_kit::Pixels,
+    composer: ComposerInputs<'_, '_, '_>,
+    notes: AnnotationNotes<'_, '_>,
+    context: (&str, &str, &gpui_kit::WeakEntity<TerminalWindow>),
+) -> AnyElement {
+    let (composer_input, composer_picker, composer_start, composer_side, composer_can_save) =
+        composer;
+    let (note_views, notices) = notes;
+    let (checkout_id, id, annotation_weak) = context;
+    let annotation_id = annotation.id().to_string();
+    if annotation_id == "review-composer" {
+        return review_composer_card(
+            composer_input,
+            composer_picker,
+            composer_start,
+            composer_side,
+            composer_can_save,
+            annotation_weak,
+            roles,
+        );
+    }
+    if let Some((note, outcome)) = note_views.get(&annotation_id) {
+        return review_note_card(note, *outcome, annotation_weak, checkout_id, roles);
+    }
+    let path = annotation.path().to_string();
+    let (message, retry) = notices.get(&path).cloned().unwrap_or_default();
+    diff_notice_row(path, message, retry, mono, annotation_weak, id, roles)
+}
+
+fn review_title_row(
+    heading: (
+        String,
+        Option<String>,
+        Option<(Repo, muster_core::workspace::Checkout, String)>,
+    ),
+    entities: (
+        &gpui_kit::WeakEntity<TerminalWindow>,
+        gpui_kit::WeakEntity<TerminalWindow>,
+    ),
+    roles: Roles,
+    state: (usize, bool, bool, bool, bool, bool),
+    suggest: (bool, &'static str),
+) -> AnyElement {
+    let (title, selected, source) = heading;
+    let (weak, close) = entities;
+    let (
+        note_count,
+        exporting_review,
+        destination_busy,
+        opencode_loading,
+        opencode_selected,
+        has_pending_opencode,
+    ) = state;
+    let (suggest_disabled, suggest_help) = suggest;
+    div()
+        .id("review-title-row")
+        .test_support()
+        .flex()
+        .items_center()
+        .gap_2()
+        .min_w_0()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(DIFF_CHROME_PX))
+                        .text_color(roles.text_muted)
+                        .child(title),
+                )
+                // Legacy's document toolbar: the path, and the
+                // icon that puts it on the clipboard beside it.
+                // The copy is of the very path the title names,
+                // and a whole change set names no file, so it
+                // has nothing to copy.
+                .when_some(selected.clone(), |row, path| {
+                    let copy = path.clone();
+                    let copied = weak.clone();
+                    row.child(
+                        Button::new("copy-diff-path")
+                            .text()
+                            .cursor_default()
+                            .small()
+                            .compact()
+                            .h(px(20.))
+                            .flex_none()
+                            .icon(IconName::Copy)
+                            .accessibility_label(format!("Copy the path of {path}"))
+                            .resting_tooltip(format!("Copy the path of {path}"))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                                    copy.clone(),
+                                ));
+                                let _ = copied.update(cx, |app, cx| {
+                                    app.push_info("Path copied to clipboard", cx)
+                                });
+                            }),
+                    )
+                }),
+        )
+        // The action and the destination chooser are one
+        // control: two halves of the same button, joined edge
+        // to edge and rounded only at the outer corners, so
+        // the chooser reads as part of the action rather than
+        // as a second thing to press beside it. The inner
+        // corners are named here because a split has to say
+        // which corners it keeps, and the outer one is the
+        // theme's own control radius.
+        .child({
+            let send_action = weak.clone();
+            let export_action = weak.clone();
+            let choose = weak.clone();
+            let busy = exporting_review || destination_busy || opencode_loading;
+            let label = if opencode_selected {
+                "Send to OpenCode"
+            } else {
+                "Save"
+            };
+            div()
+                .id("review-export")
+                .test_support()
+                .flex()
+                .flex_none()
+                .child(
+                    Button::new("review-primary-action")
+                        .primary()
+                        .small()
+                        .compact()
+                        .rounded_l(px(4.))
+                        .rounded_r_none()
+                        // Markdown is the default destination, so the
+                        // action says what it does and the chooser
+                        // beside it says where it goes. Naming the
+                        // format here would make the default read as a
+                        // special case of itself.
+                        .label(label)
+                        .accessibility_label(label)
+                        .disabled(
+                            note_count == 0 || busy || (opencode_selected && has_pending_opencode),
+                        )
+                        .when(opencode_selected, |button| {
+                            button.on_click(move |_, window, cx| {
+                                let _ = send_action
+                                    .update(cx, |app, cx| app.send_review_to_opencode(window, cx));
+                            })
+                        })
+                        .when(!opencode_selected, |button| {
+                            button.on_click(move |_, window, cx| {
+                                let _ = export_action
+                                    .update(cx, |app, cx| app.export_review(window, cx));
+                            })
+                        }),
+                )
+                .child(
+                    Button::new("review-destination")
+                        .primary()
+                        .small()
+                        .compact()
+                        .rounded_r(px(4.))
+                        .rounded_l_none()
+                        .dropdown_caret(true)
+                        .accessibility_label("Review destination")
+                        .disabled(busy)
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                            let markdown = choose.clone();
+                            let opencode = choose.clone();
+                            menu.item(PopupMenuItem::new("Markdown").on_click(move |_, _, cx| {
+                                let _ = markdown.update(cx, |app, cx| {
+                                    app.set_destination(
+                                        muster_core::opencode::Destination::Markdown,
+                                        cx,
+                                    )
+                                });
+                            }))
+                            .item(
+                                PopupMenuItem::new("OpenCode").on_click(move |_, _, cx| {
+                                    let _ = opencode.update(cx, |app, cx| {
+                                        app.choose_opencode_destination(cx);
+                                    });
+                                }),
+                            )
+                        }),
+                )
+        })
+        .child({
+            let suggest = weak.clone();
+            Button::new("suggest-review-changes")
+                .text()
+                .cursor_default()
+                .small()
+                .compact()
+                .label("Suggest changes")
+                .accessibility_label("Suggest changes")
+                .disabled(suggest_disabled)
+                .resting_tooltip(suggest_help)
+                .on_click(move |_, window, cx| {
+                    let _ = suggest.update(cx, |app, cx| app.suggest_review_changes(window, cx));
+                })
+        })
+        .when_some(source, |header, (repo, source_checkout, path)| {
+            let weak = weak.clone();
+            header.child(
+                Button::new(format!("diff-open-source-{path}"))
+                    .text()
+                    .cursor_default()
+                    .small()
+                    .compact()
+                    .h(px(24.))
+                    .label("Source")
+                    .accessibility_label(format!("Show the source of {path}"))
+                    .resting_tooltip("Show this file's source")
+                    .on_click(move |_, window, cx| {
+                        let (repo, checkout, path) =
+                            (repo.clone(), source_checkout.clone(), path.clone());
+                        let _ = weak.update(cx, |app, cx| {
+                            app.request_document(repo, checkout, path, window, cx)
+                        });
+                    }),
+            )
+        })
+        .child(
+            Button::new("close-diff")
+                .ghost()
+                .small()
+                .compact()
+                .icon(IconName::X)
+                .accessibility_label("Close preview")
+                .resting_tooltip("Close preview")
+                .on_click(move |_, window, cx| {
+                    let _ = close.update(cx, |app, cx| {
+                        app.open_diff = None;
+                        app.diff_view = None;
+                        app.prune_diff_cache();
+                        // A close is a close: the row that
+                        // named this view goes with it.
+                        app.view_pin = None;
+                        app.focus_terminal(window, cx);
+                        cx.notify();
+                    });
+                }),
+        )
+        .into_any_element()
+}
+
+type ReviewOpencode = (
+    bool,
+    Vec<muster_core::opencode::AgentSession>,
+    usize,
+    Option<Entity<gpui_kit::component::input::InputState>>,
+    String,
+    Option<String>,
+    Option<String>,
+);
+
+fn review_secondary_row(
+    weak: &gpui_kit::WeakEntity<TerminalWindow>,
+    roles: Roles,
+    notes: (usize, bool, bool),
+    exported: Option<String>,
+    opencode: ReviewOpencode,
+    destination: (
+        Option<String>,
+        &[muster_core::opencode::ReviewRound],
+        bool,
+        bool,
+    ),
+) -> AnyElement {
+    let (note_count, has_outdated, include_outdated) = notes;
+    let (
+        opencode_selected,
+        opencode_choices,
+        opencode_total,
+        opencode_search,
+        opencode_target_label,
+        opencode_session,
+        opencode_status,
+    ) = opencode;
+    let (destination_error, opencode_rounds, destination_busy, opencode_loading) = destination;
+    div().id("review-secondary-row").test_support()
+                            .flex().items_center().gap_2().min_w_0().text_size(px(11.))
+                            .when(note_count > 0, |row| row.child(div().id("review-note-count").test_support()
+                                .text_color(roles.text_muted).child(format!("{note_count} {}", if note_count == 1 { "note" } else { "notes" }))))
+                            .when(has_outdated, |row| {
+                                let toggle = weak.clone();
+                                row.child(Checkbox::new("review-outdated")
+                                    .checked(include_outdated).label("Include outdated notes")
+                                    .on_change(move |_, _, cx| { let _ = toggle.update(cx, |app, cx| app.toggle_include_outdated(cx)); }))
+                            })
+                            .when_some(exported, |row, path| {
+                                let copy = path.clone();
+                                let copied = weak.clone();
+                                row.child(div().flex().items_center().gap_1().min_w_0()
+                                    .child(div().id("review-exported-path").test_support()
+                                        // Bounded, and shrinkable below that bound: a home
+                                        // directory is longer than this row is wide, and a
+                                        // path that pushes the rest of the row off the pane
+                                        // is a path nobody could read. The icon beside it
+                                        // never shrinks, so the path is what gives way.
+                                        .max_w(px(320.)).min_w_0().truncate()
+                                        .child(path.clone()))
+                                    // Legacy's document toolbar: the path, and the icon that
+                                    // puts it on the clipboard beside it.
+                                    .child(Button::new("copy-review-export-path")
+                                        // A text button draws no box of its own: the
+                                        // toolkit's size ladder reaches the button
+                                        // variants that fill one, and not this one.
+                                        // The height is the target this control
+                                        // offers, so it is named here.
+                                        .text().cursor_default().small().compact().h(px(20.))
+                                        .icon(IconName::Copy)
+                                        .accessibility_label("Copy the saved review's path")
+                                        .resting_tooltip(path.clone())
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy.clone()));
+                                            let _ = copied.update(cx, |app, cx| app.push_info("Path copied to clipboard", cx));
+                                        })))
+                            })
+                            .when(opencode_selected, |row| {
+                                let choose = weak.clone();
+                                let choices = opencode_choices.clone();
+                                // The search comes first: it is what narrows the
+                                // list the chooser below offers. It is only here
+                                // when the list is long enough to need one.
+                                let searched = row
+                                    .when(opencode_total > crate::agent_watch::SEARCH_THRESHOLD, |row| {
+                                        row.when_some(opencode_search.clone(), |row, search| {
+                                            row.child(
+                                                gpui_kit::component::input::Input::new(&search)
+                                                    .id("review-opencode-search")
+                                                    .small()
+                                                    .bg(roles.surface_base)
+                                                    .aria_label("Search OpenCode sessions")
+                                                    .w(px(150.)),
+                                            )
+                                        })
+                                    });
+                                searched.child(
+                                    Button::new("review-opencode-session")
+                                        .xsmall()
+                                        .label(opencode_target_label.clone())
+                                        .accessibility_label("OpenCode session")
+                                        .resting_tooltip(opencode_target_label.clone())
+                                        .dropdown_caret(true)
+                                        .dropdown_menu_with_anchor(
+                                            Anchor::TopRight,
+                                            move |menu, _, _| {
+                                                let mut menu = menu.min_w(px(260.));
+                                                for session in &choices {
+                                                    let id = session.id.clone();
+                                                    let title =
+                                                        session.display_title().to_string();
+                                                    let weak = choose.clone();
+                                                    menu = menu.item(
+                                                        PopupMenuItem::new(title).on_click(
+                                                            move |_, _, cx| {
+                                                                let _ = weak.update(
+                                                                    cx,
+                                                                    |app, cx| {
+                                                                        app.choose_opencode_session(
+                                                                            Some(id.clone()),
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                );
+                                                            },
+                                                        ),
+                                                    );
+                                                }
+                                                let weak = choose.clone();
+                                                menu.item(
+                                                    PopupMenuItem::new("New session").on_click(
+                                                        move |_, _, cx| {
+                                                            let _ = weak.update(cx, |app, cx| {
+                                                                app.choose_opencode_session(
+                                                                    None, cx,
+                                                                );
+                                                            });
+                                                        },
+                                                    ),
+                                                )
+                                            },
+                                        ),
+                                )
+                            })
+                            .when_some(opencode_session, |row, session| row.child(Button::new("copy-opencode-session-id")
+                                .text().cursor_default().small().compact().h(px(20.)).label("Copy session ID").resting_tooltip(session.clone())
+                                .accessibility_label("Copy the app-created OpenCode session id")
+                                .on_click(move |_, _, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(session.clone())))))
+                            .when_some(opencode_status, |row, status| row.child(div().id("opencode-review-status").test_support()
+                                .text_size(px(11.)).text_color(roles.text_muted).child(status)))
+                            .when_some(destination_error, |row, error| row.child(div().id("opencode-review-error").test_support()
+                                .text_size(px(11.)).text_color(roles.status.danger_text).child(error)))
+                            .when_some(opencode_rounds.iter().find(|round| opencode_selected && (round.status.is_pending()
+                                || round.status == muster_core::opencode::RoundStatus::Unknown))
+                                .map(|round| (round.id.clone(), round.status)), |row, (round_id, status)| {
+                                    let reconcile = weak.clone();
+                                    let reconcile_id = round_id.clone();
+                                    let weak = weak.clone();
+                                    let button = Button::new("resolve-opencode-round").small().compact();
+                                    let button = match status {
+                                        muster_core::opencode::RoundStatus::Queued => button.label("Retry queued review").on_click(move |_, window, cx| {
+                                            let _ = weak.update(cx, |app, cx| app.retry_queued_opencode_rounds(window, cx));
+                                        }),
+                                        muster_core::opencode::RoundStatus::Unknown => button.label("Allow retry (may duplicate)")
+                                            .resting_tooltip("This review may already have been delivered. Sending it again may deliver it twice.")
+                                            .on_click(move |_, window, cx| {
+                                                let round_id = round_id.clone();
+                                                let _ = weak.update(cx, |app, cx| app.resend_unknown_opencode_round(&round_id, window, cx));
+                                            }),
+                                        _ => {
+                                            let round_id = round_id.clone();
+                                            button.label("Reconcile uncertain send").on_click(move |_, window, cx| {
+                                                let _ = weak.update(cx, |app, cx| app.reconcile_opencode_round(&round_id, window, cx));
+                                            })
+                                        }
+                                    };
+                                    row.child(button.disabled(destination_busy || opencode_loading))
+                                        .when(status == muster_core::opencode::RoundStatus::Unknown, |row| row.child(
+                                            Button::new("recheck-unknown-opencode-round").small().compact().label("Check delivery again")
+                                                .disabled(destination_busy || opencode_loading)
+                                                .on_click(move |_, window, cx| {
+                                                    let _ = reconcile.update(cx, |app, cx| app.reconcile_opencode_round(&reconcile_id, window, cx));
+                                                })))
+                                })
+        .into_any_element()
+}
+
 impl TerminalWindow {
     /// Open the worktree a sidebar row names.
     ///
@@ -789,6 +1638,34 @@ impl TerminalWindow {
                 cx,
             )))
             .into_any_element()
+    }
+
+    fn diff_empty_change_set_element(&self, checkout: &str, cx: &mut Context<Self>) -> AnyElement {
+        let message = self
+            .git_status_errors
+            .get(checkout)
+            .cloned()
+            .unwrap_or_else(|| {
+                if self.git_status.contains_key(checkout) {
+                    "No changed files.".into()
+                } else {
+                    "Loading changes…".into()
+                }
+            });
+        let mut empty = div().p_3().child(message);
+        if self.git_status_errors.contains_key(checkout) {
+            let weak = cx.weak_entity();
+            let checkout = checkout.to_owned();
+            empty = empty.child(
+                Button::new("retry-change-set")
+                    .small()
+                    .label("Retry")
+                    .on_click(move |_, _, cx| {
+                        let _ = weak.update(cx, |app, cx| app.request_git_status(&checkout, cx));
+                    }),
+            );
+        }
+        empty.into_any_element()
     }
 
     fn diff_patch_element(
@@ -1268,127 +2145,14 @@ impl TerminalWindow {
                     .collect::<std::collections::HashMap<_, _>>()
             })
             .unwrap_or_default();
-        // The header row of a file: the letter, the path and the counts, and
-        // the row itself is the file's collapse control.
-        //
-        // The copy that is pinned at the top of the pane is a second element,
-        // so it is named apart from the row in the list: two elements with one
-        // id are one ambiguous target.
-        //
         // The counts are shared by the two renderers rather than copied into
         // them, so a frame that draws the diff does not copy the change set.
         let stats = std::rc::Rc::new(stats);
         let header_state = state.clone();
-        let header = move |file: &DiffFile, pinned: bool| {
-            let (status, added, removed) =
-                stats.get(file.path().as_str()).cloned().unwrap_or_default();
-            // Legacy's column order: the letter that says what Git did,
-            // then the path, then the counts.
-            let marker = crate::inspector::change_marker(&status);
-            let path = file.path().to_string();
-            // The pinned copy is named in a namespace of its own rather than
-            // with a suffix: a suffix is a name a file can have, so the copy
-            // of `a.rs` and the row of `a.rs-pinned` would be one id.
-            let copy = if pinned { "pinned-" } else { "" };
-            let toggle = ToggleDiffFile {
-                state: header_state.clone(),
-                weak: header_weak.clone(),
-                checkout: header_id.clone(),
-                path: path.clone(),
-            };
-            div()
-                .id(format!("diff-{copy}file-{path}"))
-                .test_support()
-                // The row is the file's collapse control, the way the
-                // chevron beside it is: one gesture and one meaning, on
-                // every pixel of the row rather than on sixteen of them.
-                .w_full()
-                .flex_1()
-                .flex()
-                .items_center()
-                .on_click(move |_, _, cx| toggle.apply(cx))
-                .min_w_0()
-                .gap(px(6.))
-                .when(!marker.is_empty(), |row| {
-                    row.child(
-                        div()
-                            .id(format!("diff-{copy}status-{}", file.path()))
-                            .test_support()
-                            .flex_shrink_0()
-                            .text_size(px(11.))
-                            .text_color(match marker.as_str() {
-                                "A" => roles.status.success,
-                                "D" => roles.status.danger_text,
-                                _ => roles.text_muted,
-                            })
-                            .child(marker),
-                    )
-                })
-                .child(
-                    div()
-                        .id(format!("diff-{copy}path-{}", file.path()))
-                        .test_support()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(11.))
-                        .child(file.path().clone()),
-                )
-                .when_some(added.filter(|n| *n != 0), |row, n| {
-                    row.child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(11.))
-                            .text_color(roles.status.success)
-                            .child(format!("+{n}")),
-                    )
-                })
-                .when_some(removed.filter(|n| *n != 0), |row, n| {
-                    row.child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(11.))
-                            .text_color(roles.status.danger_text)
-                            .child(format!("−{n}")),
-                    )
-                })
-                .when(on_disk(&status), |row| {
-                    let weak = header_weak.clone();
-                    let checkout_id = header_id.clone();
-                    row.child(
-                        Button::new(format!("diff-{copy}open-file-{path}"))
-                            .ghost()
-                            .xsmall()
-                            .compact()
-                            .flex_shrink_0()
-                            .icon(IconName::SquareArrowOutUpRight)
-                            .accessibility_label(format!("Open {path} in editor"))
-                            .resting_tooltip("Open in editor")
-                            .on_click(move |_, window, cx| {
-                                cx.stop_propagation();
-                                let _ = weak.update(cx, |app, cx| {
-                                    if app.navigation.active_checkout.as_ref() != Some(&checkout_id)
-                                        || !on_disk(&app.git_status_status(&checkout_id, &path))
-                                    {
-                                        return;
-                                    }
-                                    if let Some((repo, checkout)) =
-                                        app.document_source(&checkout_id)
-                                    {
-                                        app.request_document(
-                                            repo,
-                                            checkout,
-                                            path.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    }
-                                });
-                            }),
-                    )
-                })
-        };
-        let pinned_header = header.clone();
+        let pinned_stats = stats.clone();
+        let pinned_state = header_state.clone();
+        let pinned_weak = header_weak.clone();
+        let pinned_id = header_id.clone();
         let viewer = Diff::new(&state)
             .header_visible(selected.is_none())
             // The header of the file being read stays at the top of the pane
@@ -1402,8 +2166,28 @@ impl TerminalWindow {
             .soft_wrap(true)
             .font_family(UI_FONT_FAMILY)
             .text_size(px(DIFF_CHROME_PX))
-            .render_header(move |file, _window, _cx| header(file, false))
-            .render_pinned_header(move |file, _window, _cx| pinned_header(file, true))
+            .render_header(move |file, _window, _cx| {
+                diff_file_header_row(
+                    file,
+                    false,
+                    &stats,
+                    &header_state,
+                    &header_weak,
+                    &header_id,
+                    roles,
+                )
+            })
+            .render_pinned_header(move |file, _window, _cx| {
+                diff_file_header_row(
+                    file,
+                    true,
+                    &pinned_stats,
+                    &pinned_state,
+                    &pinned_weak,
+                    &pinned_id,
+                    roles,
+                )
+            })
             .annotations(annotations)
             .on_add_annotation(move |range, window, cx| {
                 let _ = add_note_weak.update(cx, |app, cx| {
@@ -1411,295 +2195,26 @@ impl TerminalWindow {
                 });
             })
             .render_annotation(move |annotation, _window, _cx| {
-                let annotation_id = annotation.id().to_string();
-                if annotation_id == "review-composer" {
-                    let (Some(input), Some(picker)) =
-                        (composer_input.as_ref(), composer_picker.as_ref())
-                    else {
-                        return div().into_any_element();
-                    };
-                    let save = annotation_weak.clone();
-                    let cancel = annotation_weak.clone();
-                    let start = composer_start;
-                    let side = composer_side;
-                    let save_shortcut_hint = if cfg!(target_os = "macos") {
-                        "Cmd+Return to save"
-                    } else {
-                        "Ctrl+Return to save"
-                    };
-                    let cancel_escape = annotation_weak.clone();
-                    return div()
-                        .id("review-composer-card")
-                        .test_support()
-                        .font_family(UI_FONT_FAMILY)
-                        .text_size(px(12.))
-                        // The toolkit draws every annotation inside a padded box.
-                        // The composer is the one annotation that is a row of the
-                        // diff rather than a card laid over it, so it takes that
-                        // padding back — twelve pixels is the wrapper's own
-                        // `px_3 py_3` — and sits flush between the lines above and
-                        // below it.
-                        .m_neg_3()
-                        .border_1()
-                        .border_color(roles.border)
-                        .bg(roles.surface)
-                        // What is inside the box is Legacy's: the field has room
-                        // to write in and the buttons are not glued to it.
-                        .p_2()
-                        .on_key_down(move |event, _, cx| {
-                            if event.keystroke.key.eq_ignore_ascii_case("escape") {
-                                let _ =
-                                    cancel_escape.update(cx, |app, cx| app.cancel_review_note(cx));
-                                cx.stop_propagation();
-                            }
-                        })
-                        .child(
-                            // Keep the range label and its start picker together.
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .text_size(px(11.))
-                                .text_color(roles.text_muted)
-                                .child(
-                                    div()
-                                        .id("review-composer-range")
-                                        .test_support()
-                                        .min_w_0()
-                                        .flex_shrink_0()
-                                        .child(format!("{side} line {start}")),
-                                )
-                                .child(
-                                    // The select fills whatever the wrapper is,
-                                    // so the row's own width is what makes it
-                                    // compact rather than a whole-field control.
-                                    div().w(px(56.)).flex_shrink_0().child(
-                                        Select::new(picker)
-                                            .id("review-range-start")
-                                            .xsmall()
-                                            .bg(roles.surface_base)
-                                            .menu_width(px(96.))
-                                            .accessibility_label("First line of the range"),
-                                    ),
-                                ),
-                        )
-                        .child(
-                            // Legacy's field: a field of its own that turns the
-                            // accent blue while it has focus, which is what
-                            // `.review-note-input:focus` did there. The state
-                            // grows it from one row to six as the note is written.
-                            Textarea::new(input)
-                                .w_full()
-                                .mt_2()
-                                .bg(roles.surface_base)
-                                .px_2()
-                                .py_1()
-                                .font_family(UI_FONT_FAMILY)
-                                .text_size(px(12.))
-                                .aria_label("Review note")
-                                .into_any_element(),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .mt_2()
-                                .flex_row_reverse()
-                                .child(
-                                    Button::new("save-review-note")
-                                        .primary()
-                                        .xsmall()
-                                        .label("Save")
-                                        .disabled(!composer_can_save)
-                                        .on_click(move |_, _, cx| {
-                                            let _ =
-                                                save.update(cx, |app, cx| app.save_review_note(cx));
-                                        }),
-                                )
-                                .child(
-                                    Button::new("cancel-review-note")
-                                        .ghost()
-                                        .xsmall()
-                                        .label("Cancel")
-                                        .on_click(move |_, _, cx| {
-                                            let _ = cancel
-                                                .update(cx, |app, cx| app.cancel_review_note(cx));
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .id("review-composer-save-shortcut")
-                                        .test_support()
-                                        .text_size(px(10.))
-                                        .text_color(roles.text_muted)
-                                        .aria_label(save_shortcut_hint)
-                                        .child(save_shortcut_hint),
-                                ),
-                        )
-                        .into_any_element();
-                }
-                if let Some((note, outcome)) = note_views.get(&annotation_id) {
-                    let note_id = note.id.clone();
-                    let checkout_id = checkout_id.clone();
-                    let edit = annotation_weak.clone();
-                    let accept = annotation_weak.clone();
-                    let delete = annotation_weak.clone();
-                    // What a saved note can be asked to do goes where every other row
-                    // of this app keeps its actions: at the right-hand end, on the
-                    // note's own header row. They are icons rather than labelled
-                    // buttons, so the note reads as the card's text and not as its
-                    // footer, and each one names itself for the tooltip and for a
-                    // screen reader that cannot see the drawing.
-                    let mut card = div()
-                        .id(format!("review-card-{}", note.id))
-                        .test_support()
-                        .px_3()
-                        .py_2()
-                        .bg(roles.surface)
-                        .text_size(px(11.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(roles.text_muted)
-                                        .child(format!(
-                                            "{}:{}{}",
-                                            note.side.as_str(),
-                                            note.line_start,
-                                            note.line_end
-                                                .filter(|end| *end != note.line_start)
-                                                .map(|end| format!("-{end}"))
-                                                .unwrap_or_default()
-                                        )),
-                                )
-                                .child({
-                                    let id = note_id.clone();
-                                    Button::new(format!("edit-review-{}", note.id))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::Pencil)
-                                        .accessibility_label("Edit this note")
-                                        .resting_tooltip("Edit this note")
-                                        .on_click(move |_, window, cx| {
-                                            let _ = edit.update(cx, |app, cx| {
-                                                app.edit_review_note(&id, window, cx);
-                                            });
-                                        })
-                                })
-                                .child({
-                                    let (checkout, id) = (checkout_id.clone(), note_id.clone());
-                                    Button::new(format!("delete-review-{}", note.id))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::X)
-                                        .accessibility_label("Delete this note")
-                                        .resting_tooltip("Delete this note")
-                                        .on_click(move |_, _, cx| {
-                                            let _ = delete.update(cx, |app, cx| {
-                                                app.request_delete_review_note(&checkout, &id, cx);
-                                            });
-                                        })
-                                }),
-                        )
-                        .child(div().py_1().child(note.content.clone()));
-                    if note.outdated {
-                        card = card.child(div().text_color(roles.status.warning).child(
-                            "This anchor changed; it is excluded from export unless included.",
-                        ));
-                    } else if let Some(message) = match outcome {
-                        AnchorOutcome::Changed => Some("This anchor changed."),
-                        AnchorOutcome::Missing => Some("This line is no longer in the diff."),
-                        AnchorOutcome::Unknown => Some("This part of the diff is not loaded."),
-                        AnchorOutcome::Unchanged => None,
-                    } {
-                        card = card.child(div().text_color(roles.text_muted).child(message));
-                    }
-                    // Accepting a drifted anchor is a decision about the note rather
-                    // than a thing to do to it, so it stays a labelled action below
-                    // the note and is drawn only when there is an anchor to accept.
-                    if note.outdated {
-                        let id = note_id.clone();
-                        let checkout = checkout_id.clone();
-                        card = card.child(
-                            div().pt_1().child(
-                                Button::new(format!("accept-review-{}", note.id))
-                                    .ghost()
-                                    .small()
-                                    .label("Accept")
-                                    .resting_tooltip("Keep this note on the lines it names")
-                                    .on_click(move |_, _, cx| {
-                                        let _ = accept.update(cx, |app, cx| {
-                                            app.accept_outdated_note(&checkout, &id, cx);
-                                        });
-                                    }),
-                            ),
-                        );
-                    }
-                    return card.into_any_element();
-                }
-                let path = annotation.path().to_string();
-                let (message, retry) = notices.get(&path).cloned().unwrap_or_default();
-                let mut row = div().px_3().py_2().child(
-                    div()
-                        .id(format!("diff-notice-text-{path}"))
-                        .test_support()
-                        .text_size(mono)
-                        .text_color(roles.text_muted)
-                        .child(message),
-                );
-                if retry {
-                    let weak = annotation_weak.clone();
-                    let id = id.clone();
-                    row = row.child(
-                        Button::new(format!("retry-diff-{path}"))
-                            .small()
-                            .label("Retry")
-                            .on_click(move |_, _, cx| {
-                                let _ = weak
-                                    .update(cx, |app, cx| app.request_file_diff(&id, &path, cx));
-                            }),
-                    );
-                }
-                row.into_any_element()
+                diff_annotation_element(
+                    annotation,
+                    roles,
+                    mono,
+                    (
+                        composer_input.as_ref(),
+                        composer_picker.as_ref(),
+                        composer_start,
+                        composer_side,
+                        composer_can_save,
+                    ),
+                    (&note_views, &notices),
+                    (&checkout_id, &id, &annotation_weak),
+                )
             })
             .size_full()
             .bg(roles.content)
             .text_color(roles.content_text);
         let body = if paths.is_empty() {
-            let message = self
-                .git_status_errors
-                .get(checkout)
-                .cloned()
-                .unwrap_or_else(|| {
-                    if self.git_status.contains_key(checkout) {
-                        "No changed files.".into()
-                    } else {
-                        "Loading changes…".into()
-                    }
-                });
-            let mut empty = div().p_3().child(message);
-            if self.git_status_errors.contains_key(checkout) {
-                let weak = cx.weak_entity();
-                let checkout = checkout.clone();
-                empty = empty.child(
-                    Button::new("retry-change-set")
-                        .small()
-                        .label("Retry")
-                        .on_click(move |_, _, cx| {
-                            let _ =
-                                weak.update(cx, |app, cx| app.request_git_status(&checkout, cx));
-                        }),
-                );
-            }
-            empty.into_any_element()
+            self.diff_empty_change_set_element(checkout, cx)
         } else {
             viewer.into_any_element()
         };
@@ -1718,299 +2233,85 @@ impl TerminalWindow {
                     div()
                         .id("review-toolbar")
                         .test_support()
-                        .flex().flex_col().gap_1().px_3().py_1()
-                        .flex_none().min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .px_3()
+                        .py_1()
+                        .flex_none()
+                        .min_w_0()
                         .text_size(px(12.))
-                        .border_b_1().border_color(roles.border)
-                        .child(
-                            div().id("review-title-row").test_support()
-                                .flex().items_center().gap_2().min_w_0()
-                                .child(
-                                    div().flex_1().min_w_0().flex().items_center().gap_2()
-                                        .child(
-                                            div().min_w_0().truncate()
-                                                .text_size(px(DIFF_CHROME_PX))
-                                                .text_color(roles.text_muted)
-                                                .child(title),
-                                        )
-                                        // Legacy's document toolbar: the path, and the
-                                        // icon that puts it on the clipboard beside it.
-                                        // The copy is of the very path the title names,
-                                        // and a whole change set names no file, so it
-                                        // has nothing to copy.
-                                        .when_some(selected.clone(), |row, path| {
-                                            let copy = path.clone();
-                                            let copied = weak.clone();
-                                            row.child(
-                                                Button::new("copy-diff-path")
-                                                    .text().cursor_default().small().compact().h(px(20.)).flex_none()
-                                                    .icon(IconName::Copy)
-                                                    .accessibility_label(format!("Copy the path of {path}"))
-                                                    .resting_tooltip(format!("Copy the path of {path}"))
-                                                    .on_click(move |_, _, cx| {
-                                                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy.clone()));
-                                                        let _ = copied.update(cx, |app, cx| app.push_info("Path copied to clipboard", cx));
-                                                    }),
-                                            )
-                                        }),
-                                )
-                                // The action and the destination chooser are one
-                                // control: two halves of the same button, joined edge
-                                // to edge and rounded only at the outer corners, so
-                                // the chooser reads as part of the action rather than
-                                // as a second thing to press beside it. The inner
-                                // corners are named here because a split has to say
-                                // which corners it keeps, and the outer one is the
-                                // theme's own control radius.
-                                .child({
-                                    let send_action = weak.clone();
-                                    let export_action = weak.clone();
-                                    let choose = weak.clone();
-                                    let busy = exporting_review || destination_busy || opencode_loading;
-                                    let label = if opencode_selected {
-                                        "Send to OpenCode"
-                                    } else {
-                                        "Save"
-                                    };
-                                    div().id("review-export").test_support().flex().flex_none()
-                                        .child(
-                                            Button::new("review-primary-action")
-                                                .primary()
-                                                .small().compact()
-                                                .rounded_l(px(4.)).rounded_r_none()
-                                                // Markdown is the default destination, so the
-                                                // action says what it does and the chooser
-                                                // beside it says where it goes. Naming the
-                                                // format here would make the default read as a
-                                                // special case of itself.
-                                                .label(label)
-                                                .accessibility_label(label)
-                                                .disabled(note_count == 0 || busy || (opencode_selected && has_pending_opencode))
-                                                .when(opencode_selected, |button| button.on_click(move |_, window, cx| { let _ = send_action.update(cx, |app, cx| app.send_review_to_opencode(window, cx)); }))
-                                                .when(!opencode_selected, |button| button.on_click(move |_, window, cx| { let _ = export_action.update(cx, |app, cx| app.export_review(window, cx)); }))
-                                        )
-                                        .child(
-                                            Button::new("review-destination")
-                                                .primary()
-                                                .small().compact()
-                                                .rounded_r(px(4.)).rounded_l_none()
-                                                .dropdown_caret(true)
-                                                .accessibility_label("Review destination")
-                                                .disabled(busy)
-                                                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                                                    let markdown = choose.clone();
-                                                    let opencode = choose.clone();
-                                                    menu.item(PopupMenuItem::new("Markdown").on_click(move |_, _, cx| {
-                                                        let _ = markdown.update(cx, |app, cx| app.set_destination(muster_core::opencode::Destination::Markdown, cx));
-                                                    })).item(PopupMenuItem::new("OpenCode").on_click(move |_, _, cx| {
-                                                        let _ = opencode.update(cx, |app, cx| {
-                                                            app.choose_opencode_destination(cx);
-                                                        });
-                                                    }))
-                                                })
-                                        )
-                                })
-                                .child({
-                                    let suggest = weak.clone();
-                                    Button::new("suggest-review-changes")
-                                        .text().cursor_default().small().compact()
-                                        .label("Suggest changes")
-                                        .accessibility_label("Suggest changes")
-                                        .disabled(suggest_disabled)
-                                        .resting_tooltip(suggest_help)
-                                        .on_click(move |_, window, cx| {
-                                            let _ = suggest.update(cx, |app, cx| app.suggest_review_changes(window, cx));
-                                        })
-                                })
-                                .when_some(source, |header, (repo, source_checkout, path)| {
-                                    let weak = weak.clone();
-                                    header.child(Button::new(format!("diff-open-source-{path}"))
-                                        .text().cursor_default().small().compact().h(px(24.))
-                                        .label("Source").accessibility_label(format!("Show the source of {path}"))
-                                        .resting_tooltip("Show this file's source")
-                                        .on_click(move |_, window, cx| {
-                                            let (repo, checkout, path) = (repo.clone(), source_checkout.clone(), path.clone());
-                                            let _ = weak.update(cx, |app, cx| app.request_document(repo, checkout, path, window, cx));
-                                        }))
-                                })
-                                .child(Button::new("close-diff")
-                                    .ghost()
-                                    .small().compact()
-                                    .icon(IconName::X).accessibility_label("Close preview").resting_tooltip("Close preview")
-                                    .on_click(move |_, window, cx| {
-                                        let _ = close.update(cx, |app, cx| {
-                                            app.open_diff = None;
-                                            app.diff_view = None;
-                                            app.prune_diff_cache();
-                                            // A close is a close: the row that
-                                            // named this view goes with it.
-                                            app.view_pin = None;
-                                            app.focus_terminal(window, cx);
-                                            cx.notify();
-                                        });
-                                    })),
+                        .border_b_1()
+                        .border_color(roles.border)
+                        .child(review_title_row(
+                            (title, selected.clone(), source),
+                            (&weak, close),
+                            roles,
+                            (
+                                note_count,
+                                exporting_review,
+                                destination_busy,
+                                opencode_loading,
+                                opencode_selected,
+                                has_pending_opencode,
+                            ),
+                            (suggest_disabled, suggest_help),
+                        ))
+                        .child(review_secondary_row(
+                            &weak,
+                            roles,
+                            (note_count, has_outdated, include_outdated),
+                            exported,
+                            (
+                                opencode_selected,
+                                opencode_choices,
+                                opencode_total,
+                                opencode_search,
+                                opencode_target_label,
+                                opencode_session,
+                                opencode_status,
+                            ),
+                            (
+                                destination_error,
+                                &opencode_rounds,
+                                destination_busy,
+                                opencode_loading,
+                            ),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .capture_any_mouse_down(cx.listener(
+                            |app, event: &gpui_kit::MouseDownEvent, _, _| {
+                                if event.button == gpui_kit::MouseButton::Left
+                                    && let Some(view) = app.diff_view.as_mut()
+                                {
+                                    view.pointer_down = true;
+                                }
+                            },
+                        ))
+                        .on_mouse_up(
+                            gpui_kit::MouseButton::Left,
+                            cx.listener(|app, _, _, cx| {
+                                if let Some(view) = app.diff_view.as_mut() {
+                                    view.pointer_down = false;
+                                }
+                                cx.notify();
+                            }),
                         )
-                        .child(div().id("review-secondary-row").test_support()
-                            .flex().items_center().gap_2().min_w_0().text_size(px(11.))
-                            .when(note_count > 0, |row| row.child(div().id("review-note-count").test_support()
-                                .text_color(roles.text_muted).child(format!("{note_count} {}", if note_count == 1 { "note" } else { "notes" }))))
-                            .when(has_outdated, |row| {
-                                let toggle = weak.clone();
-                                row.child(Checkbox::new("review-outdated")
-                                    .checked(include_outdated).label("Include outdated notes")
-                                    .on_change(move |_, _, cx| { let _ = toggle.update(cx, |app, cx| app.toggle_include_outdated(cx)); }))
-                            })
-                            .when_some(exported, |row, path| {
-                                let copy = path.clone();
-                                let copied = weak.clone();
-                                row.child(div().flex().items_center().gap_1().min_w_0()
-                                    .child(div().id("review-exported-path").test_support()
-                                        // Bounded, and shrinkable below that bound: a home
-                                        // directory is longer than this row is wide, and a
-                                        // path that pushes the rest of the row off the pane
-                                        // is a path nobody could read. The icon beside it
-                                        // never shrinks, so the path is what gives way.
-                                        .max_w(px(320.)).min_w_0().truncate()
-                                        .child(path.clone()))
-                                    // Legacy's document toolbar: the path, and the icon that
-                                    // puts it on the clipboard beside it.
-                                    .child(Button::new("copy-review-export-path")
-                                        // A text button draws no box of its own: the
-                                        // toolkit's size ladder reaches the button
-                                        // variants that fill one, and not this one.
-                                        // The height is the target this control
-                                        // offers, so it is named here.
-                                        .text().cursor_default().small().compact().h(px(20.))
-                                        .icon(IconName::Copy)
-                                        .accessibility_label("Copy the saved review's path")
-                                        .resting_tooltip(path.clone())
-                                        .on_click(move |_, _, cx| {
-                                            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy.clone()));
-                                            let _ = copied.update(cx, |app, cx| app.push_info("Path copied to clipboard", cx));
-                                        })))
-                            })
-                            .when(opencode_selected, |row| {
-                                let choose = weak.clone();
-                                let choices = opencode_choices.clone();
-                                // The search comes first: it is what narrows the
-                                // list the chooser below offers. It is only here
-                                // when the list is long enough to need one.
-                                let searched = row
-                                    .when(opencode_total > crate::agent_watch::SEARCH_THRESHOLD, |row| {
-                                        row.when_some(opencode_search.clone(), |row, search| {
-                                            row.child(
-                                                gpui_kit::component::input::Input::new(&search)
-                                                    .id("review-opencode-search")
-                                                    .small()
-                                                    .bg(roles.surface_base)
-                                                    .aria_label("Search OpenCode sessions")
-                                                    .w(px(150.)),
-                                            )
-                                        })
-                                    });
-                                searched.child(
-                                    Button::new("review-opencode-session")
-                                        .xsmall()
-                                        .label(opencode_target_label.clone())
-                                        .accessibility_label("OpenCode session")
-                                        .resting_tooltip(opencode_target_label.clone())
-                                        .dropdown_caret(true)
-                                        .dropdown_menu_with_anchor(
-                                            Anchor::TopRight,
-                                            move |menu, _, _| {
-                                                let mut menu = menu.min_w(px(260.));
-                                                for session in &choices {
-                                                    let id = session.id.clone();
-                                                    let title =
-                                                        session.display_title().to_string();
-                                                    let weak = choose.clone();
-                                                    menu = menu.item(
-                                                        PopupMenuItem::new(title).on_click(
-                                                            move |_, _, cx| {
-                                                                let _ = weak.update(
-                                                                    cx,
-                                                                    |app, cx| {
-                                                                        app.choose_opencode_session(
-                                                                            Some(id.clone()),
-                                                                            cx,
-                                                                        );
-                                                                    },
-                                                                );
-                                                            },
-                                                        ),
-                                                    );
-                                                }
-                                                let weak = choose.clone();
-                                                menu.item(
-                                                    PopupMenuItem::new("New session").on_click(
-                                                        move |_, _, cx| {
-                                                            let _ = weak.update(cx, |app, cx| {
-                                                                app.choose_opencode_session(
-                                                                    None, cx,
-                                                                );
-                                                            });
-                                                        },
-                                                    ),
-                                                )
-                                            },
-                                        ),
-                                )
-                            })
-                            .when_some(opencode_session, |row, session| row.child(Button::new("copy-opencode-session-id")
-                                .text().cursor_default().small().compact().h(px(20.)).label("Copy session ID").resting_tooltip(session.clone())
-                                .accessibility_label("Copy the app-created OpenCode session id")
-                                .on_click(move |_, _, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(session.clone())))))
-                            .when_some(opencode_status, |row, status| row.child(div().id("opencode-review-status").test_support()
-                                .text_size(px(11.)).text_color(roles.text_muted).child(status)))
-                            .when_some(destination_error, |row, error| row.child(div().id("opencode-review-error").test_support()
-                                .text_size(px(11.)).text_color(roles.status.danger_text).child(error)))
-                            .when_some(opencode_rounds.iter().find(|round| opencode_selected && (round.status.is_pending()
-                                || round.status == muster_core::opencode::RoundStatus::Unknown))
-                                .map(|round| (round.id.clone(), round.status)), |row, (round_id, status)| {
-                                    let reconcile = weak.clone();
-                                    let reconcile_id = round_id.clone();
-                                    let weak = weak.clone();
-                                    let button = Button::new("resolve-opencode-round").small().compact();
-                                    let button = match status {
-                                        muster_core::opencode::RoundStatus::Queued => button.label("Retry queued review").on_click(move |_, window, cx| {
-                                            let _ = weak.update(cx, |app, cx| app.retry_queued_opencode_rounds(window, cx));
-                                        }),
-                                        muster_core::opencode::RoundStatus::Unknown => button.label("Allow retry (may duplicate)")
-                                            .resting_tooltip("This review may already have been delivered. Sending it again may deliver it twice.")
-                                            .on_click(move |_, window, cx| {
-                                                let round_id = round_id.clone();
-                                                let _ = weak.update(cx, |app, cx| app.resend_unknown_opencode_round(&round_id, window, cx));
-                                            }),
-                                        _ => {
-                                            let round_id = round_id.clone();
-                                            button.label("Reconcile uncertain send").on_click(move |_, window, cx| {
-                                                let _ = weak.update(cx, |app, cx| app.reconcile_opencode_round(&round_id, window, cx));
-                                            })
-                                        }
-                                    };
-                                    row.child(button.disabled(destination_busy || opencode_loading))
-                                        .when(status == muster_core::opencode::RoundStatus::Unknown, |row| row.child(
-                                            Button::new("recheck-unknown-opencode-round").small().compact().label("Check delivery again")
-                                                .disabled(destination_busy || opencode_loading)
-                                                .on_click(move |_, window, cx| {
-                                                    let _ = reconcile.update(cx, |app, cx| app.reconcile_opencode_round(&reconcile_id, window, cx));
-                                                })))
-                                })),
+                        .on_mouse_up_out(
+                            gpui_kit::MouseButton::Left,
+                            cx.listener(|app, _, _, cx| {
+                                if let Some(view) = app.diff_view.as_mut() {
+                                    view.pointer_down = false;
+                                }
+                                cx.notify();
+                            }),
                         )
-                .child(div().flex_1().min_h_0()
-                    .capture_any_mouse_down(cx.listener(|app, event: &gpui_kit::MouseDownEvent, _, _| {
-                        if event.button == gpui_kit::MouseButton::Left
-                            && let Some(view) = app.diff_view.as_mut() { view.pointer_down = true; }
-                    }))
-                    .on_mouse_up(gpui_kit::MouseButton::Left, cx.listener(|app, _, _, cx| {
-                        if let Some(view) = app.diff_view.as_mut() { view.pointer_down = false; }
-                        cx.notify();
-                    }))
-                    .on_mouse_up_out(gpui_kit::MouseButton::Left, cx.listener(|app, _, _, cx| {
-                        if let Some(view) = app.diff_view.as_mut() { view.pointer_down = false; }
-                        cx.notify();
-                    }))
-                    .child(body))
+                        .child(body),
+                )
                 .into_any_element(),
         )
     }
