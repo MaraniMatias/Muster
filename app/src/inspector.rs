@@ -1372,54 +1372,15 @@ impl TerminalWindow {
         }
     }
 
-    pub(crate) fn files_inspector(
-        &mut self,
-        window: &mut gpui_kit::Window,
+    fn files_tabs(
+        &self,
+        checkout_id: &str,
+        repo: &Repo,
+        files_tab: bool,
+        layout: PanelLayout,
+        roles: Roles,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let roles = Roles::of(cx);
-        let Some(id) = self.navigation.active_checkout.as_deref() else {
-            return div().into_any_element();
-        };
-        let Some(checkout) = self.navigation.checkout(id).cloned() else {
-            return div().into_any_element();
-        };
-        let Some(repo) = self
-            .navigation
-            .repos
-            .iter()
-            .find(|repo| repo.checkouts.iter().any(|c| c.id == id))
-            .cloned()
-        else {
-            return div().into_any_element();
-        };
-        if checkout.is_missing || self.navigation.archived.contains(id) {
-            return div().into_any_element();
-        }
-        let checkout_id = id.to_owned();
-        // The panel's width is its slot's, not the width a drag last ended on:
-        // the group rescales its slots when the window resizes, and a panel that
-        // kept the remembered width would leave the rest of the slot unpainted.
-        let mut panel = div()
-            .id("inspector-panel")
-            .test_support()
-            .track_focus(&self.files_panel_focus)
-            .w_full()
-            .min_w_0()
-            .h_full()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .bg(roles.surface)
-            .text_size(px(ROW_TEXT_PX));
-        // The panel's own edge is drawn only where the panel is beside the
-        // body: under the sidebar the divider between them is the group's
-        // own handle, and a border here would draw a second line beside it.
-        let layout = self.navigation.panel_layout;
-        if layout == PanelLayout::Side {
-            panel = panel.border_l_1().border_color(roles.border);
-        }
-        let files_tab = self.inspector_tab == InspectorTab::Files || repo.kind != RepoKind::Git;
+    ) -> gpui_kit::Div {
         let mut tabs = div()
             .flex()
             .flex_none()
@@ -1438,7 +1399,7 @@ impl TerminalWindow {
             }),
         ));
         if repo.kind == RepoKind::Git {
-            let id = checkout_id.clone();
+            let id = checkout_id.to_owned();
             let count = self.git_status.get(&id).map(|s| s.files.len()).unwrap_or(0);
             tabs = tabs.child(inspector_tab(
                 "inspector-changes",
@@ -1489,258 +1450,682 @@ impl TerminalWindow {
                     .resting_tooltip(hide_label)
                     .on_click(cx.listener(|app, _, window, cx| app.hide_files_panel(window, cx))),
             );
-        panel = panel.child(tabs);
-        if !files_tab {
-            if repo.kind != RepoKind::Git {
-                return panel
-                    .child(
-                        div()
-                            .px_3()
-                            .child("Changes are available for Git checkouts only."),
-                    )
-                    .into_any_element();
-            }
-            if !self.git_status.contains_key(&checkout_id)
-                && !self.git_status_errors.contains_key(&checkout_id)
-                && !self.git_status_running.contains(&checkout_id)
-            {
-                self.request_git_status(&checkout_id, cx);
-            }
-            let all_selected = self
-                .open_diff
-                .as_ref()
-                .is_some_and(|(id, path)| id == &checkout_id && path.is_none());
-            let id = checkout_id.clone();
-            let weak = cx.weak_entity();
-            let all_changes = row_chrome(
-                div()
-                    .id("all-changes")
-                    .flex()
-                    .items_center()
-                    .relative()
-                    .h(px(26.))
-                    .gap(px(7.))
-                    .px(px(8.))
-                    .text_color(if all_selected {
-                        roles.text
-                    } else {
-                        roles.text_muted
-                    })
-                    .child(Icon::new(IconName::SquareArrowOutUpRight).size(px(14.)))
-                    .child("All changes")
-                    .child(row_control(
-                        "all-changes",
-                        "All changes".to_owned(),
-                        None,
-                        all_selected,
-                        None,
-                        move |_, window, cx| {
-                            let _ = weak.update(cx, |app, cx| {
-                                app.request_open_changes(&id, None, window, cx)
-                            });
-                        },
-                    )),
-                roles,
-                all_selected,
-            );
-            let mut body = div()
-                .flex_1()
-                .min_h_0()
+        tabs
+    }
+
+    fn all_changes_row(
+        &self,
+        checkout_id: &str,
+        roles: Roles,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let all_selected = self
+            .open_diff
+            .as_ref()
+            .is_some_and(|(id, path)| id.as_str() == checkout_id && path.is_none());
+        let id = checkout_id.to_owned();
+        let weak = cx.weak_entity();
+        row_chrome(
+            div()
+                .id("all-changes")
                 .flex()
-                .flex_col()
-                .py(px(2.))
-                .child(all_changes);
-            if let Some(error) = self.git_status_errors.get(&checkout_id) {
-                let id = checkout_id.clone();
-                body = body
-                    .child(
-                        div()
-                            .px_3()
-                            .py_2()
-                            .text_color(roles.status.warning)
-                            .child(error.clone()),
-                    )
-                    .child(
-                        Button::new("retry-status")
-                            .ghost()
-                            .small()
-                            .label("Retry")
-                            .on_click(
-                                cx.listener(move |app, _, _, cx| app.request_git_status(&id, cx)),
-                            ),
-                    );
-            }
-            if let Some(status) = self.git_status.get(&checkout_id) {
-                if status.files.is_empty() {
-                    body = body.child(
-                        div()
-                            .px_3()
-                            .py_2()
-                            .text_color(roles.text_muted)
-                            .child("No changed files."),
-                    );
+                .items_center()
+                .relative()
+                .h(px(26.))
+                .gap(px(7.))
+                .px(px(8.))
+                .text_color(if all_selected {
+                    roles.text
                 } else {
-                    let mut rows = Vec::new();
-                    let mut parent = None;
-                    for file in &status.files {
-                        let directory = file
-                            .path
-                            .rsplit_once('/')
-                            .map(|(dir, _)| dir)
-                            .unwrap_or("/");
-                        if parent != Some(directory) {
-                            rows.push(ChangeRow::Directory(directory.to_owned()));
-                            parent = Some(directory);
-                        }
-                        rows.push(ChangeRow::File(file.clone()));
-                    }
-                    let id = checkout_id.clone();
-                    let selected = self.open_diff.clone();
-                    let weak = cx.weak_entity();
-                    // The change set is read in a panel that can be resized and
-                    // is never wider than it is drawn: a row that wanted its
-                    // whole name made the panel scroll sideways to find the rest
-                    // of it. It is the panel's width now, and the row spends it
-                    // in Legacy's column order — the letter and the counts, which
-                    // answer what Git did, keep their room, and the name takes
-                    // what is left and ends in an ellipsis.
-                    let list =
-                        gpui_kit::uniform_list("changes-list", rows.len(), move |range, _, _cx| {
-                            range
-                                .map(|index| match &rows[index] {
-                                    // A heading and not a row: no surface at
-                                    // rest, nothing to choose, set apart by its
-                                    // ink rather than by a box.
-                                    ChangeRow::Directory(directory) => div()
-                                        .id(format!("change-group-{directory}"))
+                    roles.text_muted
+                })
+                .child(Icon::new(IconName::SquareArrowOutUpRight).size(px(14.)))
+                .child("All changes")
+                .child(row_control(
+                    "all-changes",
+                    "All changes".to_owned(),
+                    None,
+                    all_selected,
+                    None,
+                    move |_, window, cx| {
+                        let _ = weak.update(cx, |app, cx| {
+                            app.request_open_changes(&id, None, window, cx)
+                        });
+                    },
+                )),
+            roles,
+            all_selected,
+        )
+        .into_any_element()
+    }
+
+    fn changes_list_section(
+        &self,
+        status: &muster_core::navigation::GitStatus,
+        checkout_id: &str,
+        roles: Roles,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut rows = Vec::new();
+        let mut parent = None;
+        for file in &status.files {
+            let directory = file
+                .path
+                .rsplit_once('/')
+                .map(|(dir, _)| dir)
+                .unwrap_or("/");
+            if parent != Some(directory) {
+                rows.push(ChangeRow::Directory(directory.to_owned()));
+                parent = Some(directory);
+            }
+            rows.push(ChangeRow::File(file.clone()));
+        }
+        let id = checkout_id.to_owned();
+        let selected = self.open_diff.clone();
+        let weak = cx.weak_entity();
+        // The change set is read in a panel that can be resized and
+        // is never wider than it is drawn: a row that wanted its
+        // whole name made the panel scroll sideways to find the rest
+        // of it. It is the panel's width now, and the row spends it
+        // in Legacy's column order — the letter and the counts, which
+        // answer what Git did, keep their room, and the name takes
+        // what is left and ends in an ellipsis.
+        let list = gpui_kit::uniform_list("changes-list", rows.len(), move |range, _, _cx| {
+            range
+                .map(|index| match &rows[index] {
+                    // A heading and not a row: no surface at
+                    // rest, nothing to choose, set apart by its
+                    // ink rather than by a box.
+                    ChangeRow::Directory(directory) => div()
+                        .id(format!("change-group-{directory}"))
+                        .test_support()
+                        .flex()
+                        .items_center()
+                        .w_full()
+                        .h(px(26.))
+                        .px(px(8.))
+                        .text_color(roles.text_muted)
+                        .child(div().flex_1().min_w_0().truncate().child(directory.clone()))
+                        .into_any_element(),
+                    ChangeRow::File(file) => {
+                        let path = file.path.clone();
+                        let selected = selected.as_ref().is_some_and(|(owner, selected)| {
+                            owner == &id && selected.as_ref() == Some(&path)
+                        });
+                        let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+                        let id = id.clone();
+                        let weak = weak.clone();
+                        let tooltip = file
+                            .old_path
+                            .as_ref()
+                            .map(|old| format!("{old} → {path}"))
+                            .unwrap_or_else(|| path.clone());
+                        row_chrome(
+                            div()
+                                .id(format!("change-{path}"))
+                                .group(format!("change-row-{path}"))
+                                .flex()
+                                .items_center()
+                                .relative()
+                                .w_full()
+                                .h(px(26.))
+                                .gap(px(7.))
+                                // One level in from the heading
+                                // above it: the panel's own 8px
+                                // and the step the file tree
+                                // indents by, so a change row and
+                                // a file row sit at one depth.
+                                .pl(px(22.))
+                                .pr(px(8.))
+                                .child(status_chip(&path, &change_marker(&file.status), roles))
+                                .child(
+                                    div()
+                                        .id(format!("change-name-{path}"))
                                         .test_support()
-                                        .flex()
-                                        .items_center()
-                                        .w_full()
-                                        .h(px(26.))
-                                        .px(px(8.))
-                                        .text_color(roles.text_muted)
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .child(directory.clone()),
-                                        )
-                                        .into_any_element(),
-                                    ChangeRow::File(file) => {
-                                        let path = file.path.clone();
-                                        let selected =
-                                            selected.as_ref().is_some_and(|(owner, selected)| {
-                                                owner == &id && selected.as_ref() == Some(&path)
-                                            });
-                                        let name =
-                                            path.rsplit('/').next().unwrap_or(&path).to_owned();
-                                        let id = id.clone();
-                                        let weak = weak.clone();
-                                        let tooltip = file
-                                            .old_path
-                                            .as_ref()
-                                            .map(|old| format!("{old} → {path}"))
-                                            .unwrap_or_else(|| path.clone());
-                                        row_chrome(
-                                            div()
-                                                .id(format!("change-{path}"))
-                                                .group(format!("change-row-{path}"))
-                                                .flex()
-                                                .items_center()
-                                                .relative()
-                                                .w_full()
-                                                .h(px(26.))
-                                                .gap(px(7.))
-                                                // One level in from the heading
-                                                // above it: the panel's own 8px
-                                                // and the step the file tree
-                                                // indents by, so a change row and
-                                                // a file row sit at one depth.
-                                                .pl(px(22.))
-                                                .pr(px(8.))
-                                                .child(status_chip(
-                                                    &path,
-                                                    &change_marker(&file.status),
-                                                    roles,
-                                                ))
-                                                .child(
-                                                    div()
-                                                        .id(format!("change-name-{path}"))
-                                                        .test_support()
-                                                        .flex_1()
-                                                        // `flex_1` alone will not shrink
-                                                        // past a name's own width: the
-                                                        // row would push its counts off
-                                                        // the panel rather than shorten
-                                                        // the name.
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_color(if selected {
-                                                            roles.text
-                                                        } else {
-                                                            roles.text_muted
-                                                        })
-                                                        .group_hover(
-                                                            format!("change-row-{path}"),
-                                                            |style| style.text_color(roles.text),
-                                                        )
-                                                        .child(name),
-                                                )
-                                                .child(count_chips(
-                                                    &path,
-                                                    (file.additions, file.deletions),
-                                                    roles,
-                                                ))
-                                                .child(row_control(
-                                                    format!("change-control-{path}"),
-                                                    tooltip.clone(),
-                                                    Some(tooltip),
-                                                    selected,
-                                                    None,
-                                                    move |_, window, cx| {
-                                                        let _ = weak.update(cx, |app, cx| {
-                                                            app.request_open_changes(
-                                                                &id,
-                                                                Some(path.clone()),
-                                                                window,
-                                                                cx,
-                                                            )
-                                                        });
-                                                    },
-                                                )),
-                                            roles,
-                                            selected,
-                                        )
-                                        .into_any_element()
-                                    }
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .flex_1()
-                        .min_h_0()
-                        .w_full();
-                    body = body.child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .flex()
-                            .flex_col()
-                            .py(px(4.))
-                            .child(list),
-                    );
-                }
-            } else if !self.git_status_errors.contains_key(&checkout_id) {
+                                        .flex_1()
+                                        // `flex_1` alone will not shrink
+                                        // past a name's own width: the
+                                        // row would push its counts off
+                                        // the panel rather than shorten
+                                        // the name.
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(if selected {
+                                            roles.text
+                                        } else {
+                                            roles.text_muted
+                                        })
+                                        .group_hover(format!("change-row-{path}"), |style| {
+                                            style.text_color(roles.text)
+                                        })
+                                        .child(name),
+                                )
+                                .child(count_chips(&path, (file.additions, file.deletions), roles))
+                                .child(row_control(
+                                    format!("change-control-{path}"),
+                                    tooltip.clone(),
+                                    Some(tooltip),
+                                    selected,
+                                    None,
+                                    move |_, window, cx| {
+                                        let _ = weak.update(cx, |app, cx| {
+                                            app.request_open_changes(
+                                                &id,
+                                                Some(path.clone()),
+                                                window,
+                                                cx,
+                                            )
+                                        });
+                                    },
+                                )),
+                            roles,
+                            selected,
+                        )
+                        .into_any_element()
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .flex_1()
+        .min_h_0()
+        .w_full();
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .py(px(4.))
+            .child(list)
+            .into_any_element()
+    }
+
+    fn changes_body(
+        &mut self,
+        checkout_id: &str,
+        repo: &Repo,
+        roles: Roles,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if repo.kind != RepoKind::Git {
+            return div()
+                .px_3()
+                .child("Changes are available for Git checkouts only.")
+                .into_any_element();
+        }
+        if !self.git_status.contains_key(checkout_id)
+            && !self.git_status_errors.contains_key(checkout_id)
+            && !self.git_status_running.contains(checkout_id)
+        {
+            self.request_git_status(checkout_id, cx);
+        }
+        let all_changes = self.all_changes_row(checkout_id, roles, cx);
+        let mut body = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .py(px(2.))
+            .child(all_changes);
+        if let Some(error) = self.git_status_errors.get(checkout_id) {
+            let id = checkout_id.to_owned();
+            body = body
+                .child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .text_color(roles.status.warning)
+                        .child(error.clone()),
+                )
+                .child(
+                    Button::new("retry-status")
+                        .ghost()
+                        .small()
+                        .label("Retry")
+                        .on_click(
+                            cx.listener(move |app, _, _, cx| app.request_git_status(&id, cx)),
+                        ),
+                );
+        }
+        if let Some(status) = self.git_status.get(checkout_id) {
+            if status.files.is_empty() {
                 body = body.child(
                     div()
                         .px_3()
                         .py_2()
                         .text_color(roles.text_muted)
-                        .child("Loading changes…"),
+                        .child("No changed files."),
                 );
+            } else {
+                body = body.child(self.changes_list_section(status, checkout_id, roles, cx));
             }
-            return panel.child(body).into_any_element();
+        } else if !self.git_status_errors.contains_key(checkout_id) {
+            body = body.child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .text_color(roles.text_muted)
+                    .child("Loading changes…"),
+            );
+        }
+        body.into_any_element()
+    }
+
+    fn entry_row_element(
+        &self,
+        prepared: &PreparedTree<'_>,
+        row: (&muster_core::files::FileEntry, usize),
+        selected_path: Option<&str>,
+        of: (&Repo, &Checkout),
+        weak: gpui_kit::WeakEntity<TerminalWindow>,
+        roles: Roles,
+    ) -> AnyElement {
+        let (entry, depth) = row;
+        let (repo, checkout) = of;
+        let path = entry.path.clone();
+        let directory = entry.directory;
+        let key = (checkout.id.clone(), path.clone());
+        let open = self.expanded_files.contains(&key);
+        let empty = directory && listed_directory_is_empty(&self.file_entries, &key);
+        let FileStatus {
+            marker,
+            additions,
+            deletions,
+        } = status_of(prepared.statuses, &path);
+        let (added, removed) = (additions, deletions);
+        let selected = selected_path == Some(path.as_str());
+        let repo = repo.clone();
+        let checkout = checkout.clone();
+        // A dotfile is quieted rather than recoloured: a colour of
+        // its own would win over the one the row hands down.
+        let quiet = entry.name.starts_with('.');
+        row_chrome(
+            div()
+                .id(format!("file-row-{path}"))
+                .group(format!("file-row-{path}"))
+                .flex()
+                .items_center()
+                .relative()
+                .min_w(px(prepared.widest))
+                .h(px(26.))
+                .gap(px(7.))
+                .pl(px(8. + depth as f32 * 14.))
+                .pr(px(8.))
+                // The fold's slot, held at its width on a file so
+                // a folder's glyph and a file's icon land on one
+                // column and a name does not move under the
+                // pointer.
+                .child(
+                    div()
+                        .id(format!("file-slot-{path}"))
+                        .test_support()
+                        .flex_shrink_0()
+                        .w(px(16.))
+                        .h(px(16.))
+                        .when(directory && !empty, |slot| {
+                            slot.child(Icon::new(if open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            }))
+                        }),
+                )
+                .child(file_icons::element(
+                    format!("file-icon-{path}"),
+                    &entry.name,
+                    directory,
+                    px(14.),
+                    &roles,
+                ))
+                .child(
+                    div()
+                        .id(format!("file-name-{path}"))
+                        .test_support()
+                        .flex_1()
+                        .whitespace_nowrap()
+                        .text_color(if selected || directory {
+                            roles.text
+                        } else {
+                            roles.text_muted
+                        })
+                        .group_hover(format!("file-row-{path}"), |style| {
+                            style.text_color(roles.text)
+                        })
+                        .when(quiet, |name| name.opacity(0.72))
+                        .child(entry.name.clone()),
+                )
+                // Legacy's order: the fold, the icon, the name,
+                // then what Git did to it and what that cost.
+                .when(!marker.is_empty(), |row| {
+                    row.child(status_chip(&path, marker, roles))
+                })
+                .child(count_chips(&path, (added, removed), roles))
+                .child(row_control(
+                    format!("file-control:{path}"),
+                    path.clone(),
+                    Some(path.clone()),
+                    selected,
+                    (directory && !empty).then_some(open),
+                    move |event, window, cx| {
+                        let _ = weak.update(cx, |app, cx| {
+                            // Ctrl on Linux and Windows, cmd on
+                            // macOS: the modifier that means "open
+                            // this somewhere else". It is the row's
+                            // only other answer, and it never is both
+                            // at once — a row that opened somewhere
+                            // else and also changed this view would
+                            // be answering a gesture nobody asked.
+                            if opens_elsewhere(event) {
+                                app.open_externally(
+                                    repo.clone(),
+                                    checkout.clone(),
+                                    path.clone(),
+                                    window,
+                                    cx,
+                                );
+                                return;
+                            }
+                            if directory {
+                                if empty {
+                                    return;
+                                }
+                                let key = (checkout.id.clone(), path.clone());
+                                if !app.expanded_files.remove(&key) {
+                                    app.expanded_files.insert(key.clone());
+                                    if !app.file_entries.contains_key(&key)
+                                        && !app.file_loading.contains(&key)
+                                    {
+                                        app.request_directory(
+                                            repo.clone(),
+                                            checkout.clone(),
+                                            path.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                } else {
+                                    app.forget_subtree(&key);
+                                }
+                            } else {
+                                app.selected_file.insert(checkout.id.clone(), path.clone());
+                                app.request_document(
+                                    repo.clone(),
+                                    checkout.clone(),
+                                    path.clone(),
+                                    window,
+                                    cx,
+                                );
+                            }
+                            cx.notify();
+                        });
+                    },
+                )),
+            roles,
+            selected,
+        )
+        .into_any_element()
+    }
+
+    fn tree_row_element(
+        &self,
+        prepared: &PreparedTree<'_>,
+        row: &TreeRow<'_>,
+        selected: Option<&str>,
+        of: (&Repo, &Checkout),
+        weak: gpui_kit::WeakEntity<TerminalWindow>,
+        roles: Roles,
+    ) -> AnyElement {
+        let (repo, checkout) = of;
+        match row {
+            TreeRow::Note {
+                path,
+                message,
+                depth,
+                ..
+            } => note_row(
+                path,
+                message,
+                *depth,
+                px(prepared.widest),
+                (repo.clone(), checkout.clone()),
+                weak,
+                roles,
+            ),
+            TreeRow::Entry { entry, depth, .. } => {
+                self.entry_row_element(prepared, (entry, *depth), selected, of, weak, roles)
+            }
+        }
+    }
+
+    fn files_tree_list(
+        &self,
+        prepared: &PreparedTree<'_>,
+        top_row: usize,
+        of: (&Repo, &Checkout),
+        weak: gpui_kit::WeakEntity<TerminalWindow>,
+        scroll: &gpui_kit::ScrollHandle,
+        roles: Roles,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let (drawn, above, below) = tree_window(prepared.rows.len(), top_row);
+        let selected = self.selected_file.get(&of.1.id).map(String::as_str);
+        div()
+            .id("files-tree")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_scroll()
+            .track_scroll(scroll)
+            .child(div().flex_none().h(px(above)))
+            .children(drawn.map(|index| {
+                self.tree_row_element(
+                    prepared,
+                    &prepared.rows[index],
+                    selected,
+                    of,
+                    weak.clone(),
+                    roles,
+                )
+            }))
+            .child(div().flex_none().h(px(below)))
+    }
+
+    fn files_tree_section(
+        &self,
+        list: gpui_kit::Stateful<gpui_kit::Div>,
+        stacked: &[Ancestor],
+        checkout_id: &str,
+        content_width: f32,
+        weak: gpui_kit::WeakEntity<TerminalWindow>,
+        roles: Roles,
+    ) -> gpui_kit::Div {
+        let stacked_for = stacked
+            .iter()
+            .map(|ancestor| {
+                sticky_row(
+                    ancestor,
+                    checkout_id,
+                    px(content_width),
+                    weak.clone(),
+                    roles,
+                )
+            })
+            .collect::<Vec<_>>();
+        let has_stack = !stacked.is_empty();
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .relative()
+            .overflow_hidden()
+            .py(px(4.))
+            .child(list.flex_1().min_h_0().w_full())
+            .when(has_stack, |tree| {
+                tree.child(
+                    div()
+                        .id("file-stack")
+                        .test_support()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .flex_col()
+                        .bg(roles.surface)
+                        .children(stacked_for),
+                )
+            })
+    }
+
+    fn root_state_children(
+        &self,
+        root: &(String, String),
+        repo: &Repo,
+        checkout: &Checkout,
+        checkout_id: &str,
+        roles: Roles,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut children = Vec::new();
+        // The root's own state is drawn below the tree rather than in it: there is
+        // no directory row for a note to sit under. Everything a folder below the
+        // root has to say about itself is a row inside the list, where it can be
+        // scrolled to and cannot resize the list around it.
+        if let Some(error) = self.file_errors.get(root) {
+            children.push(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(roles.status.warning)
+                    .child(format!("Could not list the checkout root: {error}"))
+                    .into_any_element(),
+            );
+            let rrepo = repo.clone();
+            let rcheckout = checkout.clone();
+            children.push(
+                Button::new("retry-list-root")
+                    .ghost()
+                    .small()
+                    .label("Retry")
+                    .accessibility_label("Retry listing the checkout root")
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        app.request_directory(
+                            rrepo.clone(),
+                            rcheckout.clone(),
+                            String::new(),
+                            window,
+                            cx,
+                        );
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if self.file_loading.contains(root) {
+            children.push(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(roles.text_muted)
+                    .child("Loading files…")
+                    .into_any_element(),
+            );
+        }
+        if self.file_entries.get(root).is_some_and(Vec::is_empty)
+            && !self.file_loading.contains(root)
+            && !self.file_errors.contains_key(root)
+        {
+            children.push(div().px_3().child("No files").into_any_element());
+        }
+        // What the opener said about a file of *this* checkout that would not
+        // open. It is drawn under the tree for the same reason the root's own
+        // failure is: a row that stayed where it was looks exactly like one that
+        // opened something, so the refusal is stated where the gesture was made.
+        for ((notice_checkout, path), error) in &self.external_notices {
+            if notice_checkout.as_str() != checkout_id {
+                continue;
+            }
+            let message = error.clone();
+            let dismiss = (notice_checkout.clone(), path.clone());
+            children.push(
+                div()
+                    .px_3()
+                    .py_1()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .text_color(roles.status.warning)
+                    .child(div().min_w_0().truncate().child(message))
+                    .child(
+                        Button::new(format!("dismiss-external-{path}"))
+                            .text()
+                            .cursor_default()
+                            .small()
+                            .label("Dismiss")
+                            .accessibility_label("Dismiss the message about this file")
+                            .on_click(cx.listener(move |app, _, _, _| {
+                                app.external_notices.remove(&dismiss);
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        children
+    }
+
+    pub(crate) fn files_inspector(
+        &mut self,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let roles = Roles::of(cx);
+        let Some(id) = self.navigation.active_checkout.as_deref() else {
+            return div().into_any_element();
+        };
+        let Some(checkout) = self.navigation.checkout(id).cloned() else {
+            return div().into_any_element();
+        };
+        let Some(repo) = self
+            .navigation
+            .repos
+            .iter()
+            .find(|repo| repo.checkouts.iter().any(|c| c.id == id))
+            .cloned()
+        else {
+            return div().into_any_element();
+        };
+        if checkout.is_missing || self.navigation.archived.contains(id) {
+            return div().into_any_element();
+        }
+        let checkout_id = id.to_owned();
+        // The panel's width is its slot's, not the width a drag last ended on:
+        // the group rescales its slots when the window resizes, and a panel that
+        // kept the remembered width would leave the rest of the slot unpainted.
+        let mut panel = div()
+            .id("inspector-panel")
+            .test_support()
+            .track_focus(&self.files_panel_focus)
+            .w_full()
+            .min_w_0()
+            .h_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(roles.surface)
+            .text_size(px(ROW_TEXT_PX));
+        // The panel's own edge is drawn only where the panel is beside the
+        // body: under the sidebar the divider between them is the group's
+        // own handle, and a border here would draw a second line beside it.
+        let layout = self.navigation.panel_layout;
+        if layout == PanelLayout::Side {
+            panel = panel.border_l_1().border_color(roles.border);
+        }
+        let files_tab = self.inspector_tab == InspectorTab::Files || repo.kind != RepoKind::Git;
+        panel = panel.child(self.files_tabs(&checkout_id, &repo, files_tab, layout, roles, cx));
+        if !files_tab {
+            return panel
+                .child(self.changes_body(&checkout_id, &repo, roles, cx))
+                .into_any_element();
         }
 
         if !self
@@ -1762,12 +2147,7 @@ impl TerminalWindow {
         {
             self.request_git_status(&checkout_id, cx);
         }
-        let selected = self.selected_file.get(&checkout_id).cloned();
-        let PreparedTree {
-            rows,
-            widest: content_width,
-            statuses,
-        } = prepare_tree(
+        let prepared = prepare_tree(
             &TreeSource {
                 checkout: &checkout_id,
                 entries: &self.file_entries,
@@ -1779,11 +2159,7 @@ impl TerminalWindow {
             &mut self.measured_widths,
             window,
         );
-        let total = rows.len();
         let weak = cx.weak_entity();
-        let stack_weak = weak.clone();
-        let repo_for = repo.clone();
-        let checkout_for = checkout.clone();
         let scroll = self.files_scroll.clone();
         // Before this frame's layout, the offset and bounds describe the previous
         // frame. Use that observation for the row window and sticky stack rather
@@ -1793,306 +2169,40 @@ impl TerminalWindow {
         // The stack is laid inside the tree's box and clipped by it, so what it may cover
         // is that box's height: the window's is taller, and a stack sized to it hides
         // more of the tree than it has room for.
-        let stacked = sticky_ancestors(&rows, top_row, stack_room(scroll.bounds().size.height));
-        let (drawn, above, below) = tree_window(total, top_row);
-        let list = div()
-            .id("files-tree")
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .overflow_scroll()
-            .track_scroll(&scroll)
-            .child(div().flex_none().h(px(above)))
-            .children(drawn.map(|index| {
-                match &rows[index] {
-                    TreeRow::Note {
-                        path,
-                        message,
-                        depth,
-                        ..
-                    } => note_row(
-                        path,
-                        message,
-                        *depth,
-                        px(content_width),
-                        (repo_for.clone(), checkout_for.clone()),
-                        weak.clone(),
-                        roles,
-                    ),
-                    TreeRow::Entry { entry, depth, .. } => {
-                        let path = entry.path.clone();
-                        let directory = entry.directory;
-                        let key = (checkout_for.id.clone(), path.clone());
-                        let open = self.expanded_files.contains(&key);
-                        let empty =
-                            directory && listed_directory_is_empty(&self.file_entries, &key);
-                        let FileStatus {
-                            marker,
-                            additions,
-                            deletions,
-                        } = status_of(statuses, &path);
-                        let (added, removed) = (additions, deletions);
-                        let selected = selected.as_deref() == Some(path.as_str());
-                        let weak = weak.clone();
-                        let repo = repo_for.clone();
-                        let checkout = checkout_for.clone();
-                        // A dotfile is quieted rather than recoloured: a colour of
-                        // its own would win over the one the row hands down.
-                        let quiet = entry.name.starts_with('.');
-                        row_chrome(
-                            div()
-                                .id(format!("file-row-{path}"))
-                                .group(format!("file-row-{path}"))
-                                .flex()
-                                .items_center()
-                                .relative()
-                                .min_w(px(content_width))
-                                .h(px(26.))
-                                .gap(px(7.))
-                                .pl(px(8. + *depth as f32 * 14.))
-                                .pr(px(8.))
-                                // The fold's slot, held at its width on a file so
-                                // a folder's glyph and a file's icon land on one
-                                // column and a name does not move under the
-                                // pointer.
-                                .child(
-                                    div()
-                                        .id(format!("file-slot-{path}"))
-                                        .test_support()
-                                        .flex_shrink_0()
-                                        .w(px(16.))
-                                        .h(px(16.))
-                                        .when(directory && !empty, |slot| {
-                                            slot.child(Icon::new(if open {
-                                                IconName::ChevronDown
-                                            } else {
-                                                IconName::ChevronRight
-                                            }))
-                                        }),
-                                )
-                                .child(file_icons::element(
-                                    format!("file-icon-{path}"),
-                                    &entry.name,
-                                    directory,
-                                    px(14.),
-                                    &roles,
-                                ))
-                                .child(
-                                    div()
-                                        .id(format!("file-name-{path}"))
-                                        .test_support()
-                                        .flex_1()
-                                        .whitespace_nowrap()
-                                        .text_color(if selected || directory {
-                                            roles.text
-                                        } else {
-                                            roles.text_muted
-                                        })
-                                        .group_hover(format!("file-row-{path}"), |style| {
-                                            style.text_color(roles.text)
-                                        })
-                                        .when(quiet, |name| name.opacity(0.72))
-                                        .child(entry.name.clone()),
-                                )
-                                // Legacy's order: the fold, the icon, the name,
-                                // then what Git did to it and what that cost.
-                                .when(!marker.is_empty(), |row| {
-                                    row.child(status_chip(&path, marker, roles))
-                                })
-                                .child(count_chips(&path, (added, removed), roles))
-                                .child(row_control(
-                                    format!("file-control:{path}"),
-                                    path.clone(),
-                                    Some(path.clone()),
-                                    selected,
-                                    (directory && !empty).then_some(open),
-                                    move |event, window, cx| {
-                                        let _ = weak.update(cx, |app, cx| {
-                                            // Ctrl on Linux and Windows, cmd on
-                                            // macOS: the modifier that means "open
-                                            // this somewhere else". It is the row's
-                                            // only other answer, and it never is both
-                                            // at once — a row that opened somewhere
-                                            // else and also changed this view would
-                                            // be answering a gesture nobody asked.
-                                            if opens_elsewhere(event) {
-                                                app.open_externally(
-                                                    repo.clone(),
-                                                    checkout.clone(),
-                                                    path.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                                return;
-                                            }
-                                            if directory {
-                                                if empty {
-                                                    return;
-                                                }
-                                                let key = (checkout.id.clone(), path.clone());
-                                                if !app.expanded_files.remove(&key) {
-                                                    app.expanded_files.insert(key.clone());
-                                                    if !app.file_entries.contains_key(&key)
-                                                        && !app.file_loading.contains(&key)
-                                                    {
-                                                        app.request_directory(
-                                                            repo.clone(),
-                                                            checkout.clone(),
-                                                            path.clone(),
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    }
-                                                } else {
-                                                    app.forget_subtree(&key);
-                                                }
-                                            } else {
-                                                app.selected_file
-                                                    .insert(checkout.id.clone(), path.clone());
-                                                app.request_document(
-                                                    repo.clone(),
-                                                    checkout.clone(),
-                                                    path.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            }
-                                            cx.notify();
-                                        });
-                                    },
-                                )),
-                            roles,
-                            selected,
-                        )
-                        .into_any_element()
-                    }
-                }
-            }))
-            .child(div().flex_none().h(px(below)));
+        let stacked = sticky_ancestors(
+            &prepared.rows,
+            top_row,
+            stack_room(scroll.bounds().size.height),
+        );
+        let list = self.files_tree_list(
+            &prepared,
+            top_row,
+            (&repo, &checkout),
+            weak.clone(),
+            &scroll,
+            roles,
+        );
         let root = (checkout_id.clone(), String::new());
         let mut body = div().flex_1().min_h_0().flex().flex_col();
         // The stack is drawn over the rows it names rather than above them, which is
         // what Legacy's negative margin buys in CSS and what a second child of the same
         // box buys here: the tree's geometry does not move when the stack appears.
-        let stacked_for = stacked
-            .iter()
-            .map(|ancestor| {
-                sticky_row(
-                    ancestor,
-                    &checkout_for.id,
-                    px(content_width),
-                    stack_weak.clone(),
-                    roles,
-                )
-            })
-            .collect::<Vec<_>>();
-        let has_stack = !stacked.is_empty();
-        body = body.child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .relative()
-                .overflow_hidden()
-                .py(px(4.))
-                .child(list.flex_1().min_h_0().w_full())
-                .when(has_stack, |tree| {
-                    tree.child(
-                        div()
-                            .id("file-stack")
-                            .test_support()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right_0()
-                            .flex()
-                            .flex_col()
-                            .bg(roles.surface)
-                            .children(stacked_for),
-                    )
-                }),
-        );
-        // The root's own state is drawn below the tree rather than in it: there is
-        // no directory row for a note to sit under. Everything a folder below the
-        // root has to say about itself is a row inside the list, where it can be
-        // scrolled to and cannot resize the list around it.
-        if let Some(error) = self.file_errors.get(&root) {
-            body = body.child(
-                div()
-                    .px_3()
-                    .py_1()
-                    .text_color(roles.status.warning)
-                    .child(format!("Could not list the checkout root: {error}")),
-            );
-            let rrepo = repo.clone();
-            let rcheckout = checkout.clone();
-            body = body.child(
-                Button::new("retry-list-root")
-                    .ghost()
-                    .small()
-                    .label("Retry")
-                    .accessibility_label("Retry listing the checkout root")
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        app.request_directory(
-                            rrepo.clone(),
-                            rcheckout.clone(),
-                            String::new(),
-                            window,
-                            cx,
-                        );
-                    })),
-            );
-        }
-        if self.file_loading.contains(&root) {
-            body = body.child(
-                div()
-                    .px_3()
-                    .py_1()
-                    .text_color(roles.text_muted)
-                    .child("Loading files…"),
-            );
-        }
-        if self.file_entries.get(&root).is_some_and(Vec::is_empty)
-            && !self.file_loading.contains(&root)
-            && !self.file_errors.contains_key(&root)
-        {
-            body = body.child(div().px_3().child("No files"));
-        }
-        // What the opener said about a file of *this* checkout that would not
-        // open. It is drawn under the tree for the same reason the root's own
-        // failure is: a row that stayed where it was looks exactly like one that
-        // opened something, so the refusal is stated where the gesture was made.
-        for ((notice_checkout, path), error) in &self.external_notices {
-            if notice_checkout != &checkout_id {
-                continue;
-            }
-            let message = error.clone();
-            let dismiss = (notice_checkout.clone(), path.clone());
-            body = body.child(
-                div()
-                    .px_3()
-                    .py_1()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .text_color(roles.status.warning)
-                    .child(div().min_w_0().truncate().child(message))
-                    .child(
-                        Button::new(format!("dismiss-external-{path}"))
-                            .text()
-                            .cursor_default()
-                            .small()
-                            .label("Dismiss")
-                            .accessibility_label("Dismiss the message about this file")
-                            .on_click(cx.listener(move |app, _, _, _| {
-                                app.external_notices.remove(&dismiss);
-                            })),
-                    ),
-            );
-        }
+        body = body.child(self.files_tree_section(
+            list,
+            &stacked,
+            &checkout.id,
+            prepared.widest,
+            weak,
+            roles,
+        ));
+        body = body.children(self.root_state_children(
+            &root,
+            &repo,
+            &checkout,
+            &checkout_id,
+            roles,
+            cx,
+        ));
         panel.child(body).into_any_element()
     }
 }
