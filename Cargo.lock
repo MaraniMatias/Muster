@@ -4567,7 +4567,7 @@ dependencies = [
 
 [[package]]
 name = "muster-core"
-version = "0.2.0"
+version = "1.8.2"
 dependencies = [
  "base64 0.23.1",
  "libc",
