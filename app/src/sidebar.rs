@@ -28,7 +28,7 @@ use gpui_kit::{
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, SharedString, StatefulInteractiveElement,
     Styled, TestSupportExt, Window,
 };
-use muster_core::workspace::RepoKind;
+use muster_core::workspace::{Checkout, Repo, RepoKind, Session};
 
 use crate::agent_watch::AgentRowState;
 use crate::app::{
@@ -797,8 +797,240 @@ impl TerminalWindow {
             .sidebar_drag
             .as_ref()
             .is_some_and(|drag| !drag.is_terminal());
+        let drag = (dragging, dragging_terminal, dragging_workdir);
         let drag_rows = Rc::new(RefCell::new(Vec::new()));
-        let drag_dispatcher = self.sidebar_drag.is_some().then(|| {
+        let drag_dispatcher = self.sidebar_drag_dispatcher_element(weak, drag_rows.clone());
+        let mut rows = Vec::<AnyElement>::new();
+        // The heading's name and path are one line of text, and one line of
+        // text has one baseline. The two boxes are aligned at the foot, and a
+        // smaller text's baseline sits nearer its own foot, so the path
+        // hangs below the name by the difference of the two. This is that
+        // difference, and it lifts the path back onto the name's baseline.
+        let path_lift =
+            baseline_from_bottom(window, HEADING_NAME_SIZE, gpui_kit::FontWeight::MEDIUM)
+                - baseline_from_bottom(window, HEADING_PATH_SIZE, gpui_kit::FontWeight::NORMAL);
+        // The boundary the carried workdir lands on: the number of workdirs
+        // that stay above it, in the panel's order as it is drawn.
+        let insertion = match self
+            .sidebar_drag
+            .as_ref()
+            .and_then(|drag| drag.target.as_ref())
+        {
+            Some(SidebarDropTarget::Workdir { boundary }) => Some(*boundary),
+            _ => None,
+        };
+        let layout = (path_lift, insertion);
+        for (repo_index, repo) in self.navigation.repos.iter().enumerate() {
+            rows.push(self.repo_heading_row(
+                window,
+                cx,
+                (repo, repo_index),
+                drag_rows.clone(),
+                layout,
+                drag,
+            ));
+            if self.navigation.folded_repos.contains(&repo.id) {
+                rows.push(div().h(px(8.)).into_any_element());
+                continue;
+            }
+            for checkout in &repo.checkouts {
+                if self.navigation.archived.contains(&checkout.id) {
+                    continue;
+                }
+                let id = checkout.id.clone();
+                let title = checkout_title(repo, checkout);
+                let folded = self.navigation.folded_checkouts.contains(&id);
+                let row = self.workdir_row(window, cx, repo, checkout, drag_rows.clone(), drag);
+                let folded_append_marker = folded
+                    && self.sidebar_drag.as_ref().is_some_and(|drag| {
+                        drag.started
+                            && drag.target.as_ref().is_some_and(|target| {
+                                matches!(target, SidebarDropTarget::Terminal { checkout_id, index }
+                                if checkout_id == &id
+                                    && *index
+                                        == self.sidebar_drop_slot(
+                                            &checkout.id,
+                                            checkout.sessions.len(),
+                                        ))
+                            })
+                    });
+                if folded || (checkout.is_missing && checkout.sessions.is_empty()) {
+                    rows.push(row);
+                    if folded_append_marker
+                        && let Some(SidebarDropTarget::Terminal { checkout_id, index }) = self
+                            .sidebar_drag
+                            .as_ref()
+                            .and_then(|drag| drag.target.clone())
+                    {
+                        rows.push(sidebar_drop_marker(
+                            cx,
+                            checkout_id,
+                            index,
+                            drag_rows.clone(),
+                        ));
+                    }
+                    continue;
+                }
+                let mut checkout_children = Vec::<AnyElement>::new();
+                // What the centre pane is showing, if it is showing one of this
+                // window's items. It is one question asked once per workdir: a
+                // row is drawn under the workdir that owns it, and the pane only
+                // shows what its own active workdir is looking at.
+                let open_is_shown = self.shown_item().is_some();
+                // The view on screen is a row of its own, so the terminal rows
+                // give the selection up to it: a terminal left marked while a
+                // file is being read says the pane is somewhere else.
+                let view_is_shown = self.shows_pinned_view();
+                for (session_index, session) in checkout.sessions.iter().enumerate() {
+                    let Some(session_row) = self.session_row(
+                        window,
+                        cx,
+                        checkout,
+                        (session, session_index),
+                        drag_rows.clone(),
+                        (open_is_shown, view_is_shown),
+                    ) else {
+                        continue;
+                    };
+                    if checkout.is_missing {
+                        checkout_children.push(session_row);
+                        continue;
+                    }
+                    let marker_before = self.sidebar_drag.as_ref().is_some_and(|drag| {
+                        drag.started
+                            && !drag.carries_terminal(&session.id)
+                            && drag.target.as_ref().is_some_and(|target| {
+                                matches!(target, SidebarDropTarget::Terminal { checkout_id, index }
+                                    if checkout_id == &checkout.id
+                                        && *index
+                                            == self.sidebar_drop_slot(&checkout.id, session_index))
+                            })
+                    });
+                    if marker_before
+                        && let Some(SidebarDropTarget::Terminal { checkout_id, index }) = self
+                            .sidebar_drag
+                            .as_ref()
+                            .and_then(|drag| drag.target.clone())
+                    {
+                        checkout_children.push(sidebar_drop_marker(
+                            cx,
+                            checkout_id,
+                            index,
+                            drag_rows.clone(),
+                        ));
+                    }
+                    checkout_children.push(session_row);
+                }
+                // An external removal leaves live sessions behind. Keep them
+                // reachable without offering actions on the missing directory.
+                if checkout.is_missing {
+                    rows.push(Self::workdir_group(
+                        cx,
+                        &checkout.id,
+                        row,
+                        checkout_children,
+                        None,
+                    ));
+                    continue;
+                }
+                // The work this workdir is in the middle of, named in the workdir
+                // it belongs to: what is being typed here, and what is being
+                // reviewed here. Nothing else is a row — a file somebody only
+                // read is not unfinished work, and the row above says which
+                // file the pane is on.
+                let items = self.items_in(&id);
+                // The view the centre pane is on, when it is not showing a
+                // terminal: a file being read, or a change being read. It is
+                // one row however many files were clicked through, because the
+                // pane shows one thing at a time, and it is the row that says
+                // the pane is not on a terminal.
+                if let Some(view_row) =
+                    self.view_row(window, cx, &id, &title, &items, view_is_shown)
+                {
+                    checkout_children.push(view_row);
+                }
+                for item in items {
+                    checkout_children.push(self.item_row(window, cx, item, &title));
+                }
+                for _ in self
+                    .navigation
+                    .pending
+                    .iter()
+                    .filter(|(_, pending)| *pending == &checkout.id)
+                {
+                    checkout_children.push(Self::pending_row(cx, &id, &title));
+                }
+                let append_marker = self.sidebar_drag.as_ref().is_some_and(|drag| {
+                    drag.started
+                        && drag.target.as_ref().is_some_and(|target| {
+                            matches!(target, SidebarDropTarget::Terminal { checkout_id, index }
+                            if checkout_id == &checkout.id
+                                && *index
+                                    == self.sidebar_drop_slot(
+                                        &checkout.id,
+                                        checkout.sessions.len(),
+                                    ))
+                        })
+                });
+                if append_marker
+                    && let Some(SidebarDropTarget::Terminal { checkout_id, index }) = self
+                        .sidebar_drag
+                        .as_ref()
+                        .and_then(|drag| drag.target.clone())
+                {
+                    checkout_children.push(sidebar_drop_marker(
+                        cx,
+                        checkout_id,
+                        index,
+                        drag_rows.clone(),
+                    ));
+                }
+                // Centred across the panel rather than on the terminal rows'
+                // glyph axis: it is the one row in a group that is not about one
+                // terminal, so it reads as the group's last line instead of as
+                // another terminal.
+                let new_terminal_row =
+                    Self::new_terminal_row(cx, checkout, &title, drag_rows.clone(), drag);
+                rows.push(Self::workdir_group(
+                    cx,
+                    &checkout.id,
+                    row,
+                    checkout_children,
+                    Some(new_terminal_row),
+                ));
+            }
+            rows.push(div().h(px(8.)).into_any_element());
+        }
+        // The last boundary is below the last workdir, and there is no
+        // heading there to draw the line on: the line is the end of the panel.
+        if insertion == Some(self.navigation.repos.len()) {
+            rows.push(div().h(px(2.)).w_full().bg(roles.accent).into_any_element());
+        }
+        if rows.is_empty() {
+            rows.push(
+                div()
+                    .id("sidebar-empty")
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p_6()
+                    .text_center()
+                    .text_color(roles.text_muted)
+                    .child("Your opened folders will appear here. Use Open directory below to add one.")
+                    .into_any_element(),
+            );
+        }
+        let ghost = self.sidebar_drag_ghost();
+        self.sidebar_panel(cx, rows, drag_dispatcher, ghost, dragging)
+    }
+
+    fn sidebar_drag_dispatcher_element(
+        &self,
+        weak: gpui_kit::WeakEntity<Self>,
+        drag_rows: Rc<RefCell<Vec<SidebarRowBounds>>>,
+    ) -> Option<AnyElement> {
+        self.sidebar_drag.is_some().then(|| {
             let move_view = weak.clone();
             let move_rows = drag_rows.clone();
             let up_view = weak.clone();
@@ -856,1407 +1088,1299 @@ impl TerminalWindow {
                     });
                 }
             })
+        })
+    }
+
+    fn repo_heading_row(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        repo: (&Repo, usize),
+        drag_rows: Rc<RefCell<Vec<SidebarRowBounds>>>,
+        layout: (f32, Option<usize>),
+        drag: (bool, bool, bool),
+    ) -> AnyElement {
+        let roles = Roles::of(cx);
+        let weak = cx.weak_entity();
+        let (path_lift, insertion) = layout;
+        let (dragging, _, dragging_workdir) = drag;
+        let (repo, repo_index) = repo;
+        let id = repo.id.clone();
+        let folded = self.navigation.folded_repos.contains(&id);
+        let toggle_id = id.clone();
+        let drag_id = id.clone();
+        let has_menu = (repo.kind == RepoKind::Git
+            && repo
+                .checkouts
+                .iter()
+                .any(|checkout| checkout.is_primary && !checkout.is_missing))
+            || !repo
+                .checkouts
+                .iter()
+                .any(|checkout| self.navigation.home.as_deref() == Some(&checkout.id));
+        // The workdir the gesture is carrying: it is still on the panel
+        // while it is held, and it is dimmed until it is put down.
+        let carried = self.sidebar_drag.as_ref().is_some_and(|drag| {
+            drag.started
+                && matches!(&drag.kind, SidebarDragKind::Workdir { repo_id } if repo_id == &id)
         });
-        let mut rows = Vec::<AnyElement>::new();
-        // The heading's name and path are one line of text, and one line of
-        // text has one baseline. The two boxes are aligned at the foot, and a
-        // smaller text's baseline sits nearer its own foot, so the path
-        // hangs below the name by the difference of the two. This is that
-        // difference, and it lifts the path back onto the name's baseline.
-        let path_lift =
-            baseline_from_bottom(window, HEADING_NAME_SIZE, gpui_kit::FontWeight::MEDIUM)
-                - baseline_from_bottom(window, HEADING_PATH_SIZE, gpui_kit::FontWeight::NORMAL);
-        // The boundary the carried workdir lands on: the number of workdirs
-        // that stay above it, in the panel's order as it is drawn.
-        let insertion = match self
+        let heading = div()
+            .id(SharedString::from(format!("heading-{id}")))
+            .group(SharedString::from(format!("repo-heading-{id}")))
+            .relative()
+            .flex()
+            .items_end()
+            .w_full()
+            .hover(|style| style.bg(roles.hover))
+            .pl(px(10.))
+            .pr(px(8.))
+            .pt(px(8.))
+            .pb(px(4.))
+            // The workdir that is being carried is still on the panel, and
+            // it is dimmed while it is held.
+            .when(carried, |heading| heading.opacity(0.42))
+            // The line is the boundary the workdir lands on, and it is the
+            // top of the workdir that moves down.
+            .when(insertion == Some(repo_index), |heading| {
+                heading.child(
+                    div()
+                        .absolute()
+                        .left(px(0.))
+                        .right(px(0.))
+                        .top_0()
+                        .h(px(2.))
+                        .bg(roles.accent),
+                )
+            })
+            .when(dragging_workdir, |heading| {
+                heading.child(sidebar_drag_geometry(
+                    SidebarDropRegion::Workdir { index: repo_index },
+                    drag_rows.clone(),
+                ))
+            })
+            .child(
+                Button::new(SharedString::from(format!("fold-repo-{id}")))
+                    .text()
+                    // The toolkit's text variant asks for a pointing hand,
+                    // which is for links. This is a command.
+                    .cursor_default()
+                    .absolute()
+                    .left(px(10.))
+                    .right(px(if has_menu { 36. } else { 8. }))
+                    .top_0()
+                    .bottom_0()
+                    .p_0()
+                    .when(dragging, |button| {
+                        button.cursor(gpui_kit::CursorStyle::ClosedHand)
+                    })
+                    .aria_expanded(!folded)
+                    .resting_tooltip(repo.root.clone())
+                    .accessibility_label(format!(
+                        "{} repository {} — {}",
+                        if folded { "Expand" } else { "Collapse" },
+                        repo.name,
+                        repo.root
+                    ))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener({
+                            let drag_id = drag_id.clone();
+                            move |app, event: &MouseDownEvent, _, cx| {
+                                app.begin_workdir_drag(&drag_id, event.position, cx);
+                            }
+                        }),
+                    )
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        // A row that was picked up and put down is not a
+                        // row that was folded.
+                        if app.suppress_sidebar_click {
+                            app.suppress_sidebar_click = false;
+                            return;
+                        }
+                        toggle(&mut app.navigation.folded_repos, &toggle_id);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("heading-content-{id}")))
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .justify_start()
+                    // Bottom, not baseline: the flex engine is handed no
+                    // baseline to align, so `items_baseline` degrades to the
+                    // top, and a 14px name and an 11px path each sit half
+                    // their own leading below the line they share. The two
+                    // boxes are aligned at the foot here, and the path's own
+                    // margin is what puts its baseline on the name's.
+                    .items_end()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("repo-name-{id}")))
+                            .test_support()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            // One line, always: a name that does not fit is
+                            // cut with an ellipsis, never wrapped onto a
+                            // second line that spills out of the row.
+                            .whitespace_nowrap()
+                            .text_size(px(HEADING_NAME_SIZE))
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .child(repo.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("repo-path-{id}")))
+                            .test_support()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_size(px(HEADING_PATH_SIZE))
+                            .text_color(roles.text_muted)
+                            // Onto the name's baseline, which the foot of
+                            // this box is not: the path is smaller, and a
+                            // smaller text's baseline is nearer its own
+                            // foot. See `path_lift`.
+                            .mb(px(path_lift))
+                            .child(sidebar_repo_path(
+                                window,
+                                &repo.root,
+                                &repo.name,
+                                self.navigation.sidebar_width,
+                                has_menu,
+                            )),
+                    ),
+            )
+            .when(has_menu, |heading| {
+                let menu_id = id.clone();
+                let menu_view = weak.clone();
+                heading.child(
+                    div()
+                        .absolute()
+                        .right(px(8.))
+                        .top(px(8.))
+                        .w(px(20.))
+                        .h(px(20.))
+                        // The trigger stays lit while its menu is open, on the
+                        // surface the button paints rather than on the
+                        // button: a hover refines after the rest style and
+                        // would paint the trigger's own transparent hover
+                        // back over it.
+                        .when(self.open_repo_menu.as_deref() == Some(&id), |trigger| {
+                            trigger.bg(roles.hover)
+                        })
+                        .child(
+                            Button::new(SharedString::from(format!("actions-{id}")))
+                                .text()
+                                .cursor_default()
+                                .text_color(sidebar_faint_ink(cx))
+                                .opacity(if self.open_repo_menu.as_deref() == Some(&id) {
+                                    1.
+                                } else {
+                                    0.
+                                })
+                                .group_hover(
+                                    SharedString::from(format!("repo-heading-{id}")),
+                                    |style| style.opacity(1.),
+                                )
+                                .focus(|style| style.opacity(1.))
+                                .h(px(20.))
+                                .w(px(20.))
+                                .p_0()
+                                .when(dragging, |button| {
+                                    button.cursor(gpui_kit::CursorStyle::ClosedHand)
+                                })
+                                .icon(Icon::new(IconName::Ellipsis).size(px(14.)))
+                                .accessibility_label(format!("Actions for {}", repo.name))
+                                .dropdown_menu(self.repo_menu(id.clone(), weak.clone()))
+                                .on_open_change(move |open, _, cx| {
+                                    let _ = menu_view.update(cx, |app, cx| {
+                                        if *open {
+                                            app.open_repo_menu = Some(menu_id.clone());
+                                        } else if app.open_repo_menu.as_deref() == Some(&menu_id) {
+                                            app.open_repo_menu = None;
+                                        }
+                                        cx.notify();
+                                    });
+                                }),
+                        ),
+                )
+            });
+        if has_menu {
+            heading
+                .context_menu(self.repo_menu(id, weak.clone()))
+                .into_any_element()
+        } else {
+            heading.into_any_element()
+        }
+    }
+
+    fn workdir_row(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        repo: &Repo,
+        checkout: &Checkout,
+        drag_rows: Rc<RefCell<Vec<SidebarRowBounds>>>,
+        drag: (bool, bool, bool),
+    ) -> AnyElement {
+        let roles = Roles::of(cx);
+        let (dragging, dragging_terminal, _) = drag;
+        let title = checkout_title(repo, checkout);
+        let folded = self.navigation.folded_checkouts.contains(&checkout.id);
+        let id = checkout.id.clone();
+        let fold_id = id.clone();
+        let select_id = id.clone();
+        let selected = self.navigation.active_checkout.as_deref() == Some(&id)
+            && self.navigation.active_session.is_none()
+            // The workdir row stands in for "this is what the pane is
+            // showing", which it can only be when nothing inside it is:
+            // with an open item the item's own row wears the selection,
+            // and so does the row that names the view on screen.
+            && self.shown_item().is_none()
+            && !self.shows_pinned_view();
+        let has_close = repo.kind == RepoKind::Git
+            && !checkout.is_primary
+            && self.navigation.home.as_deref() != Some(&id);
+        let line_slot = Self::line_slot(self.diff_totals.get(&id));
+        let figures_width = line_slot.map_or(0., |(added, removed)| {
+            let text = match (added > 0, removed > 0) {
+                (true, true) => format!("+{added} −{removed}"),
+                (true, false) => format!("+{added}"),
+                _ => format!("−{removed}"),
+            };
+            sidebar_text_width(window, &text, 11.).as_f32()
+        });
+        let name = sidebar_name(
+            window,
+            &title,
+            self.navigation.sidebar_width - 57. - figures_width - if has_close { 28. } else { 0. },
+        );
+        let icon = if checkout.is_missing {
+            IconName::FolderX
+        } else if self.navigation.home.as_deref() == Some(&id) {
+            IconName::House
+        } else if repo.kind == RepoKind::Plain {
+            IconName::Folder
+        } else if checkout.is_primary {
+            IconName::FolderGit2
+        } else {
+            IconName::GitBranch
+        };
+        let row_group = SharedString::from(format!("checkout-row-{id}"));
+        let (row_focus, row_focused) = sidebar_row_focus(window, cx, &id);
+        let mut row = div()
+            .id(row_group.clone())
+            .track_focus(&row_focus)
+            .group(row_group.clone())
+            .flex()
+            .items_center()
+            .relative()
+            .h(px(26.))
+            .gap(px(7.))
+            .px(px(8.))
+            .when(
+                !dragging && checkout.is_missing,
+                |row| row.cursor(gpui_kit::CursorStyle::OperationNotAllowed),
+            )
+            // Hover refines after the rest style, so a selected row
+            // answers the pointer with its own state instead of the
+            // plain one and stays legible as the open row.
+            .hover(|style| style.bg(roles.row_hover(selected)))
+            .when(selected, |row| row.bg(roles.row_rest(true)))
+            .on_click(cx.listener({
+                let row_select_id = select_id.clone();
+                move |app, _, window, cx| app.select_checkout_row(&row_select_id, window, cx)
+            }))
+            .child(
+                Button::new(SharedString::from(format!("fold-checkout-{id}")))
+                    .text()
+                    .cursor_default()
+                    .text_color(sidebar_faint_ink(cx))
+                    .small()
+                    .compact()
+                    .h(px(26.))
+                    .w(px(16.))
+                    .ml(px(-4.))
+                    .p_0()
+                    .when(dragging, |button| button.cursor(gpui_kit::CursorStyle::ClosedHand))
+                    .text_color(roles.text_muted)
+                    .icon(
+                        Icon::new(if folded {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .size(px(14.)),
+                    )
+                    .aria_expanded(!folded)
+                    .accessibility_label(format!(
+                        "{} {title}",
+                        if folded { "Expand" } else { "Collapse" }
+                    ))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        cx.stop_propagation();
+                        toggle(&mut app.navigation.folded_checkouts, &fold_id);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new(SharedString::from(format!("select-checkout-{id}")))
+                    .text()
+                    .cursor_default()
+                    .absolute()
+                    .left(px(27.))
+                    .top(px(0.))
+                    .bottom(px(0.))
+                    .right(px(8.))
+                    .p_0()
+                    .aria_selected(selected)
+                    .accessibility_label(if checkout.is_missing {
+                        format!("Unavailable worktree {title}")
+                    } else {
+                        format!("Select worktree {title}")
+                    })
+                    .resting_tooltip(format!("{title} — {}", checkout.path))
+                    .disabled(checkout.is_missing)
+                    .when(dragging && !checkout.is_missing, |button| button.cursor(gpui_kit::CursorStyle::ClosedHand))
+                    .when(checkout.is_missing, |button| button.cursor(gpui_kit::CursorStyle::OperationNotAllowed))
+                    .on_click(cx.listener({
+                        let click_id = select_id.clone();
+                        move |app, _, window, cx| {
+                            cx.stop_propagation();
+                            app.select_checkout_row(&click_id, window, cx);
+                        }
+                    })),
+            )
+            .child(Icon::new(icon).size(px(14.)).text_color(if checkout.is_missing {
+                roles.text_disabled
+            } else {
+                roles.text_muted
+            }))
+            .child(
+                div()
+                    .id(SharedString::from(format!("checkout-name-{id}")))
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    // One line, always: the pointer on the row takes
+                    // the room the figures and the close button need,
+                    // and a name that no longer fits is cut with an
+                    // ellipsis rather than wrapped onto a second line
+                    // that spills out of the row and over the one
+                    // below it.
+                    .whitespace_nowrap()
+                    .when(checkout.is_missing, |label| {
+                        label.text_color(roles.text_disabled)
+                    })
+                    .child(name),
+            )
+            .when(repo.kind == RepoKind::Git && !checkout.is_missing, |row| {
+                match Self::line_slot(self.diff_totals.get(&id)) {
+                    Some((added, removed)) => row.child(
+                        div()
+                            .id(SharedString::from(format!("diff-{id}")))
+                            .on_mouse_down(gpui_kit::MouseButton::Left, cx.listener({ let id=id.clone(); move |app,_,window,cx| { cx.stop_propagation(); app.select_checkout_row(&id, window, cx); } }))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .text_size(px(11.))
+                            .when(has_close && row_focused, |slot| slot.mr(px(28.)))
+                            .when(has_close, |slot| slot.group_hover(row_group.clone(), |style| style.mr(px(28.))))
+                            // At rest the slot holds a bare `+`/`−`, which says the row
+                            // has changes in the width this panel has ever reserved for
+                            // it. The figures are one pointer away.
+                            .when(added > 0, |slot| {
+                                slot.child(
+                                    div()
+                                        .id(SharedString::from(format!("diff-mark-add-{id}")))
+                                        .test_support()
+                                        .text_color(roles.status.added)
+                                        .when(row_focused, |mark| mark.w(px(0.)))
+                                        .overflow_hidden()
+                                        .group_hover(row_group.clone(), |style| {
+                                        style.w(px(0.))
+                                    })
+                                        .child("+"),
+                                )
+                            })
+                            .when(removed > 0, |slot| {
+                                slot.child(
+                                    div()
+                                        .id(SharedString::from(format!("diff-mark-del-{id}")))
+                                        .test_support()
+                                        .text_color(roles.status.removed)
+                                        .when(row_focused, |mark| mark.w(px(0.)))
+                                        .overflow_hidden()
+                                        .group_hover(row_group.clone(), |style| {
+                                            style.w(px(0.))
+                                        })
+                                        .child("\u{2212}"),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("diff-figures-{id}")))
+                                    .test_support()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .w(if row_focused { Length::Auto } else { px(0.).into() })
+                                    .group_hover(row_group.clone(), |style| {
+                                        style.w(Length::Auto).ml(px(5.))
+                                    })
+                                    .when(added > 0, |figures| {
+                                        figures.child(
+                                            div()
+                                                .text_color(roles.status.added)
+                                                .child(format!("+{added}")),
+                                        )
+                                    })
+                                    .when(removed > 0, |figures| {
+                                        figures.child(
+                                            div()
+                                                .text_color(roles.status.removed)
+                                                .child(format!("\u{2212}{removed}")),
+                                        )
+                                    }),
+                            ),
+                    ),
+                    None => row,
+                }
+            })
+            .when(checkout.is_missing, |row| {
+                row.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(roles.status.danger)
+                        .when(has_close && row_focused, |note| note.mr(px(28.)))
+                        .when(has_close, |note| note.group_hover(row_group.clone(), |style| style.mr(px(28.))))
+                        .child("Directory missing"),
+                )
+            })
+            .when(has_close && checkout.is_missing, |row| {
+                let dismiss_id = id.clone();
+                row.child(
+                    Button::new(SharedString::from(format!("dismiss-missing-{id}")))
+                        .ghost()
+                        .when(dragging, |button| button.cursor(gpui_kit::CursorStyle::ClosedHand))
+                        .absolute()
+                        .right(px(8.))
+                        .top(px(3.))
+                        .h(px(20.))
+                        .w(px(20.))
+                        .p_0()
+                        .opacity(if row_focused { 1. } else { 0. })
+                        .group_hover(row_group.clone(), |style| style.opacity(1.))
+                        .focus(|style| style.opacity(1.))
+                        .icon(Icon::new(IconName::X).size(px(14.)))
+                        .accessibility_label(format!(
+                            "Dismiss missing checkout {title}; no files are deleted; Git metadata and branch are retained"
+                        ))
+                        .resting_tooltip(
+                            "Remove this missing checkout from the panel; it cannot be restored here. No files are deleted, and Git metadata and branch are retained",
+                        )
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            cx.stop_propagation();
+                            app.request_dismiss_missing_checkout(&dismiss_id, window, cx)
+                        })),
+                )
+            })
+            .when(
+                has_close && !checkout.is_missing,
+                |row| {
+                    let actions_id = id.clone();
+                    let actions_repo_id = repo.id.clone();
+                    // The contextual lifecycle dialog names both reversible archive
+                    // and destructive deletion; no row action deletes immediately.
+                    row.child(
+                        Button::new(SharedString::from(format!("worktree-actions-{id}")))
+                            .ghost()
+                            .when(dragging, |button| button.cursor(gpui_kit::CursorStyle::ClosedHand))
+                            .absolute()
+                            .right(px(8.))
+                            .top(px(3.))
+                            .h(px(20.))
+                            .w(px(20.))
+                            .p_0()
+                            .opacity(if row_focused { 1. } else { 0. })
+                            .group_hover(row_group.clone(), |style| style.opacity(1.))
+                            .focus(|style| style.opacity(1.))
+                            .icon(Icon::new(IconName::X).size(px(14.)))
+                            .accessibility_label(format!(
+                                "Archive or delete worktree {title}"
+                            ))
+                            .resting_tooltip("Archive or delete worktree")
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                cx.stop_propagation();
+                                app.open_worktree_removal_dialog(
+                                    &actions_repo_id,
+                                    &actions_id,
+                                    window,
+                                    cx,
+                                )
+                            })),
+                    )
+                },
+            );
+        row = row.when(
+            self.sidebar_drag.as_ref().is_some_and(|drag| {
+                drag.started
+                    && drag.target.as_ref().is_some_and(|target| {
+                        matches!(target, SidebarDropTarget::Terminal { checkout_id, .. }
+                                if checkout_id == &id)
+                    })
+            }),
+            |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .left(px(0.))
+                        .top(px(0.))
+                        .bottom(px(0.))
+                        .w(px(2.))
+                        .bg(roles.accent),
+                )
+            },
+        );
+        if !checkout.is_missing && dragging_terminal {
+            row = row.child(sidebar_drag_geometry(
+                SidebarDropRegion::Append {
+                    checkout_id: id.clone(),
+                    index: checkout.sessions.len(),
+                },
+                drag_rows.clone(),
+            ));
+        }
+        row.into_any_element()
+    }
+
+    fn workdir_group(
+        cx: &App,
+        checkout_id: &str,
+        checkout_row: AnyElement,
+        children: Vec<AnyElement>,
+        new_terminal_row: Option<AnyElement>,
+    ) -> AnyElement {
+        let roles = Roles::of(cx);
+        let group = SharedString::from(format!("checkout-children-{checkout_id}"));
+        let guide = div()
+            .ml(px(14.))
+            .border_l_1()
+            .border_color(roles.surface)
+            .group_hover(group.clone(), |style| style.border_color(roles.border))
+            .children(children);
+        div()
+            .group(group)
+            .flex()
+            .flex_col()
+            .w_full()
+            .child(checkout_row)
+            .child(guide)
+            .children(new_terminal_row)
+            .into_any_element()
+    }
+
+    fn session_row(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        checkout: &Checkout,
+        session: (&Session, usize),
+        drag_rows: Rc<RefCell<Vec<SidebarRowBounds>>>,
+        shown: (bool, bool),
+    ) -> Option<AnyElement> {
+        let (session, session_index) = session;
+        let (open_is_shown, view_is_shown) = shown;
+        let roles = Roles::of(cx);
+        let weak = cx.weak_entity();
+        let dragging = self.sidebar_drag.as_ref().is_some_and(|drag| drag.started);
+        let dragging_terminal = self
             .sidebar_drag
             .as_ref()
-            .and_then(|drag| drag.target.as_ref())
-        {
-            Some(SidebarDropTarget::Workdir { boundary }) => Some(*boundary),
-            _ => None,
+            .is_some_and(|drag| drag.is_terminal());
+        let terminal = self.terminals.get(&session.id)?;
+        let status = terminal.shell.session.status();
+        // The title alone: a full snapshot would build the whole
+        // visible grid to read one string the grid already holds.
+        let title = session_title(
+            &session.name,
+            status.foreground.app.as_deref(),
+            terminal.shell.session.title().as_deref(),
+        );
+        // A file or a change set is what the pane is showing, so a
+        // terminal does not wear the selection with it: one open
+        // item leaves one row reading as open, and the session that
+        // still holds its shell is not what this window is looking at.
+        let selected = self.navigation.active_session.as_deref() == Some(&session.id)
+            && !open_is_shown
+            && !view_is_shown;
+        let busy = status.foreground.running;
+        let unknown = status.poll_error.is_some() || status.shell == ShellState::Unknown;
+        let program = crate::navigation::foreground_program(status.foreground.app.as_deref());
+        let agent = program == Some(ForegroundProgram::OpenCode);
+        // What the terminal itself reported about the session it is
+        // showing, and what the service says about that session.
+        // The report comes first: it is about this terminal, and it
+        // names the session, which the title alone can only guess.
+        let reported = status.opencode.as_ref();
+        let agent_state = agent.then(|| {
+            self.opencode_row_state(
+                &session.checkout_id,
+                terminal.shell.session.title().as_deref(),
+                reported,
+            )
+        });
+        // The agent's name and how long ago the service last touched the
+        // session, in the row's trailing slot.
+        let agent_suffix = agent_state.as_ref().and_then(|state| {
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(label) = state.label.as_ref() {
+                parts.push(label.clone());
+            }
+            let elapsed = crate::agent_watch::elapsed_label(state.elapsed);
+            if !elapsed.is_empty() {
+                parts.push(elapsed);
+            }
+            (!parts.is_empty()).then(|| parts.join(" · "))
+        });
+        // The trailing slot takes its room from the name, so a long name
+        // is cut rather than pushed under the slot.
+        let name_room = (self.navigation.sidebar_width
+            - 73.
+            - agent_suffix.as_ref().map_or(0., |suffix| {
+                sidebar_text_width(window, suffix, 10.).as_f32() + 10.
+            }))
+        .max(24.);
+        // Pi's own state, read only while Pi is what is in front of
+        // the shell: a report left over from a process that is gone
+        // is not a report about this row.
+        let pi = program == Some(ForegroundProgram::Pi);
+        let pi_task = pi.then_some(status.pi_task).flatten();
+        let pi_state = pi_row_state(pi_task);
+        let pi_note = pi_state.note;
+        let failed = !agent
+            && !pi
+            && matches!(status.shell, ShellState::Running)
+            && terminal
+                .shell
+                .session
+                .last_command_exit()
+                .is_some_and(|code| code != 0);
+        let id = session.id.clone();
+        let click_id = id.clone();
+        let drag_id = id.clone();
+        let close_id = id.clone();
+        let row_click_id = id.clone();
+        // The state, in the words the row is read out in. The colour
+        // and the glyph say the same thing, and a colour is not
+        // something a screen reader reads.
+        let state_note: &str = if unknown {
+            "state unavailable"
+        } else if failed {
+            "last command failed"
+        } else if matches!(status.shell, ShellState::Exited { .. }) {
+            "shell exited"
+        } else if !pi_note.is_empty() {
+            // What Pi is doing. A blocked turn says nothing here:
+            // the panel has no shape for a question this program
+            // asked, so the row stays neutral.
+            pi_note
+        } else if let Some(state) = agent_state.as_ref() {
+            state.note.as_str()
+        } else if busy {
+            "process running"
+        } else {
+            "idle"
         };
-        for (repo_index, repo) in self.navigation.repos.iter().enumerate() {
-            let id = repo.id.clone();
-            let folded = self.navigation.folded_repos.contains(&id);
-            let toggle_id = id.clone();
-            let drag_id = id.clone();
-            let has_menu = (repo.kind == RepoKind::Git
-                && repo
-                    .checkouts
-                    .iter()
-                    .any(|checkout| checkout.is_primary && !checkout.is_missing))
-                || !repo
-                    .checkouts
-                    .iter()
-                    .any(|checkout| self.navigation.home.as_deref() == Some(&checkout.id));
-            // The workdir the gesture is carrying: it is still on the panel
-            // while it is held, and it is dimmed until it is put down.
-            let carried = self.sidebar_drag.as_ref().is_some_and(|drag| {
-                drag.started
-                    && matches!(&drag.kind, SidebarDragKind::Workdir { repo_id } if repo_id == &id)
-            });
-            let heading = div()
-                .id(SharedString::from(format!("heading-{id}")))
-                .group(SharedString::from(format!("repo-heading-{id}")))
-                .relative()
+        let state_label = session_row_label(&title, agent_suffix.as_deref(), state_note);
+        let closing = self.closing_sessions.contains(&id);
+        let renaming = self.editing.as_ref().is_some_and(|edit| edit.id == id);
+        let row_clickable = !closing && !renaming;
+        let directory_available = !checkout.is_missing;
+        let content = if let Some(editing) = self.editing.as_ref().filter(|edit| edit.id == id) {
+            div()
                 .flex()
-                .items_end()
+                .items_center()
+                .gap(px(7.))
+                .h(px(26.))
                 .w_full()
-                .hover(|style| style.bg(roles.hover))
-                .pl(px(10.))
-                .pr(px(8.))
-                .pt(px(8.))
-                .pb(px(4.))
-                // The workdir that is being carried is still on the panel, and
-                // it is dimmed while it is held.
-                .when(carried, |heading| heading.opacity(0.42))
-                // The line is the boundary the workdir lands on, and it is the
-                // top of the workdir that moves down.
-                .when(insertion == Some(repo_index), |heading| {
-                    heading.child(
-                        div()
-                            .absolute()
-                            .left(px(0.))
-                            .right(px(0.))
-                            .top_0()
-                            .h(px(2.))
-                            .bg(roles.accent),
-                    )
-                })
-                .when(dragging_workdir, |heading| {
-                    heading.child(sidebar_drag_geometry(
-                        SidebarDropRegion::Workdir { index: repo_index },
-                        drag_rows.clone(),
-                    ))
+                .child(program.map_or_else(
+                    || {
+                        Icon::new(IconName::SquareTerminal)
+                            .size(px(14.))
+                            .text_color(roles.text_muted)
+                            .into_any_element()
+                    },
+                    |program| foreground_program_icon(program, px(14.), roles.text_muted),
+                ))
+                .child(
+                    Input::new(&editing.input)
+                        .id(SharedString::from(format!("rename-session-{id}")))
+                        .appearance(false)
+                        .p_0()
+                        .aria_label("Terminal session name")
+                        .h(px(26.))
+                        .w_full()
+                        .min_w_0(),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .h(px(26.))
+                .w_full()
+                .min_w_0()
+                .gap(px(7.))
+                .child({
+                    let color = if unknown {
+                        roles.status.warning
+                    } else if pi {
+                        // What Pi is doing, in the panel's own
+                        // colours: the accent for a turn that is
+                        // running, the danger ink for one that
+                        // failed, and the muted ink for
+                        // everything else.
+                        if pi_state.working {
+                            roles.accent
+                        } else if pi_state.failed {
+                            roles.status.danger_text
+                        } else {
+                            roles.text_muted
+                        }
+                    } else if agent {
+                        agent_row_ink(&roles, agent_state.as_ref())
+                    } else if failed {
+                        roles.status.danger_text
+                    } else if busy {
+                        roles.status.success
+                    } else {
+                        roles.text_muted
+                    };
+                    let working = (pi && pi_state.working)
+                        || agent_state.as_ref().is_some_and(|state| state.working);
+                    let asking = agent_state.as_ref().is_some_and(|state| state.asking);
+                    session_glyph(program, working, asking, px(14.), color)
                 })
                 .child(
-                    Button::new(SharedString::from(format!("fold-repo-{id}")))
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        // One line, always: a name that does not
+                        // fit is cut with an ellipsis, never
+                        // wrapped onto a second line that spills
+                        // out of the row.
+                        .whitespace_nowrap()
+                        .child(sidebar_name(window, &title, name_room)),
+                )
+                .when_some(agent_suffix, |row, suffix| {
+                    row.child(
+                        div()
+                            .id(SharedString::from(format!("session-agent-{id}")))
+                            .test_support()
+                            .flex_shrink_0()
+                            .text_size(px(10.))
+                            .text_color(roles.text_muted)
+                            .child(suffix),
+                    )
+                })
+                .into_any_element()
+        };
+        let row_group = SharedString::from(format!("session-row-{id}"));
+        let (row_focus, row_focused) = sidebar_row_focus(window, cx, &id);
+        let row = div()
+            .id(row_group.clone())
+            .track_focus(&row_focus)
+            .group(row_group.clone())
+            .flex()
+            .items_center()
+            .relative()
+            .pl(px(12.))
+            .pr(px(8.))
+            .when(
+                self.sidebar_drag
+                    .as_ref()
+                    .is_some_and(|drag| drag.started && drag.carries_terminal(&id)),
+                |row| row.opacity(0.42),
+            )
+            // Hover refines after the rest style: a selected row
+            // answers the pointer with its own state rather than
+            // losing the selection while the pointer is on it.
+            .hover(|style| style.bg(roles.row_hover(selected)))
+            .h(px(26.))
+            .when(selected, |row| row.bg(roles.row_rest(true)))
+            .when(row_clickable, |row| {
+                row.on_click(
+                    cx.listener(move |app, event: &gpui_kit::ClickEvent, window, cx| {
+                        if app.suppress_sidebar_click {
+                            app.suppress_sidebar_click = false;
+                            return;
+                        }
+                        if directory_available && event.click_count() == 2 {
+                            app.start_rename(&row_click_id, window, cx);
+                        } else {
+                            let id = row_click_id.clone();
+                            app.request_document_transition(
+                                Box::new(move |app, window, cx| {
+                                    app.select_session_after_document_decision(&id, window, cx);
+                                }),
+                                window,
+                                cx,
+                            );
+                        }
+                    }),
+                )
+            })
+            .when(!renaming, |row| {
+                row.child(
+                    Button::new(SharedString::from(format!("select-session-{id}")))
                         .text()
-                        // The toolkit's text variant asks for a pointing hand,
-                        // which is for links. This is a command.
                         .cursor_default()
                         .absolute()
-                        .left(px(10.))
-                        .right(px(if has_menu { 36. } else { 8. }))
-                        .top_0()
-                        .bottom_0()
+                        .left(px(0.))
+                        .right(px(0.))
+                        .top(px(0.))
+                        .bottom(px(0.))
                         .p_0()
-                        .when(dragging, |button| {
+                        .aria_selected(selected)
+                        .resting_tooltip(state_label.clone())
+                        .accessibility_label(state_label)
+                        .disabled(closing)
+                        .when(dragging && row_clickable && directory_available, |button| {
                             button.cursor(gpui_kit::CursorStyle::ClosedHand)
                         })
-                        .aria_expanded(!folded)
-                        .resting_tooltip(repo.root.clone())
-                        .accessibility_label(format!(
-                            "{} repository {} — {}",
-                            if folded { "Expand" } else { "Collapse" },
-                            repo.name,
-                            repo.root
-                        ))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener({
-                                let drag_id = drag_id.clone();
-                                move |app, event: &MouseDownEvent, _, cx| {
-                                    app.begin_workdir_drag(&drag_id, event.position, cx);
+                            cx.listener(move |app, event: &MouseDownEvent, _, cx| {
+                                if directory_available {
+                                    app.begin_sidebar_drag(&drag_id, event.position, cx);
+                                } else {
+                                    app.suppress_sidebar_click = false;
                                 }
                             }),
                         )
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            // A row that was picked up and put down is not a
-                            // row that was folded.
-                            if app.suppress_sidebar_click {
-                                app.suppress_sidebar_click = false;
-                                return;
-                            }
-                            toggle(&mut app.navigation.folded_repos, &toggle_id);
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(
+                            move |app, event: &gpui_kit::ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                if app.suppress_sidebar_click {
+                                    app.suppress_sidebar_click = false;
+                                    return;
+                                }
+                                if directory_available && event.click_count() == 2 {
+                                    app.start_rename(&click_id, window, cx);
+                                } else {
+                                    let id = click_id.clone();
+                                    app.request_document_transition(
+                                        Box::new(move |app, window, cx| {
+                                            app.select_session_after_document_decision(
+                                                &id, window, cx,
+                                            );
+                                        }),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            },
+                        )),
                 )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("heading-content-{id}")))
-                        .test_support()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .justify_start()
-                        // Bottom, not baseline: the flex engine is handed no
-                        // baseline to align, so `items_baseline` degrades to the
-                        // top, and a 14px name and an 11px path each sit half
-                        // their own leading below the line they share. The two
-                        // boxes are aligned at the foot here, and the path's own
-                        // margin is what puts its baseline on the name's.
-                        .items_end()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("repo-name-{id}")))
-                                .test_support()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                // One line, always: a name that does not fit is
-                                // cut with an ellipsis, never wrapped onto a
-                                // second line that spills out of the row.
-                                .whitespace_nowrap()
-                                .text_size(px(HEADING_NAME_SIZE))
-                                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                .child(repo.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("repo-path-{id}")))
-                                .test_support()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .text_size(px(HEADING_PATH_SIZE))
-                                .text_color(roles.text_muted)
-                                // Onto the name's baseline, which the foot of
-                                // this box is not: the path is smaller, and a
-                                // smaller text's baseline is nearer its own
-                                // foot. See `path_lift`.
-                                .mb(px(path_lift))
-                                .child(sidebar_repo_path(
-                                    window,
-                                    &repo.root,
-                                    &repo.name,
-                                    self.navigation.sidebar_width,
-                                    has_menu,
-                                )),
-                        ),
-                )
-                .when(has_menu, |heading| {
-                    let menu_id = id.clone();
-                    let menu_view = weak.clone();
-                    heading.child(
-                        div()
-                            .absolute()
-                            .right(px(8.))
-                            .top(px(8.))
-                            .w(px(20.))
-                            .h(px(20.))
-                            // The trigger stays lit while its menu is open, on the
-                            // surface the button paints rather than on the
-                            // button: a hover refines after the rest style and
-                            // would paint the trigger's own transparent hover
-                            // back over it.
-                            .when(self.open_repo_menu.as_deref() == Some(&id), |trigger| {
-                                trigger.bg(roles.hover)
-                            })
-                            .child(
-                                Button::new(SharedString::from(format!("actions-{id}")))
-                                    .text()
-                                    .cursor_default()
-                                    .text_color(sidebar_faint_ink(cx))
-                                    .opacity(if self.open_repo_menu.as_deref() == Some(&id) {
-                                        1.
-                                    } else {
-                                        0.
-                                    })
-                                    .group_hover(
-                                        SharedString::from(format!("repo-heading-{id}")),
-                                        |style| style.opacity(1.),
-                                    )
-                                    .focus(|style| style.opacity(1.))
-                                    .h(px(20.))
-                                    .w(px(20.))
-                                    .p_0()
-                                    .when(dragging, |button| {
-                                        button.cursor(gpui_kit::CursorStyle::ClosedHand)
-                                    })
-                                    .icon(Icon::new(IconName::Ellipsis).size(px(14.)))
-                                    .accessibility_label(format!("Actions for {}", repo.name))
-                                    .dropdown_menu(self.repo_menu(id.clone(), weak.clone()))
-                                    .on_open_change(move |open, _, cx| {
-                                        let _ = menu_view.update(cx, |app, cx| {
-                                            if *open {
-                                                app.open_repo_menu = Some(menu_id.clone());
-                                            } else if app.open_repo_menu.as_deref()
-                                                == Some(&menu_id)
-                                            {
-                                                app.open_repo_menu = None;
-                                            }
-                                            cx.notify();
-                                        });
-                                    }),
-                            ),
-                    )
-                });
-            rows.push(if has_menu {
-                heading
-                    .context_menu(self.repo_menu(id, weak.clone()))
-                    .into_any_element()
+            })
+            .child(div().flex_1().min_w_0().pr(px(20.)).child(content))
+            .child(
+                Button::new(SharedString::from(format!("close-session-{id}")))
+                    .ghost()
+                    .absolute()
+                    .right(px(8.))
+                    .top(px(3.))
+                    .h(px(20.))
+                    .w(px(20.))
+                    .p_0()
+                    .opacity(if row_focused { 1. } else { 0. })
+                    .group_hover(row_group.clone(), |style| style.opacity(1.))
+                    .focus(|style| style.opacity(1.))
+                    .icon(Icon::new(IconName::X).size(px(14.)))
+                    .resting_tooltip("Close terminal")
+                    .accessibility_label(format!("Close terminal session: {title}"))
+                    .disabled(closing)
+                    .when(dragging && !closing, |button| {
+                        button.cursor(gpui_kit::CursorStyle::ClosedHand)
+                    })
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        cx.stop_propagation();
+                        app.request_close_terminal(&close_id, window, cx)
+                    })),
+            );
+        if checkout.is_missing {
+            return Some(row.into_any_element());
+        }
+        Some(
+            row.when(
+                self.sidebar_drag
+                    .as_ref()
+                    .is_some_and(|drag| dragging_terminal && !drag.carries_terminal(&session.id)),
+                |row| {
+                    row.child(sidebar_drag_geometry(
+                        SidebarDropRegion::Session {
+                            checkout_id: checkout.id.clone(),
+                            index: session_index,
+                        },
+                        drag_rows.clone(),
+                    ))
+                },
+            )
+            .context_menu(self.terminal_menu(id, weak.clone()))
+            .into_any_element(),
+        )
+    }
+
+    fn view_row(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        checkout_id: &str,
+        title: &str,
+        items: &[OpenItem],
+        view_is_shown: bool,
+    ) -> Option<AnyElement> {
+        let roles = Roles::of(cx);
+        let pin = self
+            .view_pin
+            .as_ref()
+            .filter(|pin| pin.checkout_id == checkout_id)?;
+        // A row of unfinished work that names the same file is the
+        // pane's row already: a draft of the file being previewed,
+        // or notes on the file being diffed. Two rows for one file
+        // would say the same thing twice.
+        let named = match (pin.kind, pin.path.as_deref()) {
+            (ViewKind::Preview, Some(path)) => items
+                .iter()
+                .any(|item| item.kind == OpenKind::Document && item.path == path),
+            (ViewKind::Diff, Some(path)) => items
+                .iter()
+                .any(|item| item.kind == OpenKind::Diff && item.path == path),
+            _ => false,
+        };
+        if !named {
+            let word = match pin.kind {
+                ViewKind::Preview => "Preview",
+                ViewKind::Diff => "Diff",
+            };
+            let path = pin.path.clone().unwrap_or_default();
+            // The row is named after what it names, so a panel
+            // that has one view row and a panel that has three
+            // are not the same panel.
+            let view_key = if path.is_empty() {
+                "changes".to_owned()
             } else {
-                heading.into_any_element()
-            });
-            if folded {
-                rows.push(div().h(px(8.)).into_any_element());
-                continue;
-            }
-            for checkout in &repo.checkouts {
-                if self.navigation.archived.contains(&checkout.id) {
-                    continue;
+                path.clone()
+            };
+            // The room the name has is what is left of the panel
+            // once the icon, the word, the close button and the
+            // row's own padding have taken theirs.
+            let name = if path.is_empty() {
+                String::new()
+            } else {
+                let room = (self.navigation.sidebar_width
+                    - 68.
+                    - sidebar_text_width(window, word, 13.).as_f32())
+                .max(24.);
+                sidebar_name(window, &path, room)
+            };
+            let description = match (pin.kind, pin.path.as_deref()) {
+                (ViewKind::Preview, Some(path)) => {
+                    format!("Preview of {path} in {title}")
                 }
-                let title = checkout_title(repo, checkout);
-                let folded = self.navigation.folded_checkouts.contains(&checkout.id);
-                let id = checkout.id.clone();
-                let fold_id = id.clone();
-                let select_id = id.clone();
-                let selected = self.navigation.active_checkout.as_deref() == Some(&id)
-                    && self.navigation.active_session.is_none()
-                    // The workdir row stands in for "this is what the pane is
-                    // showing", which it can only be when nothing inside it is:
-                    // with an open item the item's own row wears the selection,
-                    // and so does the row that names the view on screen.
-                    && self.shown_item().is_none()
-                    && !self.shows_pinned_view();
-                let has_close = repo.kind == RepoKind::Git
-                    && !checkout.is_primary
-                    && self.navigation.home.as_deref() != Some(&id);
-                let line_slot = Self::line_slot(self.diff_totals.get(&id));
-                let figures_width = line_slot.map_or(0., |(added, removed)| {
-                    let text = match (added > 0, removed > 0) {
-                        (true, true) => format!("+{added} −{removed}"),
-                        (true, false) => format!("+{added}"),
-                        _ => format!("−{removed}"),
-                    };
-                    sidebar_text_width(window, &text, 11.).as_f32()
-                });
-                let name = sidebar_name(
-                    window,
-                    &title,
-                    self.navigation.sidebar_width
-                        - 57.
-                        - figures_width
-                        - if has_close { 28. } else { 0. },
-                );
-                let icon = if checkout.is_missing {
-                    IconName::FolderX
-                } else if self.navigation.home.as_deref() == Some(&id) {
-                    IconName::House
-                } else if repo.kind == RepoKind::Plain {
-                    IconName::Folder
-                } else if checkout.is_primary {
-                    IconName::FolderGit2
-                } else {
-                    IconName::GitBranch
-                };
-                let row_group = SharedString::from(format!("checkout-row-{id}"));
-                let (row_focus, row_focused) = sidebar_row_focus(window, cx, &id);
-                let mut row = div()
+                (ViewKind::Preview, None) => format!("Preview in {title}"),
+                (ViewKind::Diff, Some(path)) => format!("Diff of {path} in {title}"),
+                (ViewKind::Diff, None) => format!("Diff of the changes in {title}"),
+            };
+            let selected = view_is_shown;
+            let row_group = SharedString::from("view-row");
+            let (row_focus, row_focused) = sidebar_row_focus(window, cx, "view");
+            let icon: AnyElement = match pin.path.as_deref() {
+                Some(path) => file_icons::element(
+                    "view-icon",
+                    path.rsplit('/').next().unwrap_or(path),
+                    false,
+                    px(14.),
+                    &roles,
+                )
+                .into_any_element(),
+                None => Icon::new(IconName::GitCompare)
+                    .size(px(14.))
+                    .text_color(roles.text_muted)
+                    .into_any_element(),
+            };
+            return Some(
+                div()
                     .id(row_group.clone())
+                    .test_support()
                     .track_focus(&row_focus)
                     .group(row_group.clone())
                     .flex()
                     .items_center()
-                    .relative()
                     .h(px(26.))
+                    .pl(px(12.))
+                    .pr(px(8.))
                     .gap(px(7.))
-                    .px(px(8.))
-                    .when(
-                        !dragging && checkout.is_missing,
-                        |row| row.cursor(gpui_kit::CursorStyle::OperationNotAllowed),
-                    )
-                    // Hover refines after the rest style, so a selected row
-                    // answers the pointer with its own state instead of the
-                    // plain one and stays legible as the open row.
+                    // The same retained-while-hovered selection the
+                    // terminal rows wear, and for the same reason:
+                    // this row is what the pane is showing.
                     .hover(|style| style.bg(roles.row_hover(selected)))
                     .when(selected, |row| row.bg(roles.row_rest(true)))
-                    .on_click(cx.listener({
-                        let row_select_id = select_id.clone();
-                        move |app, _, window, cx| app.select_checkout_row(&row_select_id, window, cx)
-                    }))
                     .child(
-                        Button::new(SharedString::from(format!("fold-checkout-{id}")))
-                            .text()
-                            .cursor_default()
-                            .text_color(sidebar_faint_ink(cx))
-                            .small()
-                            .compact()
-                            .h(px(26.))
-                            .w(px(16.))
-                            .ml(px(-4.))
-                            .p_0()
-                            .when(dragging, |button| button.cursor(gpui_kit::CursorStyle::ClosedHand))
-                            .text_color(roles.text_muted)
-                            .icon(
-                                Icon::new(if folded {
-                                    IconName::ChevronRight
-                                } else {
-                                    IconName::ChevronDown
-                                })
-                                .size(px(14.)),
-                            )
-                            .aria_expanded(!folded)
-                            .accessibility_label(format!(
-                                "{} {title}",
-                                if folded { "Expand" } else { "Collapse" }
-                            ))
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                cx.stop_propagation();
-                                toggle(&mut app.navigation.folded_checkouts, &fold_id);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("select-checkout-{id}")))
+                        Button::new(SharedString::from(format!("select-view-{view_key}")))
                             .text()
                             .cursor_default()
                             .absolute()
-                            .left(px(27.))
+                            .left(px(0.))
+                            .right(px(0.))
                             .top(px(0.))
                             .bottom(px(0.))
-                            .right(px(8.))
                             .p_0()
                             .aria_selected(selected)
-                            .accessibility_label(if checkout.is_missing {
-                                format!("Unavailable worktree {title}")
-                            } else {
-                                format!("Select worktree {title}")
-                            })
-                            .resting_tooltip(format!("{title} — {}", checkout.path))
-                            .disabled(checkout.is_missing)
-                            .when(dragging && !checkout.is_missing, |button| button.cursor(gpui_kit::CursorStyle::ClosedHand))
-                            .when(checkout.is_missing, |button| button.cursor(gpui_kit::CursorStyle::OperationNotAllowed))
-                            .on_click(cx.listener({
-                                let click_id = select_id.clone();
-                                move |app, _, window, cx| {
-                                    cx.stop_propagation();
-                                    app.select_checkout_row(&click_id, window, cx);
-                                }
+                            .resting_tooltip(description.clone())
+                            .accessibility_label(description)
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                cx.stop_propagation();
+                                app.open_pinned_view(window, cx);
                             })),
                     )
-                    .child(Icon::new(icon).size(px(14.)).text_color(if checkout.is_missing {
-                        roles.text_disabled
-                    } else {
-                        roles.text_muted
-                    }))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("checkout-name-{id}")))
-                            .test_support()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            // One line, always: the pointer on the row takes
-                            // the room the figures and the close button need,
-                            // and a name that no longer fits is cut with an
-                            // ellipsis rather than wrapped onto a second line
-                            // that spills out of the row and over the one
-                            // below it.
-                            .whitespace_nowrap()
-                            .when(checkout.is_missing, |label| {
-                                label.text_color(roles.text_disabled)
-                            })
-                            .child(name),
-                    )
-                    .when(repo.kind == RepoKind::Git && !checkout.is_missing, |row| {
-                        match Self::line_slot(self.diff_totals.get(&id)) {
-                            Some((added, removed)) => row.child(
-                                div()
-                                    .id(SharedString::from(format!("diff-{id}")))
-                                    .on_mouse_down(gpui_kit::MouseButton::Left, cx.listener({ let id=id.clone(); move |app,_,window,cx| { cx.stop_propagation(); app.select_checkout_row(&id, window, cx); } }))
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(11.))
-                                    .when(has_close && row_focused, |slot| slot.mr(px(28.)))
-                                    .when(has_close, |slot| slot.group_hover(row_group.clone(), |style| style.mr(px(28.))))
-                                    // At rest the slot holds a bare `+`/`−`, which says the row
-                                    // has changes in the width this panel has ever reserved for
-                                    // it. The figures are one pointer away.
-                                    .when(added > 0, |slot| {
-                                        slot.child(
-                                            div()
-                                                .id(SharedString::from(format!("diff-mark-add-{id}")))
-                                                .test_support()
-                                                .text_color(roles.status.added)
-                                                .when(row_focused, |mark| mark.w(px(0.)))
-                                                .overflow_hidden()
-                                                .group_hover(row_group.clone(), |style| {
-                                                style.w(px(0.))
-                                            })
-                                                .child("+"),
-                                        )
-                                    })
-                                    .when(removed > 0, |slot| {
-                                        slot.child(
-                                            div()
-                                                .id(SharedString::from(format!("diff-mark-del-{id}")))
-                                                .test_support()
-                                                .text_color(roles.status.removed)
-                                                .when(row_focused, |mark| mark.w(px(0.)))
-                                                .overflow_hidden()
-                                                .group_hover(row_group.clone(), |style| {
-                                                    style.w(px(0.))
-                                                })
-                                                .child("\u{2212}"),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!("diff-figures-{id}")))
-                                            .test_support()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(5.))
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .w(if row_focused { Length::Auto } else { px(0.).into() })
-                                            .group_hover(row_group.clone(), |style| {
-                                                style.w(Length::Auto).ml(px(5.))
-                                            })
-                                            .when(added > 0, |figures| {
-                                                figures.child(
-                                                    div()
-                                                        .text_color(roles.status.added)
-                                                        .child(format!("+{added}")),
-                                                )
-                                            })
-                                            .when(removed > 0, |figures| {
-                                                figures.child(
-                                                    div()
-                                                        .text_color(roles.status.removed)
-                                                        .child(format!("\u{2212}{removed}")),
-                                                )
-                                            }),
-                                    ),
-                            ),
-                            None => row,
-                        }
-                    })
-                    .when(checkout.is_missing, |row| {
+                    .child(icon)
+                    .child(div().flex_none().child(word))
+                    .when(!name.is_empty(), |row| {
                         row.child(
                             div()
-                                .text_size(px(11.))
-                                .text_color(roles.status.danger)
-                                .when(has_close && row_focused, |note| note.mr(px(28.)))
-                                .when(has_close, |note| note.group_hover(row_group.clone(), |style| style.mr(px(28.))))
-                                .child("Directory missing"),
-                        )
-                    })
-                    .when(has_close && checkout.is_missing, |row| {
-                        let dismiss_id = id.clone();
-                        row.child(
-                            Button::new(SharedString::from(format!("dismiss-missing-{id}")))
-                                .ghost()
-                                .when(dragging, |button| button.cursor(gpui_kit::CursorStyle::ClosedHand))
-                                .absolute()
-                                .right(px(8.))
-                                .top(px(3.))
-                                .h(px(20.))
-                                .w(px(20.))
-                                .p_0()
-                                .opacity(if row_focused { 1. } else { 0. })
-                                .group_hover(row_group.clone(), |style| style.opacity(1.))
-                                .focus(|style| style.opacity(1.))
-                                .icon(Icon::new(IconName::X).size(px(14.)))
-                                .accessibility_label(format!(
-                                    "Dismiss missing checkout {title}; no files are deleted; Git metadata and branch are retained"
-                                ))
-                                .resting_tooltip(
-                                    "Remove this missing checkout from the panel; it cannot be restored here. No files are deleted, and Git metadata and branch are retained",
-                                )
-                                .on_click(cx.listener(move |app, _, window, cx| {
-                                    cx.stop_propagation();
-                                    app.request_dismiss_missing_checkout(&dismiss_id, window, cx)
-                                })),
-                        )
-                    })
-                    .when(
-                        has_close && !checkout.is_missing,
-                        |row| {
-                            let actions_id = id.clone();
-                            let actions_repo_id = repo.id.clone();
-                            // The contextual lifecycle dialog names both reversible archive
-                            // and destructive deletion; no row action deletes immediately.
-                            row.child(
-                                Button::new(SharedString::from(format!("worktree-actions-{id}")))
-                                    .ghost()
-                                    .when(dragging, |button| button.cursor(gpui_kit::CursorStyle::ClosedHand))
-                                    .absolute()
-                                    .right(px(8.))
-                                    .top(px(3.))
-                                    .h(px(20.))
-                                    .w(px(20.))
-                                    .p_0()
-                                    .opacity(if row_focused { 1. } else { 0. })
-                                    .group_hover(row_group.clone(), |style| style.opacity(1.))
-                                    .focus(|style| style.opacity(1.))
-                                    .icon(Icon::new(IconName::X).size(px(14.)))
-                                    .accessibility_label(format!(
-                                        "Archive or delete worktree {title}"
-                                    ))
-                                    .resting_tooltip("Archive or delete worktree")
-                                    .on_click(cx.listener(move |app, _, window, cx| {
-                                        cx.stop_propagation();
-                                        app.open_worktree_removal_dialog(
-                                            &actions_repo_id,
-                                            &actions_id,
-                                            window,
-                                            cx,
-                                        )
-                                    })),
-                            )
-                        },
-                    );
-                let folded_append_marker = folded
-                    && self.sidebar_drag.as_ref().is_some_and(|drag| {
-                        drag.started
-                            && drag.target.as_ref().is_some_and(|target| {
-                                matches!(target, SidebarDropTarget::Terminal { checkout_id, index }
-                                if checkout_id == &id
-                                    && *index
-                                        == self.sidebar_drop_slot(
-                                            &checkout.id,
-                                            checkout.sessions.len(),
-                                        ))
-                            })
-                    });
-                row = row.when(
-                    self.sidebar_drag.as_ref().is_some_and(|drag| {
-                        drag.started
-                            && drag.target.as_ref().is_some_and(|target| {
-                                matches!(target, SidebarDropTarget::Terminal { checkout_id, .. }
-                                        if checkout_id == &id)
-                            })
-                    }),
-                    |row| {
-                        row.child(
-                            div()
-                                .absolute()
-                                .left(px(0.))
-                                .top(px(0.))
-                                .bottom(px(0.))
-                                .w(px(2.))
-                                .bg(roles.accent),
-                        )
-                    },
-                );
-                if !checkout.is_missing && dragging_terminal {
-                    row = row.child(sidebar_drag_geometry(
-                        SidebarDropRegion::Append {
-                            checkout_id: id.clone(),
-                            index: checkout.sessions.len(),
-                        },
-                        drag_rows.clone(),
-                    ));
-                }
-                if folded || (checkout.is_missing && checkout.sessions.is_empty()) {
-                    rows.push(row.into_any_element());
-                    if folded_append_marker
-                        && let Some(SidebarDropTarget::Terminal { checkout_id, index }) = self
-                            .sidebar_drag
-                            .as_ref()
-                            .and_then(|drag| drag.target.clone())
-                    {
-                        rows.push(sidebar_drop_marker(
-                            cx,
-                            checkout_id,
-                            index,
-                            drag_rows.clone(),
-                        ));
-                    }
-                    continue;
-                }
-                let checkout_row = row.into_any_element();
-                let checkout_group =
-                    |children: Vec<AnyElement>, new_terminal_row: Option<AnyElement>| {
-                        let group =
-                            SharedString::from(format!("checkout-children-{}", checkout.id));
-                        let guide = div()
-                            .ml(px(14.))
-                            .border_l_1()
-                            .border_color(roles.surface)
-                            .group_hover(group.clone(), |style| style.border_color(roles.border))
-                            .children(children);
-                        div()
-                            .group(group)
-                            .flex()
-                            .flex_col()
-                            .w_full()
-                            .child(checkout_row)
-                            .child(guide)
-                            .children(new_terminal_row)
-                            .into_any_element()
-                    };
-                let mut checkout_children = Vec::<AnyElement>::new();
-                // What the centre pane is showing, if it is showing one of this
-                // window's items. It is one question asked once per workdir: a
-                // row is drawn under the workdir that owns it, and the pane only
-                // shows what its own active workdir is looking at.
-                let open_is_shown = self.shown_item().is_some();
-                // The view on screen is a row of its own, so the terminal rows
-                // give the selection up to it: a terminal left marked while a
-                // file is being read says the pane is somewhere else.
-                let view_is_shown = self.shows_pinned_view();
-                for (session_index, session) in checkout.sessions.iter().enumerate() {
-                    let Some(terminal) = self.terminals.get(&session.id) else {
-                        continue;
-                    };
-                    let status = terminal.shell.session.status();
-                    // The title alone: a full snapshot would build the whole
-                    // visible grid to read one string the grid already holds.
-                    let title = session_title(
-                        &session.name,
-                        status.foreground.app.as_deref(),
-                        terminal.shell.session.title().as_deref(),
-                    );
-                    // A file or a change set is what the pane is showing, so a
-                    // terminal does not wear the selection with it: one open
-                    // item leaves one row reading as open, and the session that
-                    // still holds its shell is not what this window is looking at.
-                    let selected = self.navigation.active_session.as_deref() == Some(&session.id)
-                        && !open_is_shown
-                        && !view_is_shown;
-                    let busy = status.foreground.running;
-                    let unknown =
-                        status.poll_error.is_some() || status.shell == ShellState::Unknown;
-                    let program =
-                        crate::navigation::foreground_program(status.foreground.app.as_deref());
-                    let agent = program == Some(ForegroundProgram::OpenCode);
-                    // What the terminal itself reported about the session it is
-                    // showing, and what the service says about that session.
-                    // The report comes first: it is about this terminal, and it
-                    // names the session, which the title alone can only guess.
-                    let reported = status.opencode.as_ref();
-                    let agent_state = agent.then(|| {
-                        self.opencode_row_state(
-                            &session.checkout_id,
-                            terminal.shell.session.title().as_deref(),
-                            reported,
-                        )
-                    });
-                    // The agent's name and how long ago the service last touched the
-                    // session, in the row's trailing slot.
-                    let agent_suffix = agent_state.as_ref().and_then(|state| {
-                        let mut parts: Vec<String> = Vec::new();
-                        if let Some(label) = state.label.as_ref() {
-                            parts.push(label.clone());
-                        }
-                        let elapsed = crate::agent_watch::elapsed_label(state.elapsed);
-                        if !elapsed.is_empty() {
-                            parts.push(elapsed);
-                        }
-                        (!parts.is_empty()).then(|| parts.join(" · "))
-                    });
-                    // The trailing slot takes its room from the name, so a long name
-                    // is cut rather than pushed under the slot.
-                    let name_room = (self.navigation.sidebar_width
-                        - 73.
-                        - agent_suffix.as_ref().map_or(0., |suffix| {
-                            sidebar_text_width(window, suffix, 10.).as_f32() + 10.
-                        }))
-                    .max(24.);
-                    // Pi's own state, read only while Pi is what is in front of
-                    // the shell: a report left over from a process that is gone
-                    // is not a report about this row.
-                    let pi = program == Some(ForegroundProgram::Pi);
-                    let pi_task = pi.then_some(status.pi_task).flatten();
-                    let pi_state = pi_row_state(pi_task);
-                    let pi_note = pi_state.note;
-                    let failed = !agent
-                        && !pi
-                        && matches!(status.shell, ShellState::Running)
-                        && terminal
-                            .shell
-                            .session
-                            .last_command_exit()
-                            .is_some_and(|code| code != 0);
-                    let id = session.id.clone();
-                    let click_id = id.clone();
-                    let drag_id = id.clone();
-                    let close_id = id.clone();
-                    let row_click_id = id.clone();
-                    // The state, in the words the row is read out in. The colour
-                    // and the glyph say the same thing, and a colour is not
-                    // something a screen reader reads.
-                    let state_note: &str = if unknown {
-                        "state unavailable"
-                    } else if failed {
-                        "last command failed"
-                    } else if matches!(status.shell, ShellState::Exited { .. }) {
-                        "shell exited"
-                    } else if !pi_note.is_empty() {
-                        // What Pi is doing. A blocked turn says nothing here:
-                        // the panel has no shape for a question this program
-                        // asked, so the row stays neutral.
-                        pi_note
-                    } else if let Some(state) = agent_state.as_ref() {
-                        state.note.as_str()
-                    } else if busy {
-                        "process running"
-                    } else {
-                        "idle"
-                    };
-                    let state_label =
-                        session_row_label(&title, agent_suffix.as_deref(), state_note);
-                    let closing = self.closing_sessions.contains(&id);
-                    let renaming = self.editing.as_ref().is_some_and(|edit| edit.id == id);
-                    let row_clickable = !closing && !renaming;
-                    let directory_available = !checkout.is_missing;
-                    let content = if let Some(editing) =
-                        self.editing.as_ref().filter(|edit| edit.id == id)
-                    {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(7.))
-                            .h(px(26.))
-                            .w_full()
-                            .child(program.map_or_else(
-                                || {
-                                    Icon::new(IconName::SquareTerminal)
-                                        .size(px(14.))
-                                        .text_color(roles.text_muted)
-                                        .into_any_element()
-                                },
-                                |program| {
-                                    foreground_program_icon(program, px(14.), roles.text_muted)
-                                },
-                            ))
-                            .child(
-                                Input::new(&editing.input)
-                                    .id(SharedString::from(format!("rename-session-{id}")))
-                                    .appearance(false)
-                                    .p_0()
-                                    .aria_label("Terminal session name")
-                                    .h(px(26.))
-                                    .w_full()
-                                    .min_w_0(),
-                            )
-                            .into_any_element()
-                    } else {
-                        div()
-                            .flex()
-                            .items_center()
-                            .h(px(26.))
-                            .w_full()
-                            .min_w_0()
-                            .gap(px(7.))
-                            .child({
-                                let color = if unknown {
-                                    roles.status.warning
-                                } else if pi {
-                                    // What Pi is doing, in the panel's own
-                                    // colours: the accent for a turn that is
-                                    // running, the danger ink for one that
-                                    // failed, and the muted ink for
-                                    // everything else.
-                                    if pi_state.working {
-                                        roles.accent
-                                    } else if pi_state.failed {
-                                        roles.status.danger_text
-                                    } else {
-                                        roles.text_muted
-                                    }
-                                } else if agent {
-                                    agent_row_ink(&roles, agent_state.as_ref())
-                                } else if failed {
-                                    roles.status.danger_text
-                                } else if busy {
-                                    roles.status.success
-                                } else {
-                                    roles.text_muted
-                                };
-                                let working = (pi && pi_state.working)
-                                    || agent_state.as_ref().is_some_and(|state| state.working);
-                                let asking = agent_state.as_ref().is_some_and(|state| state.asking);
-                                session_glyph(program, working, asking, px(14.), color)
-                            })
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    // One line, always: a name that does not
-                                    // fit is cut with an ellipsis, never
-                                    // wrapped onto a second line that spills
-                                    // out of the row.
-                                    .whitespace_nowrap()
-                                    .child(sidebar_name(window, &title, name_room)),
-                            )
-                            .when_some(agent_suffix, |row, suffix| {
-                                row.child(
-                                    div()
-                                        .id(SharedString::from(format!("session-agent-{id}")))
-                                        .test_support()
-                                        .flex_shrink_0()
-                                        .text_size(px(10.))
-                                        .text_color(roles.text_muted)
-                                        .child(suffix),
-                                )
-                            })
-                            .into_any_element()
-                    };
-                    let row_group = SharedString::from(format!("session-row-{id}"));
-                    let (row_focus, row_focused) = sidebar_row_focus(window, cx, &id);
-                    let row = div()
-                        .id(row_group.clone())
-                        .track_focus(&row_focus)
-                        .group(row_group.clone())
-                        .flex()
-                        .items_center()
-                        .relative()
-                        .pl(px(12.))
-                        .pr(px(8.))
-                        .when(
-                            self.sidebar_drag
-                                .as_ref()
-                                .is_some_and(|drag| drag.started && drag.carries_terminal(&id)),
-                            |row| row.opacity(0.42),
-                        )
-                        // Hover refines after the rest style: a selected row
-                        // answers the pointer with its own state rather than
-                        // losing the selection while the pointer is on it.
-                        .hover(|style| style.bg(roles.row_hover(selected)))
-                        .h(px(26.))
-                        .when(selected, |row| row.bg(roles.row_rest(true)))
-                        .when(row_clickable, |row| {
-                            row.on_click(cx.listener(
-                                move |app, event: &gpui_kit::ClickEvent, window, cx| {
-                                    if app.suppress_sidebar_click {
-                                        app.suppress_sidebar_click = false;
-                                        return;
-                                    }
-                                    if directory_available && event.click_count() == 2 {
-                                        app.start_rename(&row_click_id, window, cx);
-                                    } else {
-                                        let id = row_click_id.clone();
-                                        app.request_document_transition(
-                                            Box::new(move |app, window, cx| {
-                                                app.select_session_after_document_decision(
-                                                    &id, window, cx,
-                                                );
-                                            }),
-                                            window,
-                                            cx,
-                                        );
-                                    }
-                                },
-                            ))
-                        })
-                        .when(!renaming, |row| {
-                            row.child(
-                                Button::new(SharedString::from(format!("select-session-{id}")))
-                                    .text()
-                                    .cursor_default()
-                                    .absolute()
-                                    .left(px(0.))
-                                    .right(px(0.))
-                                    .top(px(0.))
-                                    .bottom(px(0.))
-                                    .p_0()
-                                    .aria_selected(selected)
-                                    .resting_tooltip(state_label.clone())
-                                    .accessibility_label(state_label)
-                                    .disabled(closing)
-                                    .when(
-                                        dragging && row_clickable && directory_available,
-                                        |button| button.cursor(gpui_kit::CursorStyle::ClosedHand),
-                                    )
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |app, event: &MouseDownEvent, _, cx| {
-                                            if directory_available {
-                                                app.begin_sidebar_drag(
-                                                    &drag_id,
-                                                    event.position,
-                                                    cx,
-                                                );
-                                            } else {
-                                                app.suppress_sidebar_click = false;
-                                            }
-                                        }),
-                                    )
-                                    .on_click(cx.listener(
-                                        move |app, event: &gpui_kit::ClickEvent, window, cx| {
-                                            cx.stop_propagation();
-                                            if app.suppress_sidebar_click {
-                                                app.suppress_sidebar_click = false;
-                                                return;
-                                            }
-                                            if directory_available && event.click_count() == 2 {
-                                                app.start_rename(&click_id, window, cx);
-                                            } else {
-                                                let id = click_id.clone();
-                                                app.request_document_transition(
-                                                    Box::new(move |app, window, cx| {
-                                                        app.select_session_after_document_decision(
-                                                            &id, window, cx,
-                                                        );
-                                                    }),
-                                                    window,
-                                                    cx,
-                                                );
-                                            }
-                                        },
-                                    )),
-                            )
-                        })
-                        .child(div().flex_1().min_w_0().pr(px(20.)).child(content))
-                        .child(
-                            Button::new(SharedString::from(format!("close-session-{id}")))
-                                .ghost()
-                                .absolute()
-                                .right(px(8.))
-                                .top(px(3.))
-                                .h(px(20.))
-                                .w(px(20.))
-                                .p_0()
-                                .opacity(if row_focused { 1. } else { 0. })
-                                .group_hover(row_group.clone(), |style| style.opacity(1.))
-                                .focus(|style| style.opacity(1.))
-                                .icon(Icon::new(IconName::X).size(px(14.)))
-                                .resting_tooltip("Close terminal")
-                                .accessibility_label(format!("Close terminal session: {title}"))
-                                .disabled(closing)
-                                .when(dragging && !closing, |button| {
-                                    button.cursor(gpui_kit::CursorStyle::ClosedHand)
-                                })
-                                .on_click(cx.listener(move |app, _, window, cx| {
-                                    cx.stop_propagation();
-                                    app.request_close_terminal(&close_id, window, cx)
-                                })),
-                        );
-                    if checkout.is_missing {
-                        checkout_children.push(row.into_any_element());
-                        continue;
-                    }
-                    let marker_before = self.sidebar_drag.as_ref().is_some_and(|drag| {
-                        drag.started
-                            && !drag.carries_terminal(&session.id)
-                            && drag.target.as_ref().is_some_and(|target| {
-                                matches!(target, SidebarDropTarget::Terminal { checkout_id, index }
-                                    if checkout_id == &checkout.id
-                                        && *index
-                                            == self.sidebar_drop_slot(&checkout.id, session_index))
-                            })
-                    });
-                    if marker_before
-                        && let Some(SidebarDropTarget::Terminal { checkout_id, index }) = self
-                            .sidebar_drag
-                            .as_ref()
-                            .and_then(|drag| drag.target.clone())
-                    {
-                        checkout_children.push(sidebar_drop_marker(
-                            cx,
-                            checkout_id,
-                            index,
-                            drag_rows.clone(),
-                        ));
-                    }
-                    checkout_children.push(
-                        row.when(
-                            self.sidebar_drag.as_ref().is_some_and(|drag| {
-                                dragging_terminal && !drag.carries_terminal(&session.id)
-                            }),
-                            |row| {
-                                row.child(sidebar_drag_geometry(
-                                    SidebarDropRegion::Session {
-                                        checkout_id: checkout.id.clone(),
-                                        index: session_index,
-                                    },
-                                    drag_rows.clone(),
-                                ))
-                            },
-                        )
-                        .context_menu(self.terminal_menu(id, weak.clone()))
-                        .into_any_element(),
-                    );
-                }
-                // An external removal leaves live sessions behind. Keep them
-                // reachable without offering actions on the missing directory.
-                if checkout.is_missing {
-                    rows.push(checkout_group(checkout_children, None));
-                    continue;
-                }
-                // The work this workdir is in the middle of, named in the workdir
-                // it belongs to: what is being typed here, and what is being
-                // reviewed here. Nothing else is a row — a file somebody only
-                // read is not unfinished work, and the row above says which
-                // file the pane is on.
-                let items = self.items_in(&id);
-                // The view the centre pane is on, when it is not showing a
-                // terminal: a file being read, or a change being read. It is
-                // one row however many files were clicked through, because the
-                // pane shows one thing at a time, and it is the row that says
-                // the pane is not on a terminal.
-                if let Some(pin) = self.view_pin.as_ref().filter(|pin| pin.checkout_id == id) {
-                    // A row of unfinished work that names the same file is the
-                    // pane's row already: a draft of the file being previewed,
-                    // or notes on the file being diffed. Two rows for one file
-                    // would say the same thing twice.
-                    let named = match (pin.kind, pin.path.as_deref()) {
-                        (ViewKind::Preview, Some(path)) => items
-                            .iter()
-                            .any(|item| item.kind == OpenKind::Document && item.path == path),
-                        (ViewKind::Diff, Some(path)) => items
-                            .iter()
-                            .any(|item| item.kind == OpenKind::Diff && item.path == path),
-                        _ => false,
-                    };
-                    if !named {
-                        let word = match pin.kind {
-                            ViewKind::Preview => "Preview",
-                            ViewKind::Diff => "Diff",
-                        };
-                        let path = pin.path.clone().unwrap_or_default();
-                        // The row is named after what it names, so a panel
-                        // that has one view row and a panel that has three
-                        // are not the same panel.
-                        let view_key = if path.is_empty() {
-                            "changes".to_owned()
-                        } else {
-                            path.clone()
-                        };
-                        // The room the name has is what is left of the panel
-                        // once the icon, the word, the close button and the
-                        // row's own padding have taken theirs.
-                        let name = if path.is_empty() {
-                            String::new()
-                        } else {
-                            let room = (self.navigation.sidebar_width
-                                - 68.
-                                - sidebar_text_width(window, word, 13.).as_f32())
-                            .max(24.);
-                            sidebar_name(window, &path, room)
-                        };
-                        let description = match (pin.kind, pin.path.as_deref()) {
-                            (ViewKind::Preview, Some(path)) => {
-                                format!("Preview of {path} in {title}")
-                            }
-                            (ViewKind::Preview, None) => format!("Preview in {title}"),
-                            (ViewKind::Diff, Some(path)) => format!("Diff of {path} in {title}"),
-                            (ViewKind::Diff, None) => format!("Diff of the changes in {title}"),
-                        };
-                        let selected = view_is_shown;
-                        let row_group = SharedString::from("view-row");
-                        let (row_focus, row_focused) = sidebar_row_focus(window, cx, "view");
-                        let icon: AnyElement = match pin.path.as_deref() {
-                            Some(path) => file_icons::element(
-                                "view-icon",
-                                path.rsplit('/').next().unwrap_or(path),
-                                false,
-                                px(14.),
-                                &roles,
-                            )
-                            .into_any_element(),
-                            None => Icon::new(IconName::GitCompare)
-                                .size(px(14.))
+                                .flex_1()
+                                .min_w_0()
+                                .pr(px(20.))
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
                                 .text_color(roles.text_muted)
-                                .into_any_element(),
-                        };
-                        checkout_children.push(
-                            div()
-                                .id(row_group.clone())
-                                .test_support()
-                                .track_focus(&row_focus)
-                                .group(row_group.clone())
-                                .flex()
-                                .items_center()
-                                .h(px(26.))
-                                .pl(px(12.))
-                                .pr(px(8.))
-                                .gap(px(7.))
-                                // The same retained-while-hovered selection the
-                                // terminal rows wear, and for the same reason:
-                                // this row is what the pane is showing.
-                                .hover(|style| style.bg(roles.row_hover(selected)))
-                                .when(selected, |row| row.bg(roles.row_rest(true)))
-                                .child(
-                                    Button::new(SharedString::from(format!(
-                                        "select-view-{view_key}"
-                                    )))
-                                    .text()
-                                    .cursor_default()
-                                    .absolute()
-                                    .left(px(0.))
-                                    .right(px(0.))
-                                    .top(px(0.))
-                                    .bottom(px(0.))
-                                    .p_0()
-                                    .aria_selected(selected)
-                                    .resting_tooltip(description.clone())
-                                    .accessibility_label(description)
-                                    .on_click(cx.listener(|app, _, window, cx| {
-                                        cx.stop_propagation();
-                                        app.open_pinned_view(window, cx);
-                                    })),
-                                )
-                                .child(icon)
-                                .child(div().flex_none().child(word))
-                                .when(!name.is_empty(), |row| {
-                                    row.child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .pr(px(20.))
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .whitespace_nowrap()
-                                            .text_color(roles.text_muted)
-                                            .child(name),
-                                    )
-                                })
-                                .child(
-                                    Button::new(SharedString::from(format!(
-                                        "close-view-{view_key}"
-                                    )))
-                                    .ghost()
-                                    .absolute()
-                                    .right(px(8.))
-                                    .top(px(3.))
-                                    .h(px(20.))
-                                    .w(px(20.))
-                                    .p_0()
-                                    .opacity(if row_focused { 1. } else { 0. })
-                                    .group_hover(row_group.clone(), |style| style.opacity(1.))
-                                    .focus(|style| style.opacity(1.))
-                                    .icon(Icon::new(IconName::X).size(px(14.)))
-                                    .resting_tooltip("Close this view")
-                                    .accessibility_label("Close this view")
-                                    .on_click(cx.listener(|app, _, window, cx| {
-                                        cx.stop_propagation();
-                                        app.close_pinned_view(window, cx);
-                                    })),
-                                )
-                                .into_any_element(),
-                        );
-                    }
-                }
-                for item in items {
-                    let label = item.label();
-                    let has_notes = item.kind == OpenKind::Diff;
-                    let note_icon_size = 14.;
-                    let note_icon_room = if has_notes { note_icon_size + 7. } else { 0. };
-                    let name = sidebar_name(
-                        window,
-                        &label,
-                        self.navigation.sidebar_width - 41. - note_icon_room,
-                    );
-                    // The whole name is what the row answers to on hover and to a
-                    // screen reader, so a path the panel had to shorten is still
-                    // the path it names.
-                    let what = match item.kind {
-                        OpenKind::Document => "unsaved edits",
-                        OpenKind::Diff => "review notes",
-                    };
-                    let description = format!("{what} in {title}: {}", item.label());
-                    let selected = item.shown_by(self);
-                    let row_group = SharedString::from(format!("item-row-{label}"));
-                    checkout_children.push(
-                        div()
-                            .id(row_group.clone())
-                            .test_support()
-                            .group(row_group)
-                            .flex()
-                            .items_center()
-                            .h(px(26.))
-                            .pl(px(12.))
-                            .pr(px(8.))
-                            .gap(px(7.))
-                            // The same retained-while-hovered selection the
-                            // terminal rows wear, and for the same reason: this
-                            // row is what the pane is showing, so the pointer
-                            // crossing it must not make it look like anything else.
-                            .hover(|style| style.bg(roles.row_hover(selected)))
-                            .when(selected, |row| row.bg(roles.row_rest(true)))
-                            // The same overlay the session rows use: the row is
-                            // one target with a focus ring, a tooltip and an
-                            // accessible name, not a label and a neighbour that
-                            // happen to agree.
-                            .child(
-                                Button::new(SharedString::from(format!("select-item-{label}")))
-                                    .text()
-                                    .cursor_default()
-                                    .absolute()
-                                    .left(px(0.))
-                                    .right(px(0.))
-                                    .top(px(0.))
-                                    .bottom(px(0.))
-                                    .p_0()
-                                    .aria_selected(selected)
-                                    .resting_tooltip(description.clone())
-                                    .accessibility_label(description)
-                                    .on_click(cx.listener({
-                                        let item = item.clone();
-                                        move |app, _, window, cx| {
-                                            cx.stop_propagation();
-                                            app.request_open_item(item.clone(), window, cx)
-                                        }
-                                    })),
-                            )
-                            .child(file_icons::element(
-                                format!("item-icon-{label}"),
-                                item.file(),
-                                false,
-                                px(14.),
-                                &roles,
-                            ))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .child(name),
-                            )
-                            .when(has_notes, |row| {
-                                row.child(
-                                    div()
-                                        .id(format!("item-review-icon-{label}"))
-                                        .test_support()
-                                        .flex_none()
-                                        .child(
-                                            Icon::new(IconName::MessageSquare)
-                                                .size(px(note_icon_size))
-                                                .text_color(roles.text_muted),
-                                        ),
-                                )
-                            })
-                            .into_any_element(),
-                    );
-                }
-                for _ in self
-                    .navigation
-                    .pending
-                    .iter()
-                    .filter(|(_, pending)| *pending == &checkout.id)
-                {
-                    checkout_children.push(
-                        div()
-                            .pl(px(12.))
-                            .h(px(26.))
-                            .flex()
-                            .items_center()
-                            .gap(px(7.))
-                            .text_color(roles.text_muted)
-                            .child(Icon::new(IconName::LoaderCircle).size(px(14.)))
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("pending-{id}")))
-                                    .test_support()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .child(format!("Starting terminal in {title}…")),
-                            )
-                            .into_any_element(),
-                    );
-                }
-                let create_id = checkout.id.clone();
-                let append_marker = self.sidebar_drag.as_ref().is_some_and(|drag| {
-                    drag.started
-                        && drag.target.as_ref().is_some_and(|target| {
-                            matches!(target, SidebarDropTarget::Terminal { checkout_id, index }
-                            if checkout_id == &checkout.id
-                                && *index
-                                    == self.sidebar_drop_slot(
-                                        &checkout.id,
-                                        checkout.sessions.len(),
-                                    ))
-                        })
-                });
-                if append_marker
-                    && let Some(SidebarDropTarget::Terminal { checkout_id, index }) = self
-                        .sidebar_drag
-                        .as_ref()
-                        .and_then(|drag| drag.target.clone())
-                {
-                    checkout_children.push(sidebar_drop_marker(
-                        cx,
-                        checkout_id,
-                        index,
-                        drag_rows.clone(),
-                    ));
-                }
-                // Centred across the panel rather than on the terminal rows'
-                // glyph axis: it is the one row in a group that is not about one
-                // terminal, so it reads as the group's last line instead of as
-                // another terminal.
-                let new_terminal_row = div()
-                    .relative()
-                    .w_full()
-                    .hover(|style| style.bg(roles.hover))
-                    .when(dragging_terminal, |row| {
-                        row.child(sidebar_drag_geometry(
-                            SidebarDropRegion::Append {
-                                checkout_id: checkout.id.clone(),
-                                index: checkout.sessions.len(),
-                            },
-                            drag_rows.clone(),
-                        ))
+                                .child(name),
+                        )
                     })
                     .child(
-                        // Keep the full row clickable while the label group is
-                        // centred in it.
-                        BaseButton::new(SharedString::from(format!(
-                            "new-terminal-{}",
-                            checkout.id
-                        )))
-                        .h(px(26.))
-                        .w_full()
-                        .p_0()
-                        .justify_center()
-                        .when(dragging, |button| {
-                            button.cursor(gpui_kit::CursorStyle::ClosedHand)
-                        })
-                        .text_color(sidebar_faint_ink(cx))
-                        .hover(|style| style.text_color(roles.text))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!(
-                                    "new-terminal-content-{}",
-                                    checkout.id
-                                )))
-                                .test_support()
-                                .flex()
-                                .items_center()
-                                .gap(px(7.))
-                                .child(Icon::new(IconName::Plus).size(px(14.)))
-                                .child("New terminal"),
-                        )
-                        .accessibility_label(format!("New terminal for {title}"))
-                        .on_click(cx.listener(
-                            move |app, _, window, cx| app.request_terminal(&create_id, window, cx),
-                        )),
+                        Button::new(SharedString::from(format!("close-view-{view_key}")))
+                            .ghost()
+                            .absolute()
+                            .right(px(8.))
+                            .top(px(3.))
+                            .h(px(20.))
+                            .w(px(20.))
+                            .p_0()
+                            .opacity(if row_focused { 1. } else { 0. })
+                            .group_hover(row_group.clone(), |style| style.opacity(1.))
+                            .focus(|style| style.opacity(1.))
+                            .icon(Icon::new(IconName::X).size(px(14.)))
+                            .resting_tooltip("Close this view")
+                            .accessibility_label("Close this view")
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                cx.stop_propagation();
+                                app.close_pinned_view(window, cx);
+                            })),
                     )
-                    .into_any_element();
-                rows.push(checkout_group(checkout_children, Some(new_terminal_row)));
-            }
-            rows.push(div().h(px(8.)).into_any_element());
-        }
-        // The last boundary is below the last workdir, and there is no
-        // heading there to draw the line on: the line is the end of the panel.
-        if insertion == Some(self.navigation.repos.len()) {
-            rows.push(div().h(px(2.)).w_full().bg(roles.accent).into_any_element());
-        }
-        if rows.is_empty() {
-            rows.push(
-                div()
-                    .id("sidebar-empty")
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .p_6()
-                    .text_center()
-                    .text_color(roles.text_muted)
-                    .child("Your opened folders will appear here. Use Open directory below to add one.")
                     .into_any_element(),
             );
         }
-        let ghost = self
-            .sidebar_drag
+        None
+    }
+
+    fn item_row(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        item: OpenItem,
+        title: &str,
+    ) -> AnyElement {
+        let roles = Roles::of(cx);
+        let label = item.label();
+        let has_notes = item.kind == OpenKind::Diff;
+        let note_icon_size = 14.;
+        let note_icon_room = if has_notes { note_icon_size + 7. } else { 0. };
+        let name = sidebar_name(
+            window,
+            &label,
+            self.navigation.sidebar_width - 41. - note_icon_room,
+        );
+        // The whole name is what the row answers to on hover and to a
+        // screen reader, so a path the panel had to shorten is still
+        // the path it names.
+        let what = match item.kind {
+            OpenKind::Document => "unsaved edits",
+            OpenKind::Diff => "review notes",
+        };
+        let description = format!("{what} in {title}: {}", item.label());
+        let selected = item.shown_by(self);
+        let row_group = SharedString::from(format!("item-row-{label}"));
+        div()
+            .id(row_group.clone())
+            .test_support()
+            .group(row_group)
+            .flex()
+            .items_center()
+            .h(px(26.))
+            .pl(px(12.))
+            .pr(px(8.))
+            .gap(px(7.))
+            // The same retained-while-hovered selection the
+            // terminal rows wear, and for the same reason: this
+            // row is what the pane is showing, so the pointer
+            // crossing it must not make it look like anything else.
+            .hover(|style| style.bg(roles.row_hover(selected)))
+            .when(selected, |row| row.bg(roles.row_rest(true)))
+            // The same overlay the session rows use: the row is
+            // one target with a focus ring, a tooltip and an
+            // accessible name, not a label and a neighbour that
+            // happen to agree.
+            .child(
+                Button::new(SharedString::from(format!("select-item-{label}")))
+                    .text()
+                    .cursor_default()
+                    .absolute()
+                    .left(px(0.))
+                    .right(px(0.))
+                    .top(px(0.))
+                    .bottom(px(0.))
+                    .p_0()
+                    .aria_selected(selected)
+                    .resting_tooltip(description.clone())
+                    .accessibility_label(description)
+                    .on_click(cx.listener({
+                        let item = item.clone();
+                        move |app, _, window, cx| {
+                            cx.stop_propagation();
+                            app.request_open_item(item.clone(), window, cx)
+                        }
+                    })),
+            )
+            .child(file_icons::element(
+                format!("item-icon-{label}"),
+                item.file(),
+                false,
+                px(14.),
+                &roles,
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(name),
+            )
+            .when(has_notes, |row| {
+                row.child(
+                    div()
+                        .id(format!("item-review-icon-{label}"))
+                        .test_support()
+                        .flex_none()
+                        .child(
+                            Icon::new(IconName::MessageSquare)
+                                .size(px(note_icon_size))
+                                .text_color(roles.text_muted),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn pending_row(cx: &App, checkout_id: &str, title: &str) -> AnyElement {
+        let roles = Roles::of(cx);
+        div()
+            .pl(px(12.))
+            .h(px(26.))
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .text_color(roles.text_muted)
+            .child(Icon::new(IconName::LoaderCircle).size(px(14.)))
+            .child(
+                div()
+                    .id(SharedString::from(format!("pending-{checkout_id}")))
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(format!("Starting terminal in {title}…")),
+            )
+            .into_any_element()
+    }
+
+    fn new_terminal_row(
+        cx: &mut Context<Self>,
+        checkout: &Checkout,
+        title: &str,
+        drag_rows: Rc<RefCell<Vec<SidebarRowBounds>>>,
+        drag: (bool, bool, bool),
+    ) -> AnyElement {
+        let roles = Roles::of(cx);
+        let (dragging, dragging_terminal, _) = drag;
+        let create_id = checkout.id.clone();
+        div()
+            .relative()
+            .w_full()
+            .hover(|style| style.bg(roles.hover))
+            .when(dragging_terminal, |row| {
+                row.child(sidebar_drag_geometry(
+                    SidebarDropRegion::Append {
+                        checkout_id: checkout.id.clone(),
+                        index: checkout.sessions.len(),
+                    },
+                    drag_rows.clone(),
+                ))
+            })
+            .child(
+                // Keep the full row clickable while the label group is
+                // centred in it.
+                BaseButton::new(SharedString::from(format!("new-terminal-{}", checkout.id)))
+                    .h(px(26.))
+                    .w_full()
+                    .p_0()
+                    .justify_center()
+                    .when(dragging, |button| {
+                        button.cursor(gpui_kit::CursorStyle::ClosedHand)
+                    })
+                    .text_color(sidebar_faint_ink(cx))
+                    .hover(|style| style.text_color(roles.text))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "new-terminal-content-{}",
+                                checkout.id
+                            )))
+                            .test_support()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .child(Icon::new(IconName::Plus).size(px(14.)))
+                            .child("New terminal"),
+                    )
+                    .accessibility_label(format!("New terminal for {title}"))
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        app.request_terminal(&create_id, window, cx)
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn sidebar_drag_ghost(&self) -> Option<((f32, f32), String, bool)> {
+        self.sidebar_drag
             .as_ref()
             .filter(|drag| drag.started)
             .and_then(|drag| {
@@ -2286,7 +2410,45 @@ impl TerminalWindow {
                         .map(|repo| repo.name.clone())?,
                 };
                 Some((drag.position, name, drag.is_terminal()))
-            });
+            })
+    }
+
+    fn sidebar_footer(&self, cx: &mut Context<Self>, dragging: bool) -> AnyElement {
+        let roles = Roles::of(cx);
+        div()
+            .border_t_1()
+            .border_color(roles.border)
+            .child(
+                Button::new("open-directory")
+                    .text()
+                    .cursor_default()
+                    .text_color(sidebar_faint_ink(cx))
+                    .small()
+                    .compact()
+                    .w_full()
+                    .h(px(26.))
+                    .icon(IconName::FolderPlus)
+                    .label("Open directory")
+                    .accessibility_label("Open directory")
+                    .resting_tooltip("Open directory")
+                    .disabled(self.opening || self.closing)
+                    .when(dragging && !self.opening && !self.closing, |button| {
+                        button.cursor(gpui_kit::CursorStyle::ClosedHand)
+                    })
+                    .on_click(cx.listener(|app, _, window, cx| app.choose_directory(window, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn sidebar_panel(
+        &self,
+        cx: &mut Context<Self>,
+        rows: Vec<AnyElement>,
+        drag_dispatcher: Option<AnyElement>,
+        ghost: Option<((f32, f32), String, bool)>,
+        dragging: bool,
+    ) -> AnyElement {
+        let roles = Roles::of(cx);
         div()
             .id("navigation-panel")
             .test_support()
@@ -2319,29 +2481,7 @@ impl TerminalWindow {
                     .children(rows)
                     .vertical_scrollbar(&self.scroll),
             )
-            .child(
-                div().border_t_1().border_color(roles.border).child(
-                    Button::new("open-directory")
-                        .text()
-                        .cursor_default()
-                        .text_color(sidebar_faint_ink(cx))
-                        .small()
-                        .compact()
-                        .w_full()
-                        .h(px(26.))
-                        .icon(IconName::FolderPlus)
-                        .label("Open directory")
-                        .accessibility_label("Open directory")
-                        .resting_tooltip("Open directory")
-                        .disabled(self.opening || self.closing)
-                        .when(dragging && !self.opening && !self.closing, |button| {
-                            button.cursor(gpui_kit::CursorStyle::ClosedHand)
-                        })
-                        .on_click(
-                            cx.listener(|app, _, window, cx| app.choose_directory(window, cx)),
-                        ),
-                ),
-            )
+            .child(self.sidebar_footer(cx, dragging))
             .when_some(drag_dispatcher, |panel, dispatcher| panel.child(dispatcher))
             .when_some(ghost, |panel, (position, name, terminal)| {
                 panel.child(
