@@ -120,7 +120,7 @@ If the error names a workspace or review state file, back it up before removing 
 
 ## Development
 
-See [AGENTS.md](AGENTS.md) for development and verification notes and the [release safety checklist](docs/release-safety.md) for builds and releases.
+See [AGENTS.md](AGENTS.md) for the rules you need on every session, [docs/rules.md](docs/rules.md) for development and verification notes, [docs/product.md](docs/product.md) for the behaviour contract, [docs/decisions.md](docs/decisions.md) for why things are the way they are, and the [release safety checklist](docs/release-safety.md) for builds and releases.
 
 ## License
 

@@ -1,5 +1,10 @@
 # Native application audit
 
+> **Superseded.** This audit describes the baseline `b256863` of 2026-10-22, with
+> toolchain 1.97.1, and predates the current tree (v1.8.2, toolchain 1.100.1). Its
+> findings are historical: read it for the record, not as the state of the code.
+> The current audit is `docs/auditoria-2026-12-13.md`.
+
 ## Scope and evidence
 
 - Audit date: 2026-10-22.

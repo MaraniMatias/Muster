@@ -1,5 +1,10 @@
 # Main branch code review
 
+> **Superseded.** This review describes `main` at `865b48a` (v1.3.3) and predates
+> the current tree (v1.8.2, toolchain 1.100.1). Its findings are historical: read
+> it for the record, not as the state of the code. The current audit is
+> `docs/auditoria-2026-12-13.md`.
+
 ## Scope and verdict
 
 - **Reviewed repository:** Muster (`/Users/matiasmarani/Trabajo/Marvis`).

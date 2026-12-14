@@ -155,7 +155,8 @@ Muster reads your repository; it does not write to it.
 **"What happens to my data if I upgrade?"**
 At `0.x` a breaking change is made in place. The recent Marvis → Muster rename moved the bundle
 identifier, the paths and the database name, and no migration runs in either direction: an old
-database is not read and the workspace starts empty. That is the stated policy in `AGENTS.md`, and it
+database is not read and the workspace starts empty. That is the stated policy in `docs/rules.md`
+(**Stored shapes: one shape, no version, and no migrations**), and it
 stops being acceptable at 1.0.
 
 **"Why only OpenCode?"**
