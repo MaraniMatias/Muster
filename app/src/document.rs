@@ -2004,7 +2004,6 @@ impl TerminalWindow {
             return None;
         }
         let roles = Roles::of(cx);
-        let key = (checkout_id.clone(), path.clone());
         let grammar_key = document_language_key(&checkout_id, &path);
         // What a frame draws is what the editor holds, so the draft is settled
         // before anything asks about it.
@@ -2015,19 +2014,66 @@ impl TerminalWindow {
             // no longer holds.
             view.rendered = false;
         }
+        let body = self.document_body_element(&checkout_id, &path, &grammar_key, roles, window, cx);
+        let rendered = self
+            .document_view
+            .as_ref()
+            .is_some_and(DocumentView::is_rendered);
+        let identity = format!("{checkout_id}\0{path}\0{}", self.document_request);
+        let code_footer = self.document_code_footer(&identity, rendered);
+        let format_language = self.document_format_language(&grammar_key, &path);
+        let format_supported = prettier_parser(&path, &format_language).is_some();
+        let grammar_selector =
+            self.document_grammar_selector(&grammar_key, &checkout_id, &path, roles, window, cx);
+        Some(
+            div()
+                .id("document-pane")
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .bg(roles.surface_base)
+                .child(self.document_header(cx, roles, &path, &checkout_id, grammar_selector))
+                .child(div().flex_1().min_w_0().min_h_0().child(body))
+                .when_some(code_footer, |pane, footer| {
+                    pane.child(Self::document_footer(
+                        cx,
+                        roles,
+                        format_supported,
+                        &format_language,
+                        footer,
+                    ))
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// What the pane draws under its header: the reading, the source, the
+    /// refusal or the wait.
+    fn document_body_element(
+        &mut self,
+        checkout_id: &str,
+        path: &str,
+        grammar_key: &str,
+        roles: Roles,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = (checkout_id.to_owned(), path.to_owned());
         // Opened where it was clicked: the handler carries this window weakly
         // into the toolkit's text view and dispatches from the click itself.
         let link_handler = link_handler(cx.entity().downgrade());
-        let body = if let Some((_, DocumentPreview::Image { image, .. })) = self
+        if let Some((_, DocumentPreview::Image { image, .. })) = self
             .open_document
             .as_ref()
-            .filter(|(id, preview)| id == &checkout_id && preview.path() == path)
+            .filter(|(id, preview)| id.as_str() == checkout_id && preview.path() == path)
         {
             image_preview_body(image.clone())
         } else if let Some((_, DocumentPreview::Text(preview))) = self
             .open_document
             .as_ref()
-            .filter(|(id, preview)| id == &checkout_id && preview.path() == path)
+            .filter(|(id, preview)| id.as_str() == checkout_id && preview.path() == path)
         {
             let identity = format!("{checkout_id}\0{path}\0{}", self.document_request);
             let new_view = self
@@ -2048,13 +2094,13 @@ impl TerminalWindow {
             };
             let language = self
                 .document_language_overrides
-                .get(&grammar_key)
+                .get(grammar_key)
                 .cloned()
-                .unwrap_or_else(|| syntax_language(&path).to_owned());
+                .unwrap_or_else(|| syntax_language(path).to_owned());
             let state = document_state(
                 &mut self.document_view,
                 &identity,
-                &path,
+                path,
                 &preview.text,
                 &language,
                 window,
@@ -2075,7 +2121,7 @@ impl TerminalWindow {
                 // drawing is the one that has to be asked about, and a status read
                 // from before it was edited says nothing about it. The tick stays
                 // what it is — the one that refreshes.
-                self.request_git_status(&checkout_id, cx);
+                self.request_git_status(checkout_id, cx);
                 // Only the reading that is on screen takes the keyboard: a
                 // Markdown document opens as its reading, so the editor behind
                 // it stays unfocused until the header asks for the source.
@@ -2104,12 +2150,12 @@ impl TerminalWindow {
             // Only a Markdown reading names pictures: a drawing is its own.
             let media = match reading.as_ref() {
                 Some(Reading::Markdown(_)) => {
-                    self.document_source(&checkout_id)
+                    self.document_source(checkout_id)
                         .and_then(|(repo, checkout)| {
                             Some(media::DocumentMedia::new(
                                 repo,
                                 checkout,
-                                &path,
+                                path,
                                 Arc::downgrade(&self.document_view.as_ref()?.media),
                             ))
                         })
@@ -2124,14 +2170,14 @@ impl TerminalWindow {
             }
             document_body(&state, reading, media, link_handler, window, cx)
         } else if let Some(error) = self.document_errors.get(&key) {
-            let retry_path = path.clone();
-            let retry_checkout = checkout_id.clone();
+            let retry_path = path.to_owned();
+            let retry_checkout = checkout_id.to_owned();
             // A file the pane cannot draw is not a file nobody can open: this is the one
             // place a refusal has something to offer instead. What it cannot be
             // is a file outside the checkout — the opener resolves the path
             // through the checkout again, and refuses it there if it is not there.
-            let open_repo = self.document_source(&checkout_id).map(|(repo, _)| repo);
-            let open_checkout = self.navigation.checkout(&checkout_id).cloned();
+            let open_repo = self.document_source(checkout_id).map(|(repo, _)| repo);
+            let open_checkout = self.navigation.checkout(checkout_id).cloned();
             div()
                 .p_3()
                 .flex()
@@ -2166,7 +2212,7 @@ impl TerminalWindow {
                 .when(open_repo.is_some() && open_checkout.is_some(), |pane| {
                     let repo = open_repo.clone().expect("asked for");
                     let checkout = open_checkout.clone().expect("asked for");
-                    let opened = path.clone();
+                    let opened = path.to_owned();
                     pane.child(
                         Button::new(format!("open-externally-{path}"))
                             .ghost()
@@ -2192,25 +2238,18 @@ impl TerminalWindow {
                 .text_color(roles.text_muted)
                 .child("Loading file…")
                 .into_any_element()
-        };
-        // A Markdown document is rendered by the toolkit's own text view and not
-        // by the editor: the toolkit's view draws headings, lists, tables and
-        // fences the way Legacy's preview did, and its fences are coloured by the
-        // `muster-content` theme this window already installed. An SVG file is
-        // drawn as the drawing it is. The header says which reading is on the
-        // screen and offers the other one.
-        let reading = self
-            .document_view
-            .as_ref()
-            .and_then(|view| view.reading.as_ref());
-        let rendered = self
-            .document_view
-            .as_ref()
-            .is_some_and(DocumentView::is_rendered);
-        // What the header offers: the reading this document is not on. A
-        // Markdown file's other reading is its rendered document, and an SVG
-        // file's is its preview.
-        let other_reading = reading.map(|reading| match reading {
+        }
+    }
+
+    /// What the header offers: the reading this document is not on.
+    ///
+    /// A Markdown file's other reading is its rendered document, and an SVG
+    /// file's is its preview.
+    fn document_other_reading(
+        reading: Option<&Reading>,
+        rendered: bool,
+    ) -> Option<(&'static str, &'static str, &'static str)> {
+        reading.map(|reading| match reading {
             Reading::Markdown(_) if rendered => (
                 "Source",
                 "Read this document as its source",
@@ -2237,13 +2276,20 @@ impl TerminalWindow {
                 "Read the delimited source",
             ),
             Reading::Table { .. } => ("Table", "Read this document as its table", "Read the table"),
-        });
-        // The changes this file has, in Git's own words: a file with none offers
-        // nothing to see, and one whose change set has not been read is not a file
-        // that can say it has none.
-        let changes = self
-            .git_status
-            .get(&checkout_id)
+        })
+    }
+
+    /// The changes this file has, in Git's own words.
+    ///
+    /// A file with none offers nothing to see, and one whose change set has not
+    /// been read is not a file that can say it has none.
+    fn document_changes(
+        &self,
+        checkout_id: &str,
+        path: &str,
+    ) -> Option<(Option<u64>, Option<u64>)> {
+        self.git_status
+            .get(checkout_id)
             .filter(|status| status.files.iter().any(|file| file.path == path))
             .map(|status| {
                 let file = status
@@ -2252,12 +2298,19 @@ impl TerminalWindow {
                     .find(|file| file.path == path)
                     .expect("asked for");
                 (file.additions, file.deletions)
-            });
-        // Code always has its Format footer. Save and Cancel appear for a draft;
-        // Cancel is only for edits, while an uncertain published save offers retry.
-        let identity = format!("{checkout_id}\0{path}\0{}", self.document_request);
-        let code_footer = self
-            .document_view
+            })
+    }
+
+    /// Code always has its Format footer.
+    ///
+    /// Save and Cancel appear for a draft; Cancel is only for edits, while an
+    /// uncertain published save offers retry.
+    fn document_code_footer(
+        &self,
+        identity: &str,
+        rendered: bool,
+    ) -> Option<(bool, bool, bool, bool, bool)> {
+        self.document_view
             .as_ref()
             .filter(|view| view.path == identity && !rendered)
             .map(|view| {
@@ -2268,24 +2321,46 @@ impl TerminalWindow {
                     view.formatting,
                     self.pending_document_transition.is_some(),
                 )
-            });
-        // The file's own path on the disk, which is what the icon beside the name
-        // puts on the clipboard: a name inside the checkout is not a path anybody
-        // can paste somewhere else.
-        let copy_path = self
-            .navigation
-            .checkout(&checkout_id)
-            .map(|checkout| Path::new(&checkout.path).join(&path).display().to_string());
-        let format_language = self
-            .document_language_overrides
-            .get(&grammar_key)
+            })
+    }
+
+    /// The file's own path on the disk, which is what the icon beside the name
+    /// puts on the clipboard: a name inside the checkout is not a path anybody
+    /// can paste somewhere else.
+    fn document_copy_path(&self, checkout_id: &str, path: &str) -> Option<String> {
+        self.navigation
+            .checkout(checkout_id)
+            .map(|checkout| Path::new(&checkout.path).join(path).display().to_string())
+    }
+
+    /// The language the formatter is asked about, which is the one the editor
+    /// was given.
+    fn document_format_language(&self, grammar_key: &str, path: &str) -> String {
+        self.document_language_overrides
+            .get(grammar_key)
             .map(String::as_str)
-            .unwrap_or_else(|| syntax_language(&path))
-            .to_owned();
-        let format_supported = prettier_parser(&path, &format_language).is_some();
-        let grammar_selector = if !rendered && self.document_view.is_some() {
-            let override_language = self.document_language_overrides.get(&grammar_key).cloned();
-            let trigger_label = document_language_label(&path, override_language.as_deref());
+            .unwrap_or_else(|| syntax_language(path))
+            .to_owned()
+    }
+
+    /// The control that chooses the syntax highlighting language, offered only
+    /// while the source is what the pane draws.
+    fn document_grammar_selector(
+        &self,
+        grammar_key: &str,
+        checkout_id: &str,
+        path: &str,
+        roles: Roles,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let rendered = self
+            .document_view
+            .as_ref()
+            .is_some_and(DocumentView::is_rendered);
+        if !rendered && self.document_view.is_some() {
+            let override_language = self.document_language_overrides.get(grammar_key).cloned();
+            let trigger_label = document_language_label(path, override_language.as_deref());
             let query = window.use_keyed_state(
                 format!("document-grammar-query-{grammar_key}"),
                 cx,
@@ -2351,8 +2426,8 @@ impl TerminalWindow {
                         let view = view.clone();
                         let query = query.clone();
                         let scroll = scroll.read(cx).clone();
-                        let checkout = checkout_id.clone();
-                        let selected_path = path.clone();
+                        let checkout = checkout_id.to_owned();
+                        let selected_path = path.to_owned();
                         let override_language = override_language.clone();
                         let highlight = self.document_grammar_highlight;
                         move |_, _, cx| {
@@ -2375,283 +2450,305 @@ impl TerminalWindow {
             )
         } else {
             None
-        };
-        Some(
-            div()
-                .id("document-pane")
-                .size_full()
-                .min_w_0()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .bg(roles.surface_base)
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap_3()
-                        .px_3()
-                        .h(px(40.))
-                        .border_b_1()
-                        .border_color(roles.border)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .id("document-path")
-                                        .test_support()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(roles.text_muted)
-                                        .child(path.clone()),
-                                )
-                                // The icon that puts the file's path on the
-                                // clipboard, beside the name that says which
-                                // file it is.
-                                .when_some(copy_path, |row, copy| {
-                                    row.child(
-                                        Button::new("copy-document-path")
-                                            .ghost()
-                                            .cursor_default()
-                                            .small()
-                                            .compact()
-                                            .icon(IconName::Copy)
-                                            .accessibility_label(format!(
-                                                "Copy the full path of {path}"
-                                            ))
-                                            .resting_tooltip(format!(
-                                                "Copy the full path of {path}"
-                                            ))
-                                            .on_click(cx.listener(move |app, _, _, cx| {
-                                                cx.write_to_clipboard(
-                                                    gpui_kit::ClipboardItem::new_string(
-                                                        copy.clone(),
-                                                    ),
-                                                );
-                                                app.push_info("Path copied to clipboard", cx);
-                                            })),
-                                    )
-                                }),
-                        )
-                        .when_some(grammar_selector, |header, selector| header.child(selector))
-                        .when_some(other_reading, |header, (label, accessibility, tooltip)| {
-                            header.child(
-                                Button::new("document-toggle-reading")
-                                    .text()
-                                    .cursor_default()
-                                    .small()
-                                    .compact()
-                                    .label(label)
-                                    .accessibility_label(accessibility)
-                                    .resting_tooltip(tooltip)
-                                    .on_click(cx.listener(|app, _, window, cx| {
-                                        let Some(view) = app.document_view.as_mut() else {
-                                            return;
-                                        };
-                                        if view.reading.is_some() {
-                                            app.document_grammar_open = false;
-                                            view.rendered = !view.rendered;
-                                            // The reading that just went away takes
-                                            // the focus with it, and the one now on
-                                            // screen has to have it: focus left on
-                                            // nothing reads as a window that stopped
-                                            // listening, and focus left on the hidden
-                                            // editor is what the rendered reading
-                                            // used to do.
-                                            view.focus_visible(window, cx);
-                                            cx.notify();
-                                        }
-                                    })),
-                            )
-                        })
-                        .when_some(changes, |header, (added, removed)| {
-                            header
-                                .child(
-                                    Button::new("document-open-changes")
-                                        .text()
-                                        .cursor_default()
-                                        .small()
-                                        .compact()
-                                        .label("Changes")
-                                        .accessibility_label(format!("Show the changes to {path}"))
-                                        .resting_tooltip("Show this file's changes")
-                                        .on_click(cx.listener(move |app, _, window, cx| {
-                                            app.request_open_changes(
-                                                &checkout_id,
-                                                Some(path.clone()),
-                                                window,
-                                                cx,
-                                            );
-                                            app.focus_terminal(window, cx);
-                                        })),
-                                )
-                                .when(added.unwrap_or(0) + removed.unwrap_or(0) > 0, |row| {
-                                    row.when_some(
-                                        added.filter(|count| *count != 0),
-                                        |row, added| {
-                                            row.child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .text_size(px(11.))
-                                                    .text_color(roles.status.success)
-                                                    .child(format!("+{added}")),
-                                            )
-                                        },
-                                    )
-                                    .when_some(
-                                        removed.filter(|count| *count != 0),
-                                        |row, removed| {
-                                            row.child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .text_size(px(11.))
-                                                    .text_color(roles.status.danger_text)
-                                                    .child(format!("−{removed}")),
-                                            )
-                                        },
-                                    )
-                                })
-                        })
-                        .child(
-                            Button::new("close-document")
+        }
+    }
+
+    /// The row above the body: the file's name and the controls that act on it.
+    fn document_header(
+        &self,
+        cx: &mut Context<Self>,
+        roles: Roles,
+        path: &str,
+        checkout_id: &str,
+        grammar_selector: Option<AnyElement>,
+    ) -> AnyElement {
+        // A Markdown document is rendered by the toolkit's own text view and not
+        // by the editor: the toolkit's view draws headings, lists, tables and
+        // fences the way Legacy's preview did, and its fences are coloured by the
+        // `muster-content` theme this window already installed. An SVG file is
+        // drawn as the drawing it is. The header says which reading is on the
+        // screen and offers the other one.
+        let reading = self
+            .document_view
+            .as_ref()
+            .and_then(|view| view.reading.as_ref());
+        let rendered = self
+            .document_view
+            .as_ref()
+            .is_some_and(DocumentView::is_rendered);
+        let other_reading = Self::document_other_reading(reading, rendered);
+        let changes = self.document_changes(checkout_id, path);
+        let copy_path = self.document_copy_path(checkout_id, path);
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .h(px(40.))
+            .border_b_1()
+            .border_color(roles.border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("document-path")
+                            .test_support()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(roles.text_muted)
+                            .child(path.to_owned()),
+                    )
+                    // The icon that puts the file's path on the
+                    // clipboard, beside the name that says which
+                    // file it is.
+                    .when_some(copy_path, |row, copy| {
+                        row.child(
+                            Button::new("copy-document-path")
                                 .ghost()
+                                .cursor_default()
                                 .small()
                                 .compact()
-                                .icon(IconName::X)
-                                .accessibility_label("Close preview")
-                                .resting_tooltip("Close preview")
-                                .on_click(cx.listener(|app, _, window, cx| {
-                                    app.request_document_transition(
-                                        Box::new(|app, window, cx| {
-                                            app.clear_document(cx);
-                                            // A close is a close: the row that
-                                            // named this view goes with it.
-                                            app.view_pin = None;
-                                            app.focus_terminal(window, cx);
-                                            cx.notify();
-                                        }),
-                                        window,
-                                        cx,
-                                    );
+                                .icon(IconName::Copy)
+                                .accessibility_label(format!("Copy the full path of {path}"))
+                                .resting_tooltip(format!("Copy the full path of {path}"))
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                                        copy.clone(),
+                                    ));
+                                    app.push_info("Path copied to clipboard", cx);
                                 })),
-                        ),
+                        )
+                    }),
+            )
+            .when_some(grammar_selector, |header, selector| header.child(selector))
+            .when_some(other_reading, |header, (label, accessibility, tooltip)| {
+                header.child(
+                    Button::new("document-toggle-reading")
+                        .text()
+                        .cursor_default()
+                        .small()
+                        .compact()
+                        .label(label)
+                        .accessibility_label(accessibility)
+                        .resting_tooltip(tooltip)
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            let Some(view) = app.document_view.as_mut() else {
+                                return;
+                            };
+                            if view.reading.is_some() {
+                                app.document_grammar_open = false;
+                                view.rendered = !view.rendered;
+                                // The reading that just went away takes
+                                // the focus with it, and the one now on
+                                // screen has to have it: focus left on
+                                // nothing reads as a window that stopped
+                                // listening, and focus left on the hidden
+                                // editor is what the rendered reading
+                                // used to do.
+                                view.focus_visible(window, cx);
+                                cx.notify();
+                            }
+                        })),
                 )
-                .child(div().flex_1().min_w_0().min_h_0().child(body))
-                .when_some(code_footer, |pane, (dirty, save_needed, saving, formatting, transition_pending)| {
-                    pane.child(
-                        div()
-                            .id("document-actions")
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .px_3()
-                            .py_1()
-                            .border_t_1()
-                            .border_color(roles.border)
-                            // Legacy's format control: the braces it draws, on the flat
-                            // hover wash its `document-action` wears rather than a button box.
-                            .child(
-                                Button::new("format-document")
+            })
+            .when_some(changes, |header, (added, removed)| {
+                let changes_checkout = checkout_id.to_owned();
+                let changes_path = path.to_owned();
+                header
+                    .child(
+                        Button::new("document-open-changes")
+                            .text()
+                            .cursor_default()
+                            .small()
+                            .compact()
+                            .label("Changes")
+                            .accessibility_label(format!("Show the changes to {path}"))
+                            .resting_tooltip("Show this file's changes")
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                app.request_open_changes(
+                                    &changes_checkout,
+                                    Some(changes_path.clone()),
+                                    window,
+                                    cx,
+                                );
+                                app.focus_terminal(window, cx);
+                            })),
+                    )
+                    .when(added.unwrap_or(0) + removed.unwrap_or(0) > 0, |row| {
+                        row.when_some(added.filter(|count| *count != 0), |row, added| {
+                            row.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(11.))
+                                    .text_color(roles.status.success)
+                                    .child(format!("+{added}")),
+                            )
+                        })
+                        .when_some(
+                            removed.filter(|count| *count != 0),
+                            |row, removed| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(11.))
+                                        .text_color(roles.status.danger_text)
+                                        .child(format!("−{removed}")),
+                                )
+                            },
+                        )
+                    })
+            })
+            .child(
+                Button::new("close-document")
+                    .ghost()
+                    .small()
+                    .compact()
+                    .icon(IconName::X)
+                    .accessibility_label("Close preview")
+                    .resting_tooltip("Close preview")
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        app.request_document_transition(
+                            Box::new(|app, window, cx| {
+                                app.clear_document(cx);
+                                // A close is a close: the row that
+                                // named this view goes with it.
+                                app.view_pin = None;
+                                app.focus_terminal(window, cx);
+                                cx.notify();
+                            }),
+                            window,
+                            cx,
+                        );
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// The row a source view owns: Format, and the Save and Cancel a draft
+    /// brings with it.
+    fn document_footer(
+        cx: &mut Context<Self>,
+        roles: Roles,
+        format_supported: bool,
+        format_language: &str,
+        (dirty, save_needed, saving, formatting, transition_pending): (
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+        ),
+    ) -> AnyElement {
+        div()
+            .id("document-actions")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .border_t_1()
+            .border_color(roles.border)
+            // Legacy's format control: the braces it draws, on the flat
+            // hover wash its `document-action` wears rather than a button box.
+            .child(
+                Button::new("format-document")
+                    .ghost()
+                    .small()
+                    .compact()
+                    .icon(IconName::Braces)
+                    .accessibility_label("Format with Prettier")
+                    .resting_tooltip(if !format_supported {
+                        format!("Prettier does not format {format_language}.")
+                    } else if formatting {
+                        "Formatting…".to_owned()
+                    } else {
+                        "Format with Prettier; the result stays an unsaved draft.".to_owned()
+                    })
+                    .disabled(!format_supported || saving || formatting)
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        app.format_document(window, cx);
+                    })),
+            )
+            .when(transition_pending, |footer| {
+                footer.child(
+                    Button::new("stay-in-document")
+                        .ghost()
+                        .small()
+                        .compact()
+                        .label("Stay here")
+                        .accessibility_label(
+                            "Cancel the pending navigation and stay in this document",
+                        )
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.pending_document_transition = None;
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(save_needed, |footer| {
+                footer.child(
+                    div()
+                        .id("document-draft-actions")
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .when(dirty, |actions| {
+                            actions.child(
+                                Button::new("cancel-document")
                                     .ghost()
                                     .small()
                                     .compact()
-                                    .icon(IconName::Braces)
-                                    .accessibility_label("Format with Prettier")
-                                    .resting_tooltip(if !format_supported {
-                                        format!("Prettier does not format {format_language}.")
-                                    } else if formatting {
-                                        "Formatting…".to_owned()
-                                    } else {
-                                        "Format with Prettier; the result stays an unsaved draft."
-                                            .to_owned()
-                                    })
-                                    .disabled(!format_supported || saving || formatting)
+                                    .label("Cancel")
+                                    .accessibility_label("Discard the unsaved changes")
+                                    .resting_tooltip("Discard the unsaved changes (Esc)")
+                                    .disabled(saving)
                                     .on_click(cx.listener(|app, _, window, cx| {
-                                        app.format_document(window, cx);
+                                        app.cancel_document(window, cx);
                                     })),
                             )
-                            .when(transition_pending, |footer| {
-                                footer.child(
-                                    Button::new("stay-in-document")
-                                        .ghost()
-                                        .small()
-                                        .compact()
-                                        .label("Stay here")
-                                        .accessibility_label("Cancel the pending navigation and stay in this document")
-                                        .on_click(cx.listener(|app, _, _, cx| {
-                                            app.pending_document_transition = None;
-                                            cx.notify();
-                                        })),
-                                )
-                            })
-                            .when(save_needed, |footer| {
-                                footer.child(
-                                    div()
-                                        .id("document-draft-actions")
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .when(dirty, |actions| {
-                                            actions.child(
-                                                Button::new("cancel-document")
-                                                    .ghost()
-                                                    .small()
-                                                    .compact()
-                                                    .label("Cancel")
-                                                    .accessibility_label("Discard the unsaved changes")
-                                                    .resting_tooltip("Discard the unsaved changes (Esc)")
-                                                    .disabled(saving)
-                                                    .on_click(cx.listener(|app, _, window, cx| {
-                                                        app.cancel_document(window, cx);
-                                                    })),
-                                            )
-                                        })
-                                        .child(
-                                            Button::new("save-document")
-                                                .primary()
-                                                .small()
-                                                .compact()
-                                                .label(if saving {
-                                                    "Saving…"
-                                                } else if save_needed && !dirty {
-                                                    "Retry"
-                                                } else {
-                                                    "Save"
-                                                })
-                                                .accessibility_label(if save_needed && !dirty {
-                                                    "Retry confirming the save is durable"
-                                                } else {
-                                                    "Save this file"
-                                                })
-                                                .resting_tooltip(if saving || formatting {
-                                                    "Save unavailable while an operation is running"
-                                                        .to_owned()
-                                                } else if save_needed && !dirty {
-                                                    "Retry syncing the published file to confirm durability"
-                                                        .to_owned()
-                                                } else {
-                                                    format!("Save this file ({})", save_key())
-                                                })
-                                                .disabled(saving || formatting)
-                                                .on_click(cx.listener(|app, _, window, cx| {
-                                                    app.save_document(window, cx);
-                                                })),
-                                        ),
-                                )
-                            }),
-                    )
-                })
-                .into_any_element(),
-        )
+                        })
+                        .child(
+                            Button::new("save-document")
+                                .primary()
+                                .small()
+                                .compact()
+                                .label(if saving {
+                                    "Saving…"
+                                } else if save_needed && !dirty {
+                                    "Retry"
+                                } else {
+                                    "Save"
+                                })
+                                .accessibility_label(if save_needed && !dirty {
+                                    "Retry confirming the save is durable"
+                                } else {
+                                    "Save this file"
+                                })
+                                .resting_tooltip(if saving || formatting {
+                                    "Save unavailable while an operation is running".to_owned()
+                                } else if save_needed && !dirty {
+                                    "Retry syncing the published file to confirm durability"
+                                        .to_owned()
+                                } else {
+                                    format!("Save this file ({})", save_key())
+                                })
+                                .disabled(saving || formatting)
+                                .on_click(cx.listener(|app, _, window, cx| {
+                                    app.save_document(window, cx);
+                                })),
+                        ),
+                )
+            })
+            .into_any_element()
     }
 }
 
