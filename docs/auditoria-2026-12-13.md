@@ -1,5 +1,32 @@
 # Auditoría de Muster — 13 de diciembre de 2026
 
+## Follow-up at `061fe62`
+
+The original report below is unchanged. Its 39 finding IDs are tracked here against 37 commits since `40ffe7a`. At `061fe62`, 950 Rust tests passed, none failed and 5 were ignored. Formatting and Clippy passed. Interactive behavior and performance were not measured.
+
+### Remaining work
+
+- **A-1 — Partial.** Direct fields on `TerminalWindow` fell from 97 to 13 across eight state extractions (`4e5736f`, `44b59f6`, `ab9ebe5`, `70a8a8a`, `9d04f68`, `4f3b30a`, `833283f`, `0621c57`). Frame, terminal and Git cache logic followed (`50912a6`, `4956e46`, `344bb87`). Review which remaining methods need the window.
+- **A-2 / M-4 — Partial.** Five UI builders were split (`bfd49e7`, `2c3bca1`, `e8388ca`, `076f064`, `82125e8`), then diff and sidebar sections were extracted further (`a615d99`, `061fe62`). Long functions remain. Section 16's awk command counts to the next function, not the closing brace: `aria_selected` was a false positive. Use syntax-aware measurements before further splits.
+- **A-3 — Partial.** `ReviewDelivery` centralizes snapshot queries (`34b080a`). Uncertain deliveries can be checked without resending (`35a5d10`, `cfd3757`). Queue claims, recovery and the UI still have distinct responsibilities.
+- **R-1 / R-2 / R-4 — Verify performance.** Maintenance skips unchanged repaints (`065a2b1`); inactive worktrees are counted once a minute rather than every ten seconds (`58e36dc`). Measure CPU and disk use; performance checks are still missing from CI.
+- **T-2 — Partial.** Two session tests wait for readable output (`8008a88`, `f251328`). Other timing-sensitive tests have not been reassessed.
+- **S-2 — Manual remediation.** Startup rejects unsafe permissions and explains the fix (`87a622c`). It does not change permissions automatically.
+- **S-3 / E-2 / D-1 — Open.** Review Prettier resolution via PATH, blocking filesystem sync at shutdown and vendor maintenance costs.
+- **S-4 / T-4 / U-3 / L-1 / L-2 — Product decisions.** Notarization, platform coverage, localization, distribution and updates, and the initial home workdir remain unchanged.
+
+### Implemented or clarified
+
+- **C-2:** The first-line drift anchor is intentional. Delivery keys cover the full captured range (`3f38f59`).
+- **R-3:** Workspace saves wait for 250 ms of inactivity and flush on close (`d49026c`).
+- **P-2:** Recovery requires confirmation and preserves the unreadable workspace in a private backup (`f816011`).
+- **T-3 / M-1 / M-2:** Older audits are marked historical, agent guidance is split, and Windows is documented as unsupported (`0552dc2`).
+- **M-3:** Both crate versions match and the release script updates them together (`85b68fa`, `14baac0`).
+- **U-1 / U-2 / U-4:** Contextual commands and shortcut help (`c2e3cbd`, `f384ac0`), local Git exclusions for review exports (`f5511ce`) and repeat counts without extending error lifetimes (`d3269f3`).
+- **O-1 / O-2:** Private rotating diagnostics and startup lock alerts (`ac3ef96`). Verify native dialogs on both platforms.
+
+**Historical observations:** C-1, A-4, S-1, E-1, P-1, P-3, T-1, U-5, O-3 and D-2 were positive findings or intentional exceptions, not outstanding fixes. The checks above do not constitute a new audit.
+
 ## 1. Alcance, método y límites
 
 **Objeto:** el árbol de `main` en `/Users/matiasmarani/Trabajo/Marvis`, versión `app 1.8.2` / `core 0.2.0`, commit `f17ac53` (*release: prepare v1.8.1*) con el árbol de trabajo limpio.
