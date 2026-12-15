@@ -127,7 +127,8 @@ pub enum AnchorOutcome {
     Unknown,
 }
 
-/// The line's anchor hash is deliberately not a security primitive; it detects drift.
+/// Detect drift at the first line of a range. This is not a content identifier:
+/// use [`review_note_key`] for delivery, which includes the entire captured range.
 pub fn review_anchor_hash(code: &str) -> String {
     digest_text(code.split('\n').next().unwrap_or_default())
 }
@@ -571,6 +572,21 @@ mod tests {
                 ..note.clone()
             })
         );
+        let range = ReviewNote {
+            line_end: Some(11),
+            code: "let x = 1;\nconsume(x);".into(),
+            ..note.clone()
+        };
+        let edited = ReviewNote {
+            code: "let x = 1;\nreturn x;".into(),
+            ..range.clone()
+        };
+        assert_eq!(
+            review_anchor_hash(&range.code),
+            review_anchor_hash(&edited.code)
+        );
+        assert_ne!(review_note_key(&range), review_note_key(&edited));
+
         // A separator inside a field cannot be mistaken for the boundary after it: the
         // two notes below are the same string to a joined snapshot.
         assert_ne!(
