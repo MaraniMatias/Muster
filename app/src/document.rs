@@ -2727,7 +2727,7 @@ impl TerminalWindow {
                     } else if formatting {
                         "Formatting…".to_owned()
                     } else {
-                        "Format with Prettier; the result stays an unsaved draft.".to_owned()
+                        "Format with prettierd or prettier from PATH, outside this checkout. The result stays an unsaved draft.".to_owned()
                     })
                     .disabled(!format_supported || saving || formatting)
                     .on_click(cx.listener(|app, _, window, cx| {
@@ -3671,13 +3671,20 @@ mod tests {
             &user_prettier,
             "#!/bin/sh\n[ \"$1\" = \"--no-config\" ] || exit 21\n[ \"$2\" = \"--no-editorconfig\" ] || exit 22\n[ \"$3\" = \"--parser\" ] || exit 23\n[ \"$4\" = \"json\" ] || exit 24\nexec /bin/cat \"$5\"\n",
         );
+        // Neither an alias for the checkout's bin directory nor an executable
+        // symlink in a user directory may select the checkout's tool.
+        let alias = user_bin.path().join("linked-bin");
+        std::os::unix::fs::symlink(&local_bin, &alias).unwrap();
+        std::os::unix::fs::symlink(&local_prettier, user_bin.path().join("prettierd")).unwrap();
         let path =
-            std::env::join_paths([local_bin.as_os_str(), user_bin.path().as_os_str()]).unwrap();
+            std::env::join_paths([local_bin.as_path(), alias.as_path(), user_bin.path()]).unwrap();
         let (executable, safe_path) =
             prettier_executable_from_path(checkout.path(), &path).unwrap();
         assert_eq!(executable, user_prettier.canonicalize().unwrap());
-        assert!(std::env::split_paths(&safe_path)
-            .all(|directory| !directory.starts_with(checkout.path())));
+        assert_eq!(
+            std::env::split_paths(&safe_path).collect::<Vec<_>>(),
+            [user_bin.path().canonicalize().unwrap()]
+        );
 
         let source = "{\"name\":\"muster\"}\n";
         assert_eq!(
