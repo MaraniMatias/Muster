@@ -344,7 +344,7 @@ pub(crate) const fn cadence(visible: bool) -> Cadence {
 }
 
 /// One checkout waiting to be counted, with the repository it belongs to.
-type CountWork = (String, Repo, Checkout);
+type CountWork = (String, Arc<Repo>, Checkout);
 
 /// Count every checkout, at most [`SWEEP_CONCURRENCY`] reads at a time.
 ///
@@ -813,6 +813,55 @@ impl RemovalCheck {
 }
 
 impl FilesPanel {
+    fn diff_checkout_paths(navigation: &Navigation) -> Vec<(String, String)> {
+        navigation
+            .repos
+            .iter()
+            .filter(|repo| repo.kind == RepoKind::Git)
+            .flat_map(|repo| &repo.checkouts)
+            .filter(|checkout| !checkout.is_missing && !navigation.archived.contains(&checkout.id))
+            .map(|checkout| (checkout.id.clone(), checkout.path.clone()))
+            .collect()
+    }
+
+    /// The checkouts this window should be counting, each with the repository
+    /// it belongs to and the path it was last known to be at.
+    ///
+    /// The open checkout is counted first: it is the one a person is looking
+    /// at, so it is the one that must survive a sweep that runs out of time.
+    fn diff_checkout_work(
+        navigation: &Navigation,
+        diff: Option<&str>,
+        scope: CountScope,
+    ) -> Vec<CountWork> {
+        let active = navigation.active_checkout.as_deref();
+        let mut work = Vec::new();
+        for repo in &navigation.repos {
+            if repo.kind != RepoKind::Git {
+                continue;
+            }
+            // Snapshot only repositories with selected work, once per sweep.
+            let mut snapshot = None;
+            for checkout in &repo.checkouts {
+                if checkout.is_missing || navigation.archived.contains(&checkout.id) {
+                    continue;
+                }
+                let id = checkout.id.as_str();
+                if scope == CountScope::Focused && active != Some(id) && diff != Some(id) {
+                    continue;
+                }
+                let shared = snapshot.get_or_insert_with(|| Arc::new(repo.clone()));
+                work.push((checkout.id.clone(), Arc::clone(shared), checkout.clone()));
+            }
+        }
+        if let Some(open) = active
+            && let Some(index) = work.iter().position(|(id, ..)| id == open)
+        {
+            work.swap(0, index);
+        }
+        work
+    }
+
     fn prune_checkout_caches(
         &mut self,
         navigation: &Navigation,
@@ -2056,7 +2105,7 @@ impl TerminalWindow {
                         if app.interaction.closing || app.membership_revision != epoch {
                             return false;
                         }
-                        let previous = app.diff_checkout_paths();
+                        let previous = FilesPanel::diff_checkout_paths(&app.navigation);
                         let mut changed = false;
                         for (id, result) in results {
                             if !app.navigation.repos.iter().any(|repo| repo.id == id) {
@@ -2085,7 +2134,7 @@ impl TerminalWindow {
                                 }
                             }
                         }
-                        if previous != app.diff_checkout_paths() {
+                        if previous != FilesPanel::diff_checkout_paths(&app.navigation) {
                             app.refresh_diff_totals(cx);
                         }
                         // Discovery errors already notify through push_error.
@@ -2100,19 +2149,6 @@ impl TerminalWindow {
                 }
             }
         }));
-    }
-
-    fn diff_checkout_paths(&self) -> Vec<(String, String)> {
-        self.navigation
-            .repos
-            .iter()
-            .filter(|repo| repo.kind == RepoKind::Git)
-            .flat_map(|repo| &repo.checkouts)
-            .filter(|checkout| {
-                !checkout.is_missing && !self.navigation.archived.contains(&checkout.id)
-            })
-            .map(|checkout| (checkout.id.clone(), checkout.path.clone()))
-            .collect()
     }
 
     /// Count the line changes in every checkout this window can see.
@@ -2133,7 +2169,8 @@ impl TerminalWindow {
         if self.interaction.closing {
             return;
         }
-        let work = self.diff_checkout_work(scope);
+        let diff = self.diff_pane.open_diff.as_ref().map(|(id, _)| id.as_str());
+        let work = FilesPanel::diff_checkout_work(&self.navigation, diff, scope);
         self.files_panel
             .prune_checkout_caches(&self.navigation, scope, &work);
         if self.files_panel.diff_refresh_running {
@@ -2168,40 +2205,6 @@ impl TerminalWindow {
             });
         })
         .detach();
-    }
-
-    /// The checkouts this window should be counting, each with the repository
-    /// it belongs to and the path it was last known to be at.
-    ///
-    /// The open checkout is counted first: it is the one a person is looking
-    /// at, so it is the one that must survive a sweep that runs out of time.
-    fn diff_checkout_work(&self, scope: CountScope) -> Vec<CountWork> {
-        let active = self.navigation.active_checkout.as_ref();
-        let diff = self.diff_pane.open_diff.as_ref().map(|(id, _)| id);
-        let mut work = Vec::new();
-        for repo in &self.navigation.repos {
-            if repo.kind != RepoKind::Git {
-                continue;
-            }
-            for checkout in &repo.checkouts {
-                if checkout.is_missing || self.navigation.archived.contains(&checkout.id) {
-                    continue;
-                }
-                if scope == CountScope::Focused
-                    && active != Some(&checkout.id)
-                    && diff != Some(&checkout.id)
-                {
-                    continue;
-                }
-                work.push((checkout.id.clone(), repo.clone(), checkout.clone()));
-            }
-        }
-        if let Some(open) = active
-            && let Some(index) = work.iter().position(|(id, ..)| id == open)
-        {
-            work.swap(0, index);
-        }
-        work
     }
 
     /// Record one pass's answers.

@@ -1385,9 +1385,10 @@ async fn a_count_sweep_answers_every_batch_and_never_turns_a_failure_into_zero(
     let checkout = opened.repo.checkouts[0].clone();
     let mut invalid = checkout.clone();
     invalid.is_missing = true;
-    let mut work = vec![("invalid".into(), opened.repo.clone(), invalid)];
+    let repo = Arc::new(opened.repo);
+    let mut work = vec![("invalid".into(), repo.clone(), invalid)];
     for index in 0..SWEEP_CONCURRENCY + 1 {
-        work.push((index.to_string(), opened.repo.clone(), checkout.clone()));
+        work.push((index.to_string(), repo.clone(), checkout.clone()));
     }
     let executor = cx.update(|cx| cx.background_executor().clone());
     executor.allow_parking();
@@ -1420,10 +1421,12 @@ fn focused_counts_keep_other_rows_and_only_read_the_active_checkout_and_diff(
             checkouts.push(checkout);
         }
         let ids = |app: &TerminalWindow, scope| {
-            app.diff_checkout_work(scope)
-                .into_iter()
-                .map(|(id, ..)| id)
-                .collect::<Vec<_>>()
+            let diff = app.diff_pane.open_diff.as_ref().map(|(id, _)| id.as_str());
+            let work = FilesPanel::diff_checkout_work(&app.navigation, diff, scope);
+            assert!(work
+                .iter()
+                .all(|(_, repo, _)| Arc::ptr_eq(repo, &work[0].1)));
+            work.into_iter().map(|(id, ..)| id).collect::<Vec<_>>()
         };
         let active = fixture.checkout.as_str();
         app.diff_pane.open_diff = Some((fixture.checkout.clone(), None));
