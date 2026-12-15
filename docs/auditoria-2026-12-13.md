@@ -1,5 +1,13 @@
 # Auditoría de Muster — 13 de diciembre de 2026
 
+## E-2 — Shutdown paths checked at `ad7aa10`
+
+The original E-2 finding below conflates two saves. On a normal window close, `TerminalWindow::finish_window_close` runs `SessionOwner::stop` on the background executor. `StateWriter::drop` joins the workspace writer there. Window removal waits for it, but the UI thread does not perform that join. Application quit (`install_quit_path`) and the fallback in `TerminalWindow::drop` can still wait synchronously for shutdown.
+
+A separate synchronous write remains: `request_close` calls `WindowFrame::save_window_geometry` before the busy-terminal confirmation. `core/src/window.rs::save` syncs both file and directory, so even a cancelled close can incur disk latency. Keep the final workspace flush guaranteed. If slow storage is a problem, measure the geometry write separately from shutdown before changing either path.
+
+All 22 focused writer, close and quit tests passed. They cover final snapshots and cancellation, not slow-disk UI latency.
+
 ## R-4 — Native performance baseline
 
 `bash scripts/perf-native.sh --debug` on Apple M1 Pro, 32 GiB, Darwin 27.2.0 arm64, Rust 1.100.1 (optimized test profile with debug info). Mean time for diff preparation and headless rendering over 2,000 iterations per fixture, excluding fixture construction:
