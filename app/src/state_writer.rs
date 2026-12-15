@@ -15,7 +15,8 @@
 //! waiting; a state equal to the one waiting is not a new answer at all and is
 //! dropped before it is stored. The writer waits for 250 ms without a change
 //! before saving, so a fast disk does not turn every drag event into a write.
-//! Identical snapshots do not extend the wait.
+//! Identical snapshots do not extend the wait. Continuous changes become due
+//! at most two seconds after the first pending change.
 //!
 //! ## What a shutdown owes the disk
 //!
@@ -33,6 +34,7 @@ use std::time::{Duration, Instant};
 use muster_core::navigation::{self, NavigationState};
 
 const DEBOUNCE: Duration = Duration::from_millis(250);
+const MAX_WAIT: Duration = Duration::from_secs(2);
 
 /// The signature the thread saves through.
 ///
@@ -52,6 +54,7 @@ struct Slot {
 struct Pending {
     latest: Option<NavigationState>,
     save_at: Option<Instant>,
+    due_by: Option<Instant>,
 }
 
 impl Slot {
@@ -70,7 +73,9 @@ impl Slot {
         }
         held.latest = Some(state);
         // A waiting writer will recheck the deadline when the old one expires.
-        if held.save_at.replace(Instant::now() + DEBOUNCE).is_none() {
+        let now = Instant::now();
+        let limit = *held.due_by.get_or_insert(now + MAX_WAIT);
+        if held.save_at.replace((now + DEBOUNCE).min(limit)).is_none() {
             self.ready.notify_one();
         }
         Ok(())
@@ -88,6 +93,7 @@ impl Slot {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if closed || remaining.is_zero() {
                     held.save_at = None;
+                    held.due_by = None;
                     return held.latest.clone();
                 }
                 (held, _) = self
@@ -143,6 +149,23 @@ impl StateWriter {
     /// tests, not a way for a host to redirect the workspace file somewhere
     /// else. Production gets `new` and the core's own validator.
     fn saving(path: PathBuf, save: Save) -> Result<Self, String> {
+        Self::start(path, save, None)
+    }
+
+    /// The same thread owns backup and saving. Shutdown joins both even if
+    /// the window disappears before receiving the backup notification.
+    pub(crate) fn recovering(
+        path: PathBuf,
+        report: std::sync::mpsc::Sender<Result<PathBuf, String>>,
+    ) -> Result<Self, String> {
+        Self::start(path, Arc::new(navigation::save), Some(report))
+    }
+
+    fn start(
+        path: PathBuf,
+        save: Save,
+        mut recovery: Option<std::sync::mpsc::Sender<Result<PathBuf, String>>>,
+    ) -> Result<Self, String> {
         let slot = Arc::new(Slot {
             state: Mutex::new(Pending::default()),
             closed: AtomicBool::new(false),
@@ -156,6 +179,16 @@ impl StateWriter {
             .name("muster-navigation-save".into())
             .spawn(move || {
                 while let Some(state) = worker.take() {
+                    if let Some(report) = recovery.take() {
+                        let result = navigation::back_up_invalid_workspace(&owned);
+                        if let Err(cause) = &result {
+                            log::error!("workspace recovery failed: {cause}");
+                            worker.close();
+                            let _ = report.send(result);
+                            return;
+                        }
+                        let _ = report.send(result);
+                    }
                     if let Err(cause) = save(&owned, &state) {
                         worker.failed(&state);
                         // A final flush failure may happen after the banner is gone.
@@ -197,7 +230,8 @@ impl StateWriter {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if pending.save_at.is_some() {
-            pending.save_at = Some(Instant::now());
+            pending.due_by = Some(Instant::now());
+            pending.save_at = pending.due_by;
             self.slot.ready.notify_one();
         }
     }
@@ -381,6 +415,53 @@ mod tests {
         writer.send(state(320.));
         drop(writer);
         assert_eq!(*written.lock().unwrap(), [310., 320.]);
+    }
+
+    #[test]
+    fn continuous_changes_cannot_postpone_the_first_deadline_forever() {
+        let slot = Slot {
+            state: Mutex::new(Pending::default()),
+            closed: AtomicBool::new(false),
+            ready: Condvar::new(),
+        };
+        slot.offer(state(300.)).unwrap();
+        let limit = slot.state.lock().unwrap().due_by.unwrap();
+        slot.offer(state(310.)).unwrap();
+        assert_eq!(slot.state.lock().unwrap().due_by, Some(limit));
+        let expired = Instant::now();
+        slot.state.lock().unwrap().due_by = Some(expired);
+        slot.offer(state(320.)).unwrap();
+        assert_eq!(slot.state.lock().unwrap().save_at, Some(expired));
+        assert_eq!(slot.take(), Some(state(320.)));
+        assert!(slot.state.lock().unwrap().due_by.is_none());
+    }
+
+    #[test]
+    fn recovery_flushes_on_close_without_a_window_callback() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("workspace.json");
+        std::fs::write(&path, "broken").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let writer = StateWriter::recovering(path.clone(), tx).unwrap();
+        writer.send(state(300.));
+        writer.send(state(320.));
+        drop(writer);
+        let backup = rx.recv().unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), "broken");
+        assert_eq!(navigation::load(&path).unwrap(), state(320.));
+    }
+
+    #[test]
+    fn recovery_does_not_replace_a_readable_workspace() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("workspace.json");
+        navigation::save(&path, &state(300.)).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let writer = StateWriter::recovering(path.clone(), tx).unwrap();
+        writer.send(state(320.));
+        drop(writer);
+        assert!(rx.recv().unwrap().is_err());
+        assert_eq!(navigation::load(&path).unwrap(), state(300.));
     }
 
     #[test]

@@ -271,7 +271,32 @@ fn worktree_removal_info_with_budget(
         &["status", "--porcelain=v2", "-z", "--untracked-files=all"],
         within,
     )?;
-    let dirty_files = parse_worktree_dirty_files(&status.stdout)?;
+    let mut dirty_files = parse_worktree_dirty_files(&status.stdout)?;
+    // Workdir exports are locally ignored, but removing the worktree deletes them.
+    // Include them in both the preview and the final confirmation comparison.
+    let reviews = git_success(
+        &worktree.path,
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "-z",
+            "--",
+            ".muster/reviews/",
+        ],
+        within,
+    )?;
+    for path in reviews.stdout.split_inclusive(|byte| *byte == 0) {
+        let path = path
+            .strip_suffix(&[0])
+            .ok_or("Git returned an incomplete review path")?;
+        dirty_files.push(
+            String::from_utf8(path.to_vec()).map_err(|_| "Git returned a non-UTF-8 review path")?,
+        );
+    }
+    dirty_files.sort();
+    dirty_files.dedup();
     let submodules = worktree_submodules(&worktree, within)?;
     let (default_branch, default_ref, unmerged_commits) =
         if let Some(branch) = worktree.branch.as_deref() {

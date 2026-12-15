@@ -164,24 +164,39 @@ impl Navigation {
         true
     }
 
+    #[cfg(test)]
     pub fn add_session(&mut self, session: Session, requested_revision: Option<u64>) -> bool {
+        self.try_add_session(session, requested_revision, || Ok::<_, ()>(()))
+            .unwrap()
+            .is_some()
+    }
+
+    /// Reject stale destinations before starting the shell, and publish the
+    /// session only after startup succeeds so failure cannot change selection.
+    pub(crate) fn try_add_session<T, E>(
+        &mut self,
+        session: Session,
+        requested_revision: Option<u64>,
+        start: impl FnOnce() -> Result<T, E>,
+    ) -> Result<Option<T>, E> {
         let Some(checkout) = self
             .repos
             .iter_mut()
             .flat_map(|repo| &mut repo.checkouts)
             .find(|checkout| checkout.id == session.checkout_id && !checkout.is_missing)
         else {
-            return false;
+            return Ok(None);
         };
         if self.archived.contains(&checkout.id) {
-            return false;
+            return Ok(None);
         }
+        let terminal = start()?;
         let id = session.id.clone();
         checkout.sessions.push(session);
         if Some(self.revision) == requested_revision {
             self.select_session(&id);
         }
-        true
+        Ok(Some(terminal))
     }
 
     pub fn remove_session(&mut self, id: &str) {
@@ -876,6 +891,31 @@ mod tests {
         assert!(nav.checkout(&id).unwrap().sessions.is_empty());
         assert_eq!(nav.active_session, None);
     }
+    #[test]
+    fn failed_start_preserves_the_selected_session_and_revision() {
+        let (_dir, mut nav, id) = fixture();
+        assert!(nav.add_session(session("one", &id), Some(nav.revision)));
+        let revision = nav.revision;
+        let result = nav.try_add_session(session("failed", &id), Some(revision), || {
+            Err::<(), _>("failed")
+        });
+        assert_eq!(result, Err("failed"));
+        assert!(nav.session("failed").is_none());
+        assert_eq!(nav.active_session.as_deref(), Some("one"));
+        assert_eq!(nav.revision, revision);
+    }
+
+    #[test]
+    fn archived_destination_never_starts_the_shell() {
+        let (_dir, mut nav, id) = fixture();
+        nav.archived.insert(id.clone());
+        let result = nav.try_add_session(session("late", &id), None, || {
+            Err::<(), _>("unexpected start")
+        });
+        assert_eq!(result, Ok(None));
+        assert!(nav.session("late").is_none());
+    }
+
     #[test]
     fn stale_creation_does_not_steal_newer_navigation() {
         let (_dir, mut nav, id) = fixture();

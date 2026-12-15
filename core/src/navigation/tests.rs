@@ -990,6 +990,35 @@ fn detached_worktree_commits_require_explicit_confirmation_before_removal() {
 }
 
 #[test]
+fn ignored_reviews_require_fresh_loss_confirmation() {
+    let temp = tempdir().unwrap();
+    let repo = main_repo(temp.path());
+    let opened = create_worktree(&repo, "task", "feature/task", "").unwrap();
+    let checkout = opened
+        .repo
+        .checkouts
+        .iter()
+        .find(|c| c.id == opened.checkout_id)
+        .unwrap();
+    let preview = worktree_removal_info(&opened.repo, checkout).unwrap();
+    let stale = removal_confirmation(&preview, false, false);
+    ensure_reviews_ignored(&opened.repo, checkout).unwrap();
+    let reviews = Path::new(&checkout.path).join(".muster/reviews");
+    fs::create_dir_all(&reviews).unwrap();
+    fs::write(reviews.join("saved review.md"), "keep").unwrap();
+    let info = worktree_removal_info(&opened.repo, checkout).unwrap();
+    assert_eq!(info.dirty_files, [".muster/reviews/saved review.md"]);
+    assert!(remove_worktree(&opened.repo, checkout, &stale)
+        .unwrap_err()
+        .contains("changed since"));
+    let unconfirmed = removal_confirmation(&info, false, false);
+    assert!(remove_worktree(&opened.repo, checkout, &unconfirmed)
+        .unwrap_err()
+        .contains("explicitly confirm"));
+    assert!(reviews.join("saved review.md").exists());
+}
+
+#[test]
 fn removal_previews_dirty_files_and_unmerged_commits_and_keeps_branch_by_default() {
     let temp = tempdir().unwrap();
     let repo = main_repo(temp.path());

@@ -1481,18 +1481,31 @@ impl TerminalWindow {
         );
     }
 
-    fn recover_workspace(&self, path: PathBuf, cx: &mut Context<Self>) {
-        let worker = cx.background_executor().spawn(async move {
-            muster_core::navigation::back_up_invalid_workspace(&path).map(|backup| (path, backup))
-        });
+    fn recover_workspace(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.interaction.closing {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let writer = match StateWriter::recovering(path, tx) {
+            Ok(writer) => writer,
+            Err(error) => return self.push_error(error, cx),
+        };
+        writer.send(self.navigation.persistent_state());
+        writer.expedite_pending();
+        self.terminals_state.owner.install_writer(Some(writer));
+        let worker = cx
+            .background_executor()
+            .spawn(async move { rx.recv().unwrap_or_else(|error| Err(error.to_string())) });
         cx.spawn(async move |view, cx| {
             let result = worker.await;
             let _ = view.update(cx, |app, cx| match result {
-                Ok((path, backup)) => {
+                Ok(backup) => {
                     app.push_info(format!("Workspace backed up to {}", backup.display()), cx);
-                    app.start_workspace_writer(path, cx);
                 }
-                Err(error) => app.push_error(error, cx),
+                Err(error) => {
+                    app.terminals_state.owner.install_writer(None);
+                    app.push_error(error, cx);
+                }
             });
         })
         .detach();
@@ -1927,8 +1940,10 @@ impl TerminalWindow {
                 match result {
                     Ok(shell) => {
                         let terminal_checkout_id = checkout_id.clone();
-                        let accepted = !app.interaction.closing
-                            && app.navigation.add_session(
+                        let started: Result<_, String> = if app.interaction.closing {
+                            Ok(None)
+                        } else {
+                            app.navigation.try_add_session(
                                 Session {
                                     id: id.clone(),
                                     checkout_id,
@@ -1940,27 +1955,27 @@ impl TerminalWindow {
                                 (app.terminals_state.latest_terminal_request.as_deref()
                                     == Some(&id))
                                 .then_some(revision),
-                            );
-                        if accepted {
-                            let terminal = cx.new(|cx| {
-                                TerminalView::new(shell.session.clone(), shell.metrics.clone(), cx)
-                            });
-                            // A terminal that is not the one on screen is never
-                            // measured, and a shell that is never told a size
-                            // never starts: the size this pane is drawn at is
-                            // told here, and the shell begins.
-                            if let Some((columns, rows)) = measured
-                                && let Err(error) = shell.session.start_at(columns, rows)
-                            {
-                                app.push_error(error.to_string(), cx);
-                                let owner = app.terminals_state.owner.clone();
-                                cx.background_executor()
-                                    .spawn(async move {
-                                        let _ = owner.close_one(&id);
-                                    })
-                                    .detach();
-                                return;
-                            }
+                                || {
+                                    let terminal = cx.new(|cx| {
+                                        TerminalView::new(
+                                            shell.session.clone(),
+                                            shell.metrics.clone(),
+                                            cx,
+                                        )
+                                    });
+                                    // A background terminal may never get a layout pass.
+                                    // Start it at the known pane size when available.
+                                    if let Some((columns, rows)) = measured {
+                                        shell
+                                            .session
+                                            .start_at(columns, rows)
+                                            .map_err(|error| error.to_string())?;
+                                    }
+                                    Ok(terminal)
+                                },
+                            )
+                        };
+                        if let Ok(Some(terminal)) = started {
                             app.attach_refusals(&terminal, cx);
                             app.attach_links(&terminal, &terminal_checkout_id, window, cx);
                             app.terminals_state.terminals.insert(
@@ -1984,10 +1999,15 @@ impl TerminalWindow {
                             }
                             app.persist();
                         } else {
+                            if let Err(error) = started {
+                                app.push_error(error, cx);
+                            }
                             let owner = app.terminals_state.owner.clone();
                             cx.background_executor()
                                 .spawn(async move {
-                                    let _ = owner.close_one(&id);
+                                    if let Err(error) = owner.close_one(&id) {
+                                        log::warn!("terminal cleanup failed: {error}");
+                                    }
                                 })
                                 .detach();
                         }
