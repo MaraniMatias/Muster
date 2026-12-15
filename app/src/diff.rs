@@ -1681,62 +1681,14 @@ impl TerminalWindow {
         empty.into_any_element()
     }
 
-    fn diff_patch_element(
-        &mut self,
-        window: &mut gpui_kit::Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let Some(owner) = self.diff_pane.open_diff.clone() else {
-            self.diff_pane.diff_view = None;
-            self.prune_diff_cache();
-            return None;
-        };
-        let (checkout, selected) = &owner;
-        if self.navigation.active_checkout.as_ref() != Some(checkout) {
-            return None;
-        }
-        let roles = Roles::of(cx);
-        // What the change set is compared, in the words the title bar says it too.
-        let title = selected
-            .clone()
-            .unwrap_or_else(|| self.diff_comparison_label(checkout));
-        // The size the code in the diff is drawn at, which is the size the
-        // document beside it is drawn at too.
-        let mono = Theme::global(cx).mono_font_size;
-        // The source of the file whose change is on screen, when there is one to
-        // read. A whole change set names no file, so it names no source either.
-        let source = selected.as_deref().and_then(|path| {
-            if !on_disk(&self.git_status_status(checkout, path)) {
-                return None;
-            }
-            let (repo, checkout) = self.document_source(checkout)?;
-            Some((repo, checkout, path.to_owned()))
-        });
-        let paths = if let Some(path) = selected {
-            vec![path.clone()]
-        } else if let Some(status) = self.files_panel.git_status.get(checkout) {
-            status.files.iter().map(|file| file.path.clone()).collect()
-        } else {
-            Vec::new()
-        };
-        let revisions = paths
-            .iter()
-            .map(|path| {
-                let key = (checkout.clone(), path.clone());
-                let revision = if let Some(diff) = self.files_panel.git_diff.get(&key) {
-                    diff.revision.clone()
-                } else if let Some(error) = self.files_panel.git_diff_errors.get(&key) {
-                    format!("error:{error}")
-                } else if self.files_panel.git_diff_request.contains_key(&key) {
-                    "loading".into()
-                } else {
-                    "unloaded".into()
-                };
-                (path.clone(), revision)
-            })
-            .collect::<Vec<_>>();
+    fn diff_notices(
+        &self,
+        owner: &(String, Option<String>),
+        paths: &[String],
+    ) -> std::collections::HashMap<String, (String, bool)> {
+        let (checkout, selected) = owner;
         let mut notices = std::collections::HashMap::new();
-        for path in &paths {
+        for path in paths {
             let key = (checkout.clone(), path.clone());
             if selected.is_none() && !self.diff_pane.expanded_diffs.contains(&key) {
                 continue;
@@ -1780,16 +1732,43 @@ impl TerminalWindow {
                 notices.insert(path.clone(), (message, retry));
             }
         }
+        notices
+    }
+
+    fn sync_diff_view(
+        &mut self,
+        owner: &(String, Option<String>),
+        paths: &[String],
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (checkout, selected) = owner;
+        let revisions = paths
+            .iter()
+            .map(|path| {
+                let key = (checkout.clone(), path.clone());
+                let revision = if let Some(diff) = self.files_panel.git_diff.get(&key) {
+                    diff.revision.clone()
+                } else if let Some(error) = self.files_panel.git_diff_errors.get(&key) {
+                    format!("error:{error}")
+                } else if self.files_panel.git_diff_request.contains_key(&key) {
+                    "loading".into()
+                } else {
+                    "unloaded".into()
+                };
+                (path.clone(), revision)
+            })
+            .collect::<Vec<_>>();
         let rebuild = self
             .diff_pane
             .diff_view
             .as_ref()
-            .is_none_or(|view| view.owner != owner || view.revisions != revisions);
+            .is_none_or(|view| view.owner != *owner || view.revisions != revisions);
         if rebuild {
             let mut files = Vec::with_capacity(paths.len());
             let mut parse_errors = std::collections::HashMap::new();
             let mut ready = std::collections::HashSet::new();
-            for path in &paths {
+            for path in paths {
                 let parsed = self
                     .files_panel
                     .git_diff
@@ -1831,7 +1810,7 @@ impl TerminalWindow {
                 .diff_pane
                 .diff_view
                 .as_mut()
-                .filter(|view| view.owner == owner)
+                .filter(|view| view.owner == *owner)
             {
                 view.state.update(cx, |state, cx| {
                     let selection = state.selected_lines().filter(|range| {
@@ -1896,41 +1875,15 @@ impl TerminalWindow {
         {
             self.sync_review_note_selection(cx);
         }
-        let view = self.diff_pane.diff_view.as_ref()?;
-        notices.extend(
-            view.parse_errors
-                .iter()
-                .filter(|(path, _)| {
-                    selected.is_some()
-                        || self
-                            .diff_pane
-                            .expanded_diffs
-                            .contains(&(checkout.clone(), (*path).clone()))
-                })
-                .map(|(path, error)| (path.clone(), (error.clone(), false))),
-        );
-        let state = view.state.clone();
-        let ready_paths = view.ready.clone();
-        // Sync initial/programmatic expansion without generating user events.
-        state.update(cx, |state, cx| {
-            for path in &paths {
-                state.set_file_collapsed(
-                    path,
-                    !ready_paths.contains(path)
-                        || (selected.is_none()
-                            && !self
-                                .diff_pane
-                                .expanded_diffs
-                                .contains(&(checkout.clone(), path.clone()))),
-                    cx,
-                );
-            }
-        });
-        let weak = cx.weak_entity();
-        // Each rendered row owns the weak handle for the action it offers.
-        let header_weak = weak.clone();
-        let add_note_weak = weak.clone();
-        let annotation_weak = weak.clone();
+    }
+
+    fn review_annotations(
+        &mut self,
+        checkout: &str,
+        paths: &[String],
+        ready_paths: &std::collections::HashSet<String>,
+        annotations: &mut Vec<DiffAnnotation>,
+    ) -> std::collections::HashMap<String, (muster_core::review::ReviewNote, AnchorOutcome)> {
         let notes_for_checkout = self
             .review
             .notes
@@ -1951,7 +1904,7 @@ impl TerminalWindow {
             if note_lines.contains_key(&note.path) {
                 continue;
             }
-            let key = (checkout.clone(), note.path.clone());
+            let key = (checkout.to_owned(), note.path.clone());
             if !ready_paths.contains(&note.path) {
                 self.review.anchor_hashes.remove(&key);
                 complete_diffs.insert(note.path.clone(), false);
@@ -1998,10 +1951,6 @@ impl TerminalWindow {
             .filter(|note| paths.contains(&note.path))
             .collect::<Vec<_>>();
         let mut note_views = std::collections::HashMap::new();
-        let mut annotations = notices
-            .keys()
-            .map(|path| DiffAnnotation::file(format!("diff-notice-{path}"), path.clone()))
-            .collect::<Vec<_>>();
         for note in notes_for_checkout {
             let position = DiffLinePosition::new(
                 note.path.clone(),
@@ -2032,6 +1981,89 @@ impl TerminalWindow {
             }
             note_views.insert(format!("review-note-{}", note.id), (note, outcome));
         }
+        note_views
+    }
+
+    fn diff_patch_element(
+        &mut self,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let Some(owner) = self.diff_pane.open_diff.clone() else {
+            self.diff_pane.diff_view = None;
+            self.prune_diff_cache();
+            return None;
+        };
+        let (checkout, selected) = &owner;
+        if self.navigation.active_checkout.as_ref() != Some(checkout) {
+            return None;
+        }
+        let roles = Roles::of(cx);
+        // What the change set is compared, in the words the title bar says it too.
+        let title = selected
+            .clone()
+            .unwrap_or_else(|| self.diff_comparison_label(checkout));
+        // The size the code in the diff is drawn at, which is the size the
+        // document beside it is drawn at too.
+        let mono = Theme::global(cx).mono_font_size;
+        // The source of the file whose change is on screen, when there is one to
+        // read. A whole change set names no file, so it names no source either.
+        let source = selected.as_deref().and_then(|path| {
+            if !on_disk(&self.git_status_status(checkout, path)) {
+                return None;
+            }
+            let (repo, checkout) = self.document_source(checkout)?;
+            Some((repo, checkout, path.to_owned()))
+        });
+        let paths = if let Some(path) = selected {
+            vec![path.clone()]
+        } else if let Some(status) = self.files_panel.git_status.get(checkout) {
+            status.files.iter().map(|file| file.path.clone()).collect()
+        } else {
+            Vec::new()
+        };
+        let mut notices = self.diff_notices(&owner, &paths);
+        self.sync_diff_view(&owner, &paths, window, cx);
+        let view = self.diff_pane.diff_view.as_ref()?;
+        notices.extend(
+            view.parse_errors
+                .iter()
+                .filter(|(path, _)| {
+                    selected.is_some()
+                        || self
+                            .diff_pane
+                            .expanded_diffs
+                            .contains(&(checkout.clone(), (*path).clone()))
+                })
+                .map(|(path, error)| (path.clone(), (error.clone(), false))),
+        );
+        let state = view.state.clone();
+        let ready_paths = view.ready.clone();
+        // Sync initial/programmatic expansion without generating user events.
+        state.update(cx, |state, cx| {
+            for path in &paths {
+                state.set_file_collapsed(
+                    path,
+                    !ready_paths.contains(path)
+                        || (selected.is_none()
+                            && !self
+                                .diff_pane
+                                .expanded_diffs
+                                .contains(&(checkout.clone(), path.clone()))),
+                    cx,
+                );
+            }
+        });
+        let weak = cx.weak_entity();
+        // Each rendered row owns the weak handle for the action it offers.
+        let header_weak = weak.clone();
+        let add_note_weak = weak.clone();
+        let annotation_weak = weak.clone();
+        let mut annotations = notices
+            .keys()
+            .map(|path| DiffAnnotation::file(format!("diff-notice-{path}"), path.clone()))
+            .collect::<Vec<_>>();
+        let note_views = self.review_annotations(checkout, &paths, &ready_paths, &mut annotations);
         let composer =
             self.review.composer.as_ref().filter(|composer| {
                 composer.checkout_id == *checkout && paths.contains(&composer.path)
