@@ -598,7 +598,7 @@ fn hiding_the_panels_leaves_the_keyboard_where_the_view_left_it(cx: &mut TestApp
     let fixture = open(cx);
     let checkout = fixture.checkout.clone();
     fixture.view.update(cx, |app, cx| {
-        app.open_diff = Some((checkout.clone(), None));
+        app.diff_pane.open_diff = Some((checkout.clone(), None));
         cx.notify();
     });
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -622,7 +622,7 @@ fn hiding_the_panels_leaves_the_keyboard_where_the_view_left_it(cx: &mut TestApp
     })
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
-        assert_eq!(app.open_diff, Some((checkout, None)));
+        assert_eq!(app.diff_pane.open_diff, Some((checkout, None)));
     });
     dispose(&fixture, cx);
 }

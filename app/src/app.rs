@@ -612,17 +612,8 @@ pub(crate) struct TerminalsState {
     pub(crate) latest_terminal_request: Option<String>,
 }
 
-pub struct TerminalWindow {
-    pub(crate) navigation: Navigation,
-    pub(crate) document_pane: DocumentPane,
-    pub(crate) terminals_state: TerminalsState,
-    pub(crate) files_panel: FilesPanel,
+pub(crate) struct DiffPane {
     pub(crate) open_diff: Option<(String, Option<String>)>,
-    /// The view the centre pane was last on, kept when the pane leaves it.
-    ///
-    /// The sidebar draws it as a row, so the panel says which file the pane
-    /// is on rather than leaving a terminal marked while a file is read.
-    pub(crate) view_pin: Option<ViewPin>,
     pub(crate) expanded_diffs: HashSet<(String, String)>,
     /// The delimited file whose diff is read as a table rather than as a patch.
     ///
@@ -644,6 +635,7 @@ pub struct TerminalWindow {
     /// for every frame would be the work repeated for a result already known.
     pub(crate) diff_table_comparison:
         Option<(Vec<String>, std::sync::Arc<muster_core::csv::TableDiff>)>,
+    pub(crate) diff_view: Option<crate::diff::DiffView>,
     /// What the change set on screen is measured from.
     ///
     /// The branch's own changes since it left the default branch, its changes since it
@@ -652,7 +644,21 @@ pub struct TerminalWindow {
     /// choosing another one is a request to read them again rather than a change to what
     /// is already on screen.
     pub(crate) diff_origin: navigation::DiffOrigin,
-    pub(crate) diff_view: Option<crate::diff::DiffView>,
+    /// A checkout row click waiting for Git to say whether there is a change set.
+    pub(crate) pending_row_choice: Option<crate::diff::RowChoice>,
+}
+
+pub struct TerminalWindow {
+    pub(crate) navigation: Navigation,
+    pub(crate) document_pane: DocumentPane,
+    pub(crate) terminals_state: TerminalsState,
+    pub(crate) files_panel: FilesPanel,
+    pub(crate) diff_pane: DiffPane,
+    /// The view the centre pane was last on, kept when the pane leaves it.
+    ///
+    /// The sidebar draws it as a row, so the panel says which file the pane
+    /// is on rather than leaving a terminal marked while a file is read.
+    pub(crate) view_pin: Option<ViewPin>,
     pub(crate) review: crate::review::ReviewState,
     /// What the OpenCode service says about its sessions and agents.
     ///
@@ -697,8 +703,6 @@ pub struct TerminalWindow {
     /// where this moves, and a decision made from a late answer is dropped when
     /// this no longer carries it.
     pub(crate) view_intent: u64,
-    /// A checkout row click waiting for Git to say whether there is a change set.
-    pub(crate) pending_row_choice: Option<crate::diff::RowChoice>,
     pub(crate) editing: Option<Rename>,
     pub(crate) sidebar_drag: Option<SidebarDrag>,
     pub(crate) suppress_sidebar_click: bool,
@@ -862,15 +866,18 @@ impl TerminalWindow {
                 document_grammar_query_seen: String::new(),
                 document_request: 0,
             },
-            open_diff: None,
+            diff_pane: DiffPane {
+                open_diff: None,
+                expanded_diffs: HashSet::new(),
+                diff_table_preview: None,
+                diff_table_grid: crate::table::Grid::new(),
+                diff_table_key: String::new(),
+                diff_table_comparison: None,
+                diff_view: None,
+                diff_origin: navigation::DiffOrigin::DefaultBranch,
+                pending_row_choice: None,
+            },
             view_pin: None,
-            expanded_diffs: HashSet::new(),
-            diff_table_preview: None,
-            diff_table_grid: crate::table::Grid::new(),
-            diff_table_key: String::new(),
-            diff_table_comparison: None,
-            diff_origin: navigation::DiffOrigin::DefaultBranch,
-            diff_view: None,
             review: crate::review::ReviewState::default(),
             agent: crate::agent_watch::AgentState::default(),
             _agent_watch: None,
@@ -887,7 +894,6 @@ impl TerminalWindow {
             removing_checkouts: Default::default(),
             membership_revision: 0,
             view_intent: 0,
-            pending_row_choice: None,
             editing: None,
             sidebar_drag: None,
             suppress_sidebar_click: false,
@@ -1216,7 +1222,7 @@ impl TerminalWindow {
     fn focus_terminal_without_central_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.document_pane.open_document.is_none()
             && self.document_pane.document_target.is_none()
-            && self.open_diff.is_none()
+            && self.diff_pane.open_diff.is_none()
         {
             self.focus_terminal(window, cx);
         }
@@ -1371,7 +1377,7 @@ impl TerminalWindow {
         // here rather than when the shell lands: a preview whose read is still
         // running must not come back after the terminal has taken its place.
         self.clear_document(cx);
-        self.open_diff = None;
+        self.diff_pane.open_diff = None;
         let id = format!(
             "native-{}-{}",
             std::process::id(),
@@ -1493,7 +1499,7 @@ impl TerminalWindow {
                             if app.navigation.active_session.as_deref() == Some(&id)
                                 && app.document_pane.open_document.is_none()
                                 && app.document_pane.document_target.is_none()
-                                && app.open_diff.is_none()
+                                && app.diff_pane.open_diff.is_none()
                             {
                                 app.focus_terminal(window, cx);
                             }
@@ -1554,7 +1560,7 @@ impl TerminalWindow {
                     id == &pin.checkout_id && Some(path) == pin.path.as_deref()
                 })
             }
-            ViewKind::Diff => self.open_diff.as_ref().is_some_and(|(id, path)| {
+            ViewKind::Diff => self.diff_pane.open_diff.as_ref().is_some_and(|(id, path)| {
                 id == &pin.checkout_id && path.as_deref() == pin.path.as_deref()
             }),
         }
@@ -1754,7 +1760,7 @@ impl TerminalWindow {
                     }
                     if ticks.is_multiple_of(cadence.count_every)
                         && let Some(id) = app.navigation.active_checkout.clone()
-                        && (app.navigation.panels_visible || app.open_diff.is_some())
+                        && (app.navigation.panels_visible || app.diff_pane.open_diff.is_some())
                         && !app.files_panel.git_status_running.contains(&id)
                     {
                         app.request_git_status(&id, cx);
@@ -1923,7 +1929,7 @@ impl TerminalWindow {
         // The figures are counted against the origin the window is asking about,
         // so a sweep that answers for another one is a sweep about another change
         // set and is dropped rather than drawn.
-        let origin = self.diff_origin.clone();
+        let origin = self.diff_pane.diff_origin.clone();
         self.files_panel.diff_refresh_running = true;
         let executor = cx.background_executor().clone();
         let worker = executor.clone().spawn({
@@ -1991,7 +1997,10 @@ impl TerminalWindow {
         totals: Vec<(String, String, Result<DiffTotals, String>)>,
         cx: &mut Context<Self>,
     ) {
-        if self.closing || self.membership_revision != revision || self.diff_origin != origin {
+        if self.closing
+            || self.membership_revision != revision
+            || self.diff_pane.diff_origin != origin
+        {
             return;
         }
         for (id, path, total) in totals {
@@ -3907,7 +3916,7 @@ impl Render for TerminalWindow {
         if self.focus_pending
             && self.document_pane.open_document.is_none()
             && self.document_pane.document_target.is_none()
-            && self.open_diff.is_none()
+            && self.diff_pane.open_diff.is_none()
         {
             self.focus_terminal(window, cx);
         }

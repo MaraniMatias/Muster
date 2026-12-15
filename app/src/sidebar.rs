@@ -267,9 +267,13 @@ impl OpenItem {
             }
             OpenKind::Diff => {
                 active
-                    && app.open_diff.as_ref().is_some_and(|(checkout, path)| {
-                        checkout == &self.checkout_id && path.as_deref() == Some(&self.path)
-                    })
+                    && app
+                        .diff_pane
+                        .open_diff
+                        .as_ref()
+                        .is_some_and(|(checkout, path)| {
+                            checkout == &self.checkout_id && path.as_deref() == Some(&self.path)
+                        })
             }
         }
     }
@@ -435,8 +439,8 @@ impl TerminalWindow {
             }
             ViewKind::Diff => {
                 self.view_pin = None;
-                self.open_diff = None;
-                self.diff_view = None;
+                self.diff_pane.open_diff = None;
+                self.diff_pane.diff_view = None;
                 self.prune_diff_cache();
                 self.focus_terminal(window, cx);
                 cx.notify();
@@ -593,7 +597,7 @@ impl TerminalWindow {
     ) {
         if self.navigation.select_session(id) {
             self.clear_document(cx);
-            self.open_diff = None;
+            self.diff_pane.open_diff = None;
             self.persist();
             self.refresh_diff_totals(cx);
             self.focus_terminal(window, cx);

@@ -536,7 +536,7 @@ impl TerminalWindow {
             return;
         }
         self.clear_document(cx);
-        self.open_diff = None;
+        self.diff_pane.open_diff = None;
         self.persist();
         self.refresh_diff_totals(cx);
         self.focus_terminal(window, cx);
@@ -554,6 +554,7 @@ impl TerminalWindow {
     pub(crate) fn titlebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let roles = Roles::of(cx);
         let comparison_checkout = self
+            .diff_pane
             .open_diff
             .as_ref()
             .filter(|(id, path)| {
@@ -732,6 +733,7 @@ impl TerminalWindow {
             });
         let document_checkout = document_path.map(|(checkout, _)| checkout.as_str());
         let diff_label = self
+            .diff_pane
             .open_diff
             .as_ref()
             .filter(|(id, _)| Some(id) == self.navigation.active_checkout.as_ref())
@@ -758,6 +760,7 @@ impl TerminalWindow {
         // own icon. The icon resolves from the name alone, so it takes the last segment: the whole
         // path would find no rule. A whole change set names no file at all.
         let item_file = self
+            .diff_pane
             .open_diff
             .as_ref()
             .filter(|(id, _)| Some(id) == self.navigation.active_checkout.as_ref())

@@ -60,9 +60,13 @@ fn terminal_is_visible(app: &TerminalWindow) -> bool {
     if app.terminal().is_none() {
         return false;
     }
-    let diff_is_visible = app.open_diff.as_ref().is_some_and(|(checkout_id, _)| {
-        app.navigation.active_checkout.as_ref() == Some(checkout_id)
-    });
+    let diff_is_visible = app
+        .diff_pane
+        .open_diff
+        .as_ref()
+        .is_some_and(|(checkout_id, _)| {
+            app.navigation.active_checkout.as_ref() == Some(checkout_id)
+        });
     let document_checkout = app
         .document_pane
         .document_target

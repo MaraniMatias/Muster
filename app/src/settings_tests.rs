@@ -795,7 +795,7 @@ fn clearing_cached_exports_is_offered_with_no_diff_open(cx: &mut TestAppContext)
         panel
             .fixture
             .view
-            .read_with(cx, |app, _| app.open_diff.is_none()),
+            .read_with(cx, |app, _| app.diff_pane.open_diff.is_none()),
         "the panel is opened from the title bar, with no diff open"
     );
     select_section(cx, &panel, 3);

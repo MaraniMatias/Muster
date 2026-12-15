@@ -594,6 +594,7 @@ impl TerminalWindow {
             && self.review.opencode_checkout.as_deref() == Some(checkout);
         if self.review.complete_notes(checkout, completed)
             && self
+                .diff_pane
                 .open_diff
                 .as_ref()
                 .is_some_and(|(owner, _)| owner == checkout)
@@ -603,6 +604,7 @@ impl TerminalWindow {
         if was_loading
             && !self.review.opencode_loading
             && self
+                .diff_pane
                 .open_diff
                 .as_ref()
                 .is_some_and(|(owner, _)| owner == checkout)
@@ -629,10 +631,13 @@ impl TerminalWindow {
     /// clipboard selection and never changes the captured source or export format.
     pub(crate) fn suggest_review_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(composer) = self.review.composer.as_ref().filter(|composer| {
-            self.open_diff.as_ref().is_some_and(|(checkout, path)| {
-                *checkout == composer.checkout_id
-                    && path.as_ref().is_none_or(|path| *path == composer.path)
-            })
+            self.diff_pane
+                .open_diff
+                .as_ref()
+                .is_some_and(|(checkout, path)| {
+                    *checkout == composer.checkout_id
+                        && path.as_ref().is_none_or(|path| *path == composer.path)
+                })
         }) else {
             return;
         };
@@ -652,7 +657,7 @@ impl TerminalWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((checkout_id, _)) = self.open_diff.as_ref() else {
+        let Some((checkout_id, _)) = self.diff_pane.open_diff.as_ref() else {
             return;
         };
         let path = range.path().to_string();
@@ -838,7 +843,7 @@ impl TerminalWindow {
     /// simply not drawn: the toolkit washes the lines it can find and leaves
     /// the rest alone.
     fn apply_diff_selection(&mut self, range: Option<DiffLineRange>, cx: &mut Context<Self>) {
-        if let Some(view) = self.diff_view.as_ref() {
+        if let Some(view) = self.diff_pane.diff_view.as_ref() {
             view.state
                 .update(cx, |state, cx| state.set_selected_lines(range, cx));
         }
@@ -1130,6 +1135,7 @@ impl TerminalWindow {
         // on: it needs a checkout to resolve, and the panel is opened from the title
         // bar, where no diff is open.
         let checkout_id = self
+            .diff_pane
             .open_diff
             .as_ref()
             .map(|(id, _)| id.clone())
@@ -1303,7 +1309,7 @@ impl TerminalWindow {
         if self.review.destination_busy || self.review.opencode_loading || self.review.exporting {
             return;
         }
-        let Some((checkout_id, _)) = self.open_diff.as_ref() else {
+        let Some((checkout_id, _)) = self.diff_pane.open_diff.as_ref() else {
             return;
         };
         let checkout_id = checkout_id.clone();
@@ -1331,8 +1337,10 @@ impl TerminalWindow {
             let _ = view.update(cx, |app, cx| {
                 app.review.destination_busy = false;
                 cx.notify();
-                if app.open_diff.as_ref().map(|(id, _)| id.as_str()) != Some(checkout_id.as_str()) {
-                    if let Some((active, _)) = app.open_diff.clone() {
+                if app.diff_pane.open_diff.as_ref().map(|(id, _)| id.as_str())
+                    != Some(checkout_id.as_str())
+                {
+                    if let Some((active, _)) = app.diff_pane.open_diff.clone() {
                         app.restore_opencode_review(&active, cx);
                     }
                     return;
@@ -1394,7 +1402,9 @@ impl TerminalWindow {
                 if !app.review.finish_opencode_restore(&checkout_id, generation) {
                     return;
                 }
-                if app.open_diff.as_ref().map(|(id, _)| id.as_str()) != Some(checkout_id.as_str()) {
+                if app.diff_pane.open_diff.as_ref().map(|(id, _)| id.as_str())
+                    != Some(checkout_id.as_str())
+                {
                     return;
                 }
                 match result {
@@ -1434,7 +1444,7 @@ impl TerminalWindow {
     /// delivered is not delivered again because the window was reopened, and a note
     /// somebody edited since is a new comment and is kept.
     fn prepare_opencode_review(&mut self, cx: &mut Context<Self>) -> Option<OpenCodeReview> {
-        let (checkout_id, _) = self.open_diff.as_ref()?;
+        let (checkout_id, _) = self.diff_pane.open_diff.as_ref()?;
         let checkout_id = checkout_id.clone();
         let Some(checkout) = self.navigation.checkout(&checkout_id).cloned() else {
             self.review.destination_error =
@@ -1611,8 +1621,10 @@ impl TerminalWindow {
                     app.complete_delivered_review_notes(&checkout_id, rounds, cx);
                 }
                 cx.notify();
-                if app.open_diff.as_ref().map(|(id, _)| id.as_str()) != Some(checkout_id.as_str()) {
-                    if let Some((active, _)) = app.open_diff.clone() {
+                if app.diff_pane.open_diff.as_ref().map(|(id, _)| id.as_str())
+                    != Some(checkout_id.as_str())
+                {
+                    if let Some((active, _)) = app.diff_pane.open_diff.clone() {
                         app.restore_opencode_review(&active, cx);
                     }
                     return;
@@ -1726,7 +1738,7 @@ impl TerminalWindow {
     /// A read of what the service lists rather than a list kept in step with it: the
     /// service is the only thing that knows which sessions exist.
     pub(crate) fn sync_opencode_sessions(&mut self, cx: &mut Context<Self>) {
-        let Some((checkout_id, _)) = self.open_diff.as_ref() else {
+        let Some((checkout_id, _)) = self.diff_pane.open_diff.as_ref() else {
             self.review.opencode_sessions.clear();
             return;
         };
@@ -1831,7 +1843,7 @@ impl TerminalWindow {
         if self.review.destination_busy || self.review.opencode_loading {
             return;
         }
-        let Some((checkout_id, _)) = self.open_diff.as_ref() else {
+        let Some((checkout_id, _)) = self.diff_pane.open_diff.as_ref() else {
             return;
         };
         let checkout_id = checkout_id.clone();
@@ -1864,8 +1876,10 @@ impl TerminalWindow {
                     app.complete_delivered_review_notes(&checkout_id, rounds, cx);
                 }
                 cx.notify();
-                if app.open_diff.as_ref().map(|(id, _)| id.as_str()) != Some(checkout_id.as_str()) {
-                    if let Some((active, _)) = app.open_diff.clone() {
+                if app.diff_pane.open_diff.as_ref().map(|(id, _)| id.as_str())
+                    != Some(checkout_id.as_str())
+                {
+                    if let Some((active, _)) = app.diff_pane.open_diff.clone() {
                         app.restore_opencode_review(&active, cx);
                     }
                     return;
@@ -1895,7 +1909,7 @@ impl TerminalWindow {
         if self.review.destination_busy {
             return;
         }
-        let Some((checkout_id, _)) = self.open_diff.as_ref() else {
+        let Some((checkout_id, _)) = self.diff_pane.open_diff.as_ref() else {
             return;
         };
         let checkout_id = checkout_id.clone();
@@ -1929,8 +1943,10 @@ impl TerminalWindow {
                     app.complete_delivered_review_notes(&checkout_id, rounds, cx);
                 }
                 cx.notify();
-                if app.open_diff.as_ref().map(|(id, _)| id.as_str()) != Some(checkout_id.as_str()) {
-                    if let Some((active, _)) = app.open_diff.clone() {
+                if app.diff_pane.open_diff.as_ref().map(|(id, _)| id.as_str())
+                    != Some(checkout_id.as_str())
+                {
+                    if let Some((active, _)) = app.diff_pane.open_diff.clone() {
                         app.restore_opencode_review(&active, cx);
                     }
                     return;
@@ -1960,7 +1976,7 @@ impl TerminalWindow {
         if self.review.destination_busy {
             return;
         }
-        let Some((checkout_id, _)) = self.open_diff.as_ref() else {
+        let Some((checkout_id, _)) = self.diff_pane.open_diff.as_ref() else {
             return;
         };
         let checkout_id = checkout_id.clone();
@@ -1989,8 +2005,10 @@ impl TerminalWindow {
                     app.complete_delivered_review_notes(&checkout_id, rounds, cx);
                 }
                 cx.notify();
-                if app.open_diff.as_ref().map(|(id, _)| id.as_str()) != Some(checkout_id.as_str()) {
-                    if let Some((active, _)) = app.open_diff.clone() {
+                if app.diff_pane.open_diff.as_ref().map(|(id, _)| id.as_str())
+                    != Some(checkout_id.as_str())
+                {
+                    if let Some((active, _)) = app.diff_pane.open_diff.clone() {
                         app.restore_opencode_review(&active, cx);
                     }
                     return;
@@ -2049,7 +2067,7 @@ impl TerminalWindow {
         self.review.forget_confirmation = false;
         // The store is one file for the whole workspace, so this is not about a diff;
         // an open one is only re-read afterwards, to show what is left of it.
-        let checkout_id = self.open_diff.as_ref().map(|(id, _)| id.clone());
+        let checkout_id = self.diff_pane.open_diff.as_ref().map(|(id, _)| id.clone());
         let Some(home) = std::env::var_os("HOME")
             .map(std::path::PathBuf::from)
             .filter(|p| p.is_absolute())
@@ -2081,7 +2099,7 @@ impl TerminalWindow {
             let result = worker.await;
             let _ = view.update(cx, |app, cx| {
                 app.review.forgetting = false;
-                let still_open = app.open_diff.as_ref().map(|(id, _)| id.as_str());
+                let still_open = app.diff_pane.open_diff.as_ref().map(|(id, _)| id.as_str());
                 let ours = checkout_id.is_some() && still_open == checkout_id.as_deref();
                 match result {
                     Ok((forgotten, rounds)) => {
@@ -2095,7 +2113,7 @@ impl TerminalWindow {
                                 app.review.opencode_rounds = rounds;
                             }
                             app.review.destination_error = None;
-                        } else if let Some((active, _)) = app.open_diff.clone() {
+                        } else if let Some((active, _)) = app.diff_pane.open_diff.clone() {
                             // The diff this was asked about is closed or is another one,
                             // so what was forgotten is not what it is showing.
                             app.restore_opencode_review(&active, cx);
@@ -2202,7 +2220,8 @@ impl TerminalWindow {
         match result {
             Ok(path) => {
                 self.complete_review_notes(checkout_id, completed, cx);
-                if self.open_diff.as_ref().map(|(id, _)| id.as_str()) == Some(checkout_id) {
+                if self.diff_pane.open_diff.as_ref().map(|(id, _)| id.as_str()) == Some(checkout_id)
+                {
                     self.review.destination = Some(muster_core::opencode::Destination::Markdown);
                 }
                 // Keep the receipt visible after the pending notes are gone.
@@ -2221,7 +2240,7 @@ impl TerminalWindow {
         if self.review.exporting || self.review.destination_busy || self.review.opencode_loading {
             return;
         }
-        let Some((checkout_id, _)) = self.open_diff.as_ref() else {
+        let Some((checkout_id, _)) = self.diff_pane.open_diff.as_ref() else {
             return;
         };
         let checkout_id = checkout_id.clone();

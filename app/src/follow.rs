@@ -609,7 +609,7 @@ impl TerminalWindow {
         let visible = previous.as_deref() == Some(terminal)
             && self.document_pane.open_document.is_none()
             && self.document_pane.document_target.is_none()
-            && self.open_diff.is_none();
+            && self.diff_pane.open_diff.is_none();
         let index = self
             .navigation
             .checkout(checkout)

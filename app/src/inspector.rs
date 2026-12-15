@@ -1016,7 +1016,7 @@ impl TerminalWindow {
             path: Some(path.clone()),
         });
         window.blur(cx);
-        self.open_diff = None;
+        self.diff_pane.open_diff = None;
         self.focus_pending = false;
         self.document_pane
             .document_errors
@@ -1095,7 +1095,7 @@ impl TerminalWindow {
         // The origin the read is asked for is the one the window is asking
         // about now, so a read that is on its way for another one is answered
         // by another read.
-        let origin = self.diff_origin.clone();
+        let origin = self.diff_pane.diff_origin.clone();
         let worker = cx.background_executor().spawn(async move {
             muster_core::navigation::status(
                 &repo,
@@ -1116,11 +1116,12 @@ impl TerminalWindow {
                     Ok(status) => {
                         let paths: std::collections::HashSet<_> =
                             status.files.iter().map(|f| f.path.as_str()).collect();
-                        app.expanded_diffs
+                        app.diff_pane
+                            .expanded_diffs
                             .retain(|(owner, path)| owner != &key || paths.contains(path.as_str()));
                         app.accept_git_status(&key, status);
                         app.prune_diff_cache();
-                        if let Some((owner, Some(path))) = app.open_diff.clone()
+                        if let Some((owner, Some(path))) = app.diff_pane.open_diff.clone()
                             && owner == key
                         {
                             app.queue_file_diff(&owner, &path, true, cx);
@@ -1131,11 +1132,13 @@ impl TerminalWindow {
                         // read per expanded path in the workspace on a refresh
                         // nobody is waiting to look at.
                         if app
+                            .diff_pane
                             .open_diff
                             .as_ref()
                             .is_some_and(|(owner, path)| owner == &key && path.is_none())
                         {
                             let expanded: Vec<_> = app
+                                .diff_pane
                                 .expanded_diffs
                                 .iter()
                                 .filter(|(owner, _)| owner == &key)
@@ -1311,7 +1314,7 @@ impl TerminalWindow {
             path: path.to_owned(),
             repo,
             checkout,
-            origin: self.diff_origin.clone(),
+            origin: self.diff_pane.diff_origin.clone(),
         });
         if !wanted {
             self.files_panel.git_diff_errors.insert(
@@ -1480,6 +1483,7 @@ impl TerminalWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let all_selected = self
+            .diff_pane
             .open_diff
             .as_ref()
             .is_some_and(|(id, path)| id.as_str() == checkout_id && path.is_none());
@@ -1541,7 +1545,7 @@ impl TerminalWindow {
             rows.push(ChangeRow::File(file.clone()));
         }
         let id = checkout_id.to_owned();
-        let selected = self.open_diff.clone();
+        let selected = self.diff_pane.open_diff.clone();
         let weak = cx.weak_entity();
         // The change set is read in a panel that can be resized and
         // is never wider than it is drawn: a row that wanted its

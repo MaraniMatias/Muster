@@ -518,7 +518,8 @@ fn perf_large_diff_through_app_state(cx: &mut TestAppContext) {
     fixture.view.update(cx, |app, cx| {
         app.files_panel.git_status.insert(checkout.clone(), status);
         for diff in diffs {
-            app.expanded_diffs
+            app.diff_pane
+                .expanded_diffs
                 .insert((checkout.clone(), diff.path.clone()));
             app.files_panel
                 .git_diff

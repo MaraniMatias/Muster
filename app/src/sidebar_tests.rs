@@ -1063,7 +1063,7 @@ async fn clicking_a_review_item_switches_to_its_worktree(cx: &mut TestAppContext
             "the review's checkout becomes active"
         );
         assert_eq!(
-            app.open_diff,
+            app.diff_pane.open_diff,
             Some((worktree.clone(), Some("notes.txt".into()))),
             "the clicked file becomes the active diff"
         );
@@ -1072,6 +1072,7 @@ async fn clicking_a_review_item_switches_to_its_worktree(cx: &mut TestAppContext
         fixture
             .view
             .read(cx)
+            .diff_pane
             .diff_view
             .as_ref()
             .is_some_and(|view| view.ready.contains("notes.txt"))
@@ -2366,12 +2367,12 @@ async fn a_row_with_no_line_counts_still_opens_its_change_set(cx: &mut TestAppCo
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
         assert_eq!(
-            app.open_diff,
+            app.diff_pane.open_diff,
             Some((fixture.checkout.clone(), None)),
             "a row whose counts are zero opened the terminal instead of its changes"
         );
         assert_eq!(app.files_panel.inspector_tab, InspectorTab::Changes);
-        assert!(app.pending_row_choice.is_none());
+        assert!(app.diff_pane.pending_row_choice.is_none());
         assert_eq!(
             app.files_panel.diff_totals[&fixture.checkout],
             DiffTotals {
@@ -2408,20 +2409,23 @@ async fn a_click_before_the_change_list_is_read_waits_for_it(cx: &mut TestAppCon
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
         assert!(
-            app.pending_row_choice.is_some(),
+            app.diff_pane.pending_row_choice.is_some(),
             "the click decided without asking Git"
         );
         assert!(
-            app.open_diff.is_none() && !app.focus_pending,
+            app.diff_pane.open_diff.is_none() && !app.focus_pending,
             "the click answered for a checkout nobody had read"
         );
     });
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-        fixture.view.read(cx).pending_row_choice.is_none()
+        fixture.view.read(cx).diff_pane.pending_row_choice.is_none()
     })
     .await;
     fixture.view.read_with(cx, |app, _| {
-        assert_eq!(app.open_diff, Some((fixture.checkout.clone(), None)));
+        assert_eq!(
+            app.diff_pane.open_diff,
+            Some((fixture.checkout.clone(), None))
+        );
         assert_eq!(app.files_panel.inspector_tab, InspectorTab::Changes);
     });
     close(&fixture, cx);
@@ -2464,7 +2468,7 @@ async fn a_committed_change_ahead_of_the_merge_base_opens_the_change_set(cx: &mu
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
         assert_eq!(
-            app.open_diff,
+            app.diff_pane.open_diff,
             Some((worktree.clone(), None)),
             "a worktree whose change is committed but uncounted showed its terminal"
         );
@@ -2525,14 +2529,14 @@ async fn a_known_clean_checkout_shows_its_terminal(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-        fixture.view.read(cx).pending_row_choice.is_none()
+        fixture.view.read(cx).diff_pane.pending_row_choice.is_none()
     })
     .await;
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
         fixture.view.read_with(cx, |app, cx| {
             assert!(
-                app.open_diff.is_none(),
+                app.diff_pane.open_diff.is_none(),
                 "a clean checkout opened a change set"
             );
             assert!(
@@ -2549,8 +2553,8 @@ async fn a_known_clean_checkout_shows_its_terminal(cx: &mut TestAppContext) {
         window.render_frame(cx);
         window.click(format!("select-checkout-{}", fixture.checkout), cx);
         fixture.view.read_with(cx, |app, cx| {
-            assert!(app.open_diff.is_none());
-            assert!(app.pending_row_choice.is_none());
+            assert!(app.diff_pane.open_diff.is_none());
+            assert!(app.diff_pane.pending_row_choice.is_none());
             assert!(!app
                 .files_panel
                 .git_status_running
@@ -2591,10 +2595,10 @@ async fn a_failed_change_read_is_said_rather_than_called_clean(cx: &mut TestAppC
             "the read did not fail, so this is not the case it was written for"
         );
         assert!(
-            app.pending_row_choice.is_none(),
+            app.diff_pane.pending_row_choice.is_none(),
             "the click is still waiting on a read that already failed"
         );
-        assert!(app.open_diff.is_none());
+        assert!(app.diff_pane.open_diff.is_none());
         assert!(!app.focus_pending, "a failed read took the keyboard");
     });
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -2660,7 +2664,7 @@ async fn a_clean_list_cached_before_a_failed_read_is_not_a_clean_checkout(cx: &m
                 "the failed read dropped the list the decision is being taken against"
             );
             assert!(
-                app.pending_row_choice.is_some(),
+                app.diff_pane.pending_row_choice.is_some(),
                 "the click read the cached clean list as the newest answer and took it"
             );
             let terminal = app.terminal().expect("the checkout's own shell");
@@ -2668,7 +2672,7 @@ async fn a_clean_list_cached_before_a_failed_read_is_not_a_clean_checkout(cx: &m
                 !terminal.read(cx).focus_handle(cx).is_focused(window),
                 "a read that failed put the keyboard where a clean answer would have put it"
             );
-            assert!(app.open_diff.is_none());
+            assert!(app.diff_pane.open_diff.is_none());
         });
     })
     .unwrap();
@@ -2677,8 +2681,8 @@ async fn a_clean_list_cached_before_a_failed_read_is_not_a_clean_checkout(cx: &m
     })
     .await;
     fixture.view.read_with(cx, |app, _| {
-        assert!(app.pending_row_choice.is_none());
-        assert!(app.open_diff.is_none());
+        assert!(app.diff_pane.pending_row_choice.is_none());
+        assert!(app.diff_pane.open_diff.is_none());
         assert!(!app.focus_pending, "a failed read took the keyboard");
     });
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -2725,11 +2729,11 @@ async fn a_cached_change_list_is_not_opened_after_the_read_behind_it_failed(
                 "the list this test starts from is empty, so the rest is not this case"
             );
             assert!(
-                app.open_diff.is_none(),
+                app.diff_pane.open_diff.is_none(),
                 "a read that failed still opened the change set it left behind"
             );
             assert!(
-                app.pending_row_choice.is_some(),
+                app.diff_pane.pending_row_choice.is_some(),
                 "the click took the cached list as an answer no read has confirmed"
             );
         });
@@ -2740,8 +2744,8 @@ async fn a_cached_change_list_is_not_opened_after_the_read_behind_it_failed(
     })
     .await;
     fixture.view.read_with(cx, |app, _| {
-        assert!(app.pending_row_choice.is_none());
-        assert!(app.open_diff.is_none());
+        assert!(app.diff_pane.pending_row_choice.is_none());
+        assert!(app.diff_pane.open_diff.is_none());
         assert!(!app.focus_pending);
     });
     close(&fixture, cx);
@@ -2765,7 +2769,7 @@ async fn a_late_read_does_not_navigate_back_to_the_checkout_left_behind(cx: &mut
     })
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-        fixture.view.read(cx).open_diff == Some((worktree.clone(), None))
+        fixture.view.read(cx).diff_pane.open_diff == Some((worktree.clone(), None))
     })
     .await;
     // Every read has landed by now, including the one for the checkout the
@@ -2773,8 +2777,8 @@ async fn a_late_read_does_not_navigate_back_to_the_checkout_left_behind(cx: &mut
     cx.run_until_parked();
     fixture.view.read_with(cx, |app, _| {
         assert!(app.files_panel.git_status.contains_key(&fixture.checkout));
-        assert!(app.pending_row_choice.is_none());
-        assert_eq!(app.open_diff, Some((worktree.clone(), None)));
+        assert!(app.diff_pane.pending_row_choice.is_none());
+        assert_eq!(app.diff_pane.open_diff, Some((worktree.clone(), None)));
         assert_eq!(
             app.navigation.active_checkout.as_deref(),
             Some(worktree.as_str())
@@ -2810,9 +2814,9 @@ async fn a_late_read_does_not_take_the_terminal_the_person_asked_for(cx: &mut Te
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
         fixture.view.read_with(cx, |app, cx| {
-            assert!(app.pending_row_choice.is_none());
+            assert!(app.diff_pane.pending_row_choice.is_none());
             assert!(
-                app.open_diff.is_none(),
+                app.diff_pane.open_diff.is_none(),
                 "a late read put a change set over the terminal the person chose"
             );
             assert_eq!(
@@ -2864,9 +2868,9 @@ async fn a_late_read_does_not_take_the_document_the_person_asked_for(cx: &mut Te
     .await;
     cx.run_until_parked();
     fixture.view.read_with(cx, |app, _| {
-        assert!(app.pending_row_choice.is_none());
+        assert!(app.diff_pane.pending_row_choice.is_none());
         assert!(
-            app.open_diff.is_none(),
+            app.diff_pane.open_diff.is_none(),
             "a late read put a change set over the document being read"
         );
     });
@@ -2885,10 +2889,10 @@ fn a_plain_directory_row_still_shows_its_terminal(cx: &mut TestAppContext) {
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
         assert!(
-            app.pending_row_choice.is_none(),
+            app.diff_pane.pending_row_choice.is_none(),
             "a plain folder is waiting for a Git read that will never answer"
         );
-        assert!(app.open_diff.is_none());
+        assert!(app.diff_pane.open_diff.is_none());
         assert!(app.document_pane.open_document.is_none());
     });
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -2930,7 +2934,7 @@ fn a_worktree_row_and_the_label_on_it_do_the_same_thing(cx: &mut TestAppContext)
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
         assert_eq!(
-            app.open_diff,
+            app.diff_pane.open_diff,
             Some((fixture.checkout.clone(), None)),
             "a row with a change set opened the terminal instead of them"
         );
@@ -2945,14 +2949,17 @@ fn a_worktree_row_and_the_label_on_it_do_the_same_thing(cx: &mut TestAppContext)
         app.files_panel
             .git_status
             .insert(fixture.checkout.clone(), status_of(&[]));
-        app.open_diff = Some((fixture.checkout.clone(), None));
+        app.diff_pane.open_diff = Some((fixture.checkout.clone(), None));
     });
     cx.update_window(fixture.handle, |_, window, cx| {
         window.click(label, cx);
     })
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
-        assert!(app.open_diff.is_none(), "a clean row invented a change set");
+        assert!(
+            app.diff_pane.open_diff.is_none(),
+            "a clean row invented a change set"
+        );
         assert!(app.document_pane.open_document.is_none());
     });
     close(&fixture, cx);
@@ -2992,7 +2999,10 @@ async fn the_row_and_the_figures_on_it_make_the_same_decision(cx: &mut TestAppCo
     })
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
-        assert_eq!(app.open_diff, Some((fixture.checkout.clone(), None)));
+        assert_eq!(
+            app.diff_pane.open_diff,
+            Some((fixture.checkout.clone(), None))
+        );
     });
     close(&fixture, cx);
 }

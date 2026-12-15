@@ -1099,7 +1099,7 @@ fn the_whole_diff_header_row_opens_and_closes_its_file(cx: &mut TestAppContext) 
     .unwrap();
     cx.run_until_parked();
     let opened = fixture.view.read_with(cx, |app, _| {
-        app.expanded_diffs.contains(&key) && app.files_panel.git_diff.contains_key(&key)
+        app.diff_pane.expanded_diffs.contains(&key) && app.files_panel.git_diff.contains_key(&key)
     });
     assert!(opened, "a click on the row reads the file's diff");
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -1114,7 +1114,7 @@ fn the_whole_diff_header_row_opens_and_closes_its_file(cx: &mut TestAppContext) 
     cx.run_until_parked();
     let closed = fixture
         .view
-        .read_with(cx, |app, _| !app.expanded_diffs.contains(&key));
+        .read_with(cx, |app, _| !app.diff_pane.expanded_diffs.contains(&key));
     assert!(closed, "clicking the open row closes it again");
     close(&fixture, cx);
 }
@@ -1568,7 +1568,8 @@ fn the_pinned_header_scrolls_the_patch_and_folds_its_file(cx: &mut TestAppContex
     .unwrap();
     cx.run_until_parked();
     let folded = fixture.view.read_with(cx, |app, _| {
-        !app.expanded_diffs
+        !app.diff_pane
+            .expanded_diffs
             .contains(&(fixture.checkout.clone(), "a.rs".to_owned()))
     });
     assert!(folded, "the pinned header folds the file it names");

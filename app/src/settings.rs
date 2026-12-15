@@ -1346,7 +1346,7 @@ impl TerminalWindow {
                 // Where a round would be written for the mode this row is showing, which is not
                 // necessarily the one on file yet: it is a draft, and the row answers for the draft.
                 let folder = self
-                    .open_diff
+                    .diff_pane.open_diff
                     .as_ref()
                     .map(|(id, _)| id.as_str())
                     .or(self.navigation.active_checkout.as_deref())
@@ -1362,7 +1362,7 @@ impl TerminalWindow {
                 // writes to, so what clearing it needs is a checkout rather than a diff open:
                 // the panel is opened from the title bar, where no diff is open.
                 let can_clear = storage == ReviewStorage::Default
-                    && (self.open_diff.is_some() || self.navigation.active_checkout.is_some());
+                    && (self.diff_pane.open_diff.is_some() || self.navigation.active_checkout.is_some());
                 // A control that cannot be pressed says why: this one is unavailable for two
                 // different reasons, and a person who cannot press it has no other way to ask.
                 let clear_reason = match (storage, can_clear) {

@@ -219,18 +219,18 @@ impl TerminalWindow {
     /// measured against rather than a branch it does not hold.
     pub(crate) fn effective_origin(&self, checkout: &str) -> DiffOrigin {
         if let Some(status) = self.files_panel.git_status.get(checkout)
-            && status.requested_origin == self.diff_origin
+            && status.requested_origin == self.diff_pane.diff_origin
         {
             return status.origin.clone();
         }
-        match &self.diff_origin {
+        match &self.diff_pane.diff_origin {
             DiffOrigin::Branch(name) => {
                 let held = self
                     .checkout_repo(checkout)
                     .is_some_and(|repo| repo.branches.iter().any(|branch| branch == name));
                 let default = self.default_branch_name(checkout);
                 if held && name != &default {
-                    self.diff_origin.clone()
+                    self.diff_pane.diff_origin.clone()
                 } else {
                     DiffOrigin::DefaultBranch
                 }
@@ -277,10 +277,10 @@ impl TerminalWindow {
     /// rather than changing what is on screen: the answers that arrive replace
     /// the ones they were read against, and the ones on screen stay until then.
     pub(crate) fn set_diff_origin(&mut self, origin: DiffOrigin, cx: &mut Context<Self>) {
-        if self.diff_origin == origin {
+        if self.diff_pane.diff_origin == origin {
             return;
         }
-        self.diff_origin = origin;
+        self.diff_pane.diff_origin = origin;
         // A read that is on its way was asked for the other origin, so its answer
         // is about another change set and must not be drawn.
         self.files_panel.git_diff_request.clear();
@@ -387,27 +387,27 @@ impl TerminalWindow {
     /// what should be on screen. An answer that arrives after any of those is
     /// dropped rather than allowed to put a change set, or the keyboard, over it.
     pub(crate) fn settle_row_choice(&mut self, cx: &mut Context<Self>) {
-        let Some(choice) = self.pending_row_choice.clone() else {
+        let Some(choice) = self.diff_pane.pending_row_choice.clone() else {
             return;
         };
         if choice.intent != self.view_intent {
-            self.pending_row_choice = None;
+            self.diff_pane.pending_row_choice = None;
             return;
         }
         match self.change_presence(&choice.checkout) {
             ChangePresence::Present => {
-                self.pending_row_choice = None;
+                self.diff_pane.pending_row_choice = None;
                 self.files_panel.inspector_tab = InspectorTab::Changes;
                 self.open_changes(&choice.checkout, None, cx);
             }
             ChangePresence::Absent => {
-                self.pending_row_choice = None;
+                self.diff_pane.pending_row_choice = None;
                 // Nothing central is open, so the next frame hands the keyboard to
                 // the terminal rather than this background answer taking it.
                 self.focus_pending = true;
             }
             ChangePresence::Failed => {
-                self.pending_row_choice = None;
+                self.diff_pane.pending_row_choice = None;
                 let error = self
                     .files_panel
                     .git_status_errors
@@ -1077,8 +1077,8 @@ fn review_title_row(
                 .resting_tooltip("Close preview")
                 .on_click(move |_, window, cx| {
                     let _ = close.update(cx, |app, cx| {
-                        app.open_diff = None;
-                        app.diff_view = None;
+                        app.diff_pane.open_diff = None;
+                        app.diff_pane.diff_view = None;
                         app.prune_diff_cache();
                         // A close is a close: the row that
                         // named this view goes with it.
@@ -1310,7 +1310,7 @@ impl TerminalWindow {
             return;
         }
         self.clear_document(cx);
-        self.open_diff = None;
+        self.diff_pane.open_diff = None;
         self.persist();
         self.refresh_diff_totals(cx);
         match self.change_presence(checkout) {
@@ -1324,7 +1324,7 @@ impl TerminalWindow {
             // checkout nobody has read yet costs Git a read and not a process per
             // row.
             ChangePresence::Unknown | ChangePresence::Failed => {
-                self.pending_row_choice = Some(RowChoice {
+                self.diff_pane.pending_row_choice = Some(RowChoice {
                     checkout: checkout.to_owned(),
                     intent: self.view_intent,
                 });
@@ -1367,7 +1367,7 @@ impl TerminalWindow {
         cx: &mut Context<Self>,
     ) {
         self.clear_document(cx);
-        self.open_diff = Some((checkout.to_owned(), path.clone()));
+        self.diff_pane.open_diff = Some((checkout.to_owned(), path.clone()));
         // The pane is on a change from here on, and the row that says so is
         // named after it.
         self.view_pin = Some(ViewPin {
@@ -1403,7 +1403,8 @@ impl TerminalWindow {
     /// keeping one state transition each. A single file's diff is already read
     /// before it is drawn, so this is the change set's path.
     pub(crate) fn expand_diff_file(&mut self, checkout: &str, path: &str, cx: &mut Context<Self>) {
-        self.expanded_diffs
+        self.diff_pane
+            .expanded_diffs
             .insert((checkout.to_owned(), path.to_owned()));
         self.request_file_diff(checkout, path, cx);
     }
@@ -1412,7 +1413,7 @@ impl TerminalWindow {
     /// queue slot that was reading it.
     pub(crate) fn collapse_diff_file(&mut self, checkout: &str, path: &str) {
         let key = (checkout.to_owned(), path.to_owned());
-        self.expanded_diffs.remove(&key);
+        self.diff_pane.expanded_diffs.remove(&key);
         self.files_panel.diff_queue.forget(&key);
         self.files_panel.git_diff_request.remove(&key);
         self.files_panel.git_diff.remove(&key);
@@ -1420,8 +1421,8 @@ impl TerminalWindow {
     }
 
     pub(crate) fn prune_diff_cache(&mut self) {
-        let owner = self.open_diff.as_ref();
-        let expanded = &self.expanded_diffs;
+        let owner = self.diff_pane.open_diff.as_ref();
+        let expanded = &self.diff_pane.expanded_diffs;
         let wanted = |key: &(String, String)| {
             owner.is_some_and(|(checkout, path)| {
                 &key.0 == checkout
@@ -1453,7 +1454,7 @@ impl TerminalWindow {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let target = self.table_diff_target();
-        let showing = match (&self.diff_table_preview, &target) {
+        let showing = match (&self.diff_pane.diff_table_preview, &target) {
             (Some(current), Some((_, path, _))) => current == path,
             _ => false,
         };
@@ -1484,7 +1485,7 @@ impl TerminalWindow {
     /// and a patch does not: a patch is the lines that changed, and a table is
     /// the records that did not change as much as the ones that did.
     fn table_diff_target(&self) -> Option<(String, String, [std::sync::Arc<str>; 2])> {
-        let (checkout, selected) = self.open_diff.clone()?;
+        let (checkout, selected) = self.diff_pane.open_diff.clone()?;
         let path = selected?;
         if !crate::document::is_delimited(&path) {
             return None;
@@ -1547,7 +1548,7 @@ impl TerminalWindow {
                     .accessibility_label(accessibility)
                     .resting_tooltip(tooltip)
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        app.diff_table_preview = if showing_table {
+                        app.diff_pane.diff_table_preview = if showing_table {
                             None
                         } else {
                             Some(path.clone())
@@ -1576,7 +1577,7 @@ impl TerminalWindow {
             .map(|diff| diff.revision.clone())
             .unwrap_or_default();
         let key = format!("{checkout}\0{path}\0{revision}");
-        if self.diff_table_key != key || self.diff_table_comparison.is_none() {
+        if self.diff_pane.diff_table_key != key || self.diff_pane.diff_table_comparison.is_none() {
             let hint = csv::Delimiter::from_extension(
                 path.rsplit(['/', '\\'])
                     .next()
@@ -1591,12 +1592,12 @@ impl TerminalWindow {
             } else {
                 new.columns.clone()
             };
-            self.diff_table_comparison =
+            self.diff_pane.diff_table_comparison =
                 Some((columns, std::sync::Arc::new(csv::diff(&old, &new))));
-            self.diff_table_key = key;
-            self.diff_table_grid = Grid::new();
+            self.diff_pane.diff_table_key = key;
+            self.diff_pane.diff_table_grid = Grid::new();
         }
-        let Some((columns, compared)) = self.diff_table_comparison.clone() else {
+        let Some((columns, compared)) = self.diff_pane.diff_table_comparison.clone() else {
             return div().into_any_element();
         };
         let rows = compared
@@ -1630,7 +1631,7 @@ impl TerminalWindow {
                     .into(),
             );
         }
-        let grid = self.diff_table_grid.clone();
+        let grid = self.diff_pane.diff_table_grid.clone();
         div()
             .id("diff-table")
             .test_support()
@@ -1685,8 +1686,8 @@ impl TerminalWindow {
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let Some(owner) = self.open_diff.clone() else {
-            self.diff_view = None;
+        let Some(owner) = self.diff_pane.open_diff.clone() else {
+            self.diff_pane.diff_view = None;
             self.prune_diff_cache();
             return None;
         };
@@ -1737,7 +1738,7 @@ impl TerminalWindow {
         let mut notices = std::collections::HashMap::new();
         for path in &paths {
             let key = (checkout.clone(), path.clone());
-            if selected.is_none() && !self.expanded_diffs.contains(&key) {
+            if selected.is_none() && !self.diff_pane.expanded_diffs.contains(&key) {
                 continue;
             }
             let (message, retry) = if let Some(error) = self.files_panel.git_diff_errors.get(&key) {
@@ -1780,6 +1781,7 @@ impl TerminalWindow {
             }
         }
         let rebuild = self
+            .diff_pane
             .diff_view
             .as_ref()
             .is_none_or(|view| view.owner != owner || view.revisions != revisions);
@@ -1825,7 +1827,12 @@ impl TerminalWindow {
                 }
                 files.push(file);
             }
-            if let Some(view) = self.diff_view.as_mut().filter(|view| view.owner == owner) {
+            if let Some(view) = self
+                .diff_pane
+                .diff_view
+                .as_mut()
+                .filter(|view| view.owner == owner)
+            {
                 view.state.update(cx, |state, cx| {
                     let selection = state.selected_lines().filter(|range| {
                         view.revisions
@@ -1866,7 +1873,7 @@ impl TerminalWindow {
                     composer.checkout_id == *checkout
                         && selected.as_ref().is_none_or(|path| path == &composer.path)
                 });
-                self.diff_view = Some(DiffView {
+                self.diff_pane.diff_view = Some(DiffView {
                     owner: owner.clone(),
                     revisions,
                     state,
@@ -1883,19 +1890,20 @@ impl TerminalWindow {
         }
         // Restore the note's mark only when neither a gutter range nor a
         // window text selection is active. Text gestures have no selected_lines.
-        if self.diff_view.as_ref().is_some_and(|view| {
+        if self.diff_pane.diff_view.as_ref().is_some_and(|view| {
             !view.pointer_down && view.state.read(cx).selected_lines().is_none()
         }) && !gpui_kit::base::TextSelection::has_selection(window, cx)
         {
             self.sync_review_note_selection(cx);
         }
-        let view = self.diff_view.as_ref()?;
+        let view = self.diff_pane.diff_view.as_ref()?;
         notices.extend(
             view.parse_errors
                 .iter()
                 .filter(|(path, _)| {
                     selected.is_some()
                         || self
+                            .diff_pane
                             .expanded_diffs
                             .contains(&(checkout.clone(), (*path).clone()))
                 })
@@ -1911,6 +1919,7 @@ impl TerminalWindow {
                     !ready_paths.contains(path)
                         || (selected.is_none()
                             && !self
+                                .diff_pane
                                 .expanded_diffs
                                 .contains(&(checkout.clone(), path.clone()))),
                     cx,
@@ -2055,7 +2064,11 @@ impl TerminalWindow {
                 composer.anchor.1,
             );
             annotations.push(DiffAnnotation::line("review-composer", anchor.clone()));
-            if let Some(view) = self.diff_view.as_mut().filter(|view| view.resume_composer)
+            if let Some(view) = self
+                .diff_pane
+                .diff_view
+                .as_mut()
+                .filter(|view| view.resume_composer)
                 && !state.read(cx).is_file_collapsed(&composer.path)
                 && state.read(cx).has_line(&anchor)
             {
@@ -2067,7 +2080,7 @@ impl TerminalWindow {
                 window.defer(cx, move |window, cx| focus.focus(window, cx));
             }
         } else if self.review.composer.is_none()
-            && let Some(view) = self.diff_view.as_mut()
+            && let Some(view) = self.diff_pane.diff_view.as_mut()
         {
             view.resume_composer = false;
         }
@@ -2301,7 +2314,7 @@ impl TerminalWindow {
                         .capture_any_mouse_down(cx.listener(
                             |app, event: &gpui_kit::MouseDownEvent, _, _| {
                                 if event.button == gpui_kit::MouseButton::Left
-                                    && let Some(view) = app.diff_view.as_mut()
+                                    && let Some(view) = app.diff_pane.diff_view.as_mut()
                                 {
                                     view.pointer_down = true;
                                 }
@@ -2310,7 +2323,7 @@ impl TerminalWindow {
                         .on_mouse_up(
                             gpui_kit::MouseButton::Left,
                             cx.listener(|app, _, _, cx| {
-                                if let Some(view) = app.diff_view.as_mut() {
+                                if let Some(view) = app.diff_pane.diff_view.as_mut() {
                                     view.pointer_down = false;
                                 }
                                 cx.notify();
@@ -2319,7 +2332,7 @@ impl TerminalWindow {
                         .on_mouse_up_out(
                             gpui_kit::MouseButton::Left,
                             cx.listener(|app, _, _, cx| {
-                                if let Some(view) = app.diff_view.as_mut() {
+                                if let Some(view) = app.diff_pane.diff_view.as_mut() {
                                     view.pointer_down = false;
                                 }
                                 cx.notify();

@@ -1464,7 +1464,7 @@ async fn changes_open_in_the_center_and_refresh_without_replacing_the_terminal(
     .await;
     fixture.view.read_with(cx, |app, _| {
         assert_eq!(
-            app.open_diff,
+            app.diff_pane.open_diff,
             Some((fixture.checkout.clone(), Some("change.txt".into())))
         );
         assert!(app.document_pane.open_document.is_none());
@@ -1505,7 +1505,7 @@ async fn changes_open_in_the_center_and_refresh_without_replacing_the_terminal(
     })
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
-        assert!(app.open_diff.is_none());
+        assert!(app.diff_pane.open_diff.is_none());
         for id in &terminal_ids {
             assert!(app.terminals_state.terminals.contains_key(id));
         }
@@ -1545,6 +1545,7 @@ async fn changes_open_in_the_center_and_refresh_without_replacing_the_terminal(
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
         assert!(app
+            .diff_pane
             .expanded_diffs
             .contains(&(fixture.checkout.clone(), "change.txt".into())));
     });
@@ -1620,7 +1621,7 @@ fn the_titlebar_can_choose_the_diff_origin(cx: &mut TestAppContext) {
     cx.run_until_parked();
     fixture.view.read_with(cx, |app, _| {
         let target = DiffOrigin::Branch("comparison-target".to_owned());
-        assert_eq!(app.diff_origin, target);
+        assert_eq!(app.diff_pane.diff_origin, target);
         assert_eq!(app.open_crumb, None, "confirming a row closes its menu");
     });
     close(&fixture, cx);
@@ -1641,7 +1642,7 @@ async fn the_diff_origin_chooser_asks_for_another_change_set(cx: &mut TestAppCon
     });
     read_status(&fixture, &fixture.checkout, cx).await;
     fixture.view.read_with(cx, |app, _| {
-        assert_eq!(app.diff_origin, DiffOrigin::DefaultBranch);
+        assert_eq!(app.diff_pane.diff_origin, DiffOrigin::DefaultBranch);
         let files = &app.files_panel.git_status[&fixture.checkout].files;
         assert!(
             files.iter().any(|file| file.path == "committed.txt"),
@@ -1680,7 +1681,7 @@ async fn the_diff_origin_chooser_asks_for_another_change_set(cx: &mut TestAppCon
     })
     .await;
     fixture.view.read_with(cx, |app, _| {
-        assert_eq!(app.diff_origin, DiffOrigin::WorkingTree);
+        assert_eq!(app.diff_pane.diff_origin, DiffOrigin::WorkingTree);
         let files = &app.files_panel.git_status[&fixture.checkout].files;
         assert!(
             !files.iter().any(|file| file.path == "committed.txt"),
@@ -1806,7 +1807,10 @@ async fn the_origin_chooser_searches_the_branches_it_offers(cx: &mut TestAppCont
     })
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
-        assert_eq!(app.diff_origin, DiffOrigin::Branch("feature".to_owned()));
+        assert_eq!(
+            app.diff_pane.diff_origin,
+            DiffOrigin::Branch("feature".to_owned())
+        );
     });
     close(&fixture, cx);
 }
@@ -2184,7 +2188,7 @@ async fn a_refresh_reads_expanded_diffs_only_while_the_change_set_is_open(cx: &m
     let key = (fixture.checkout.clone(), "change.txt".to_owned());
     fixture.view.update(cx, |app, cx| {
         app.files_panel.inspector_tab = InspectorTab::Changes;
-        app.expanded_diffs.insert(key.clone());
+        app.diff_pane.expanded_diffs.insert(key.clone());
         app.request_git_status(&fixture.checkout, cx);
     });
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
@@ -2205,7 +2209,7 @@ async fn a_refresh_reads_expanded_diffs_only_while_the_change_set_is_open(cx: &m
         );
     });
     fixture.view.update(cx, |app, cx| {
-        app.open_diff = Some((fixture.checkout.clone(), None));
+        app.diff_pane.open_diff = Some((fixture.checkout.clone(), None));
         app.request_git_status(&fixture.checkout, cx);
     });
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
@@ -2257,7 +2261,8 @@ async fn a_burst_of_expansions_answers_every_one_of_them(cx: &mut TestAppContext
     });
     fixture.view.update(cx, |app, cx| {
         for path in &paths {
-            app.expanded_diffs
+            app.diff_pane
+                .expanded_diffs
                 .insert((fixture.checkout.clone(), path.clone()));
             app.request_file_diff(&fixture.checkout, path, cx);
         }
@@ -2331,7 +2336,7 @@ async fn large_json_uses_one_retained_unified_view_with_real_source_coordinates(
     let first = fixture.view.read_with(cx, |app, cx| {
         let diff = &app.files_panel.git_diff[&key];
         assert!(diff.large && !diff.too_large && diff.patch.contains("key1499"));
-        let state = app.diff_view.as_ref().unwrap().state.clone();
+        let state = app.diff_pane.diff_view.as_ref().unwrap().state.clone();
         assert_eq!(state.read(cx).mode(), DiffMode::Unified);
         assert_eq!(state.read(cx).files()[0].language().as_ref(), "json");
         state
@@ -2357,7 +2362,7 @@ async fn large_json_uses_one_retained_unified_view_with_real_source_coordinates(
         .unwrap();
     fixture.view.read_with(cx, |app, _| {
         assert_eq!(
-            app.diff_view.as_ref().unwrap().state.entity_id(),
+            app.diff_pane.diff_view.as_ref().unwrap().state.entity_id(),
             first.entity_id()
         )
     });
@@ -2380,7 +2385,8 @@ async fn large_json_uses_one_retained_unified_view_with_real_source_coordinates(
     .await;
     fixture.view.update(cx, |app, cx| {
         for path in ["package.json", "other.json"] {
-            app.expanded_diffs
+            app.diff_pane
+                .expanded_diffs
                 .insert((fixture.checkout.clone(), path.into()));
             app.request_file_diff(&fixture.checkout, path, cx);
         }
@@ -2397,7 +2403,7 @@ async fn large_json_uses_one_retained_unified_view_with_real_source_coordinates(
     cx.update_window(fixture.handle, |_, window, cx| window.render_frame(cx))
         .unwrap();
     let all = fixture.view.read_with(cx, |app, cx| {
-        let state = app.diff_view.as_ref().unwrap().state.clone();
+        let state = app.diff_pane.diff_view.as_ref().unwrap().state.clone();
         assert_eq!(state.read(cx).files().len(), 2);
         assert!(!state.read(cx).is_file_collapsed("package.json"));
         state
@@ -2423,7 +2429,7 @@ async fn large_json_uses_one_retained_unified_view_with_real_source_coordinates(
         .unwrap();
     fixture.view.read_with(cx, |app, _| {
         assert_eq!(
-            app.diff_view.as_ref().unwrap().state.entity_id(),
+            app.diff_pane.diff_view.as_ref().unwrap().state.entity_id(),
             all.entity_id()
         )
     });
@@ -2439,6 +2445,7 @@ async fn large_json_uses_one_retained_unified_view_with_real_source_coordinates(
             .unwrap();
         fixture.view.read_with(cx, |app, _| {
             assert!(app
+                .diff_pane
                 .diff_view
                 .as_ref()
                 .unwrap()
@@ -2583,7 +2590,7 @@ async fn diff_injections_use_full_sources_without_moving_review_anchors(cx: &mut
             );
             assert_eq!(diff.syntax_sources.as_ref().unwrap()[0].as_ref(), old);
             assert_eq!(diff.syntax_sources.as_ref().unwrap()[1].as_ref(), new);
-            app.diff_view.as_ref().unwrap().state.clone()
+            app.diff_pane.diff_view.as_ref().unwrap().state.clone()
         });
         let position = DiffLinePosition::new(
             path,
@@ -3452,7 +3459,7 @@ async fn the_file_and_change_lists_line_up_on_legacy_columns(cx: &mut TestAppCon
                 .unwrap()
                 .files[0]
                 .status = status.into();
-            app.open_diff = Some((fixture.checkout.clone(), None));
+            app.diff_pane.open_diff = Some((fixture.checkout.clone(), None));
             cx.notify();
         });
         cx.update_window(fixture.handle, |_, window, cx| {
@@ -4964,7 +4971,9 @@ async fn a_document_offers_the_changes_of_a_file_that_has_them(cx: &mut TestAppC
     })
     .unwrap();
     assert_eq!(
-        fixture.view.read_with(cx, |app, _| app.open_diff.clone()),
+        fixture
+            .view
+            .read_with(cx, |app, _| app.diff_pane.open_diff.clone()),
         Some((fixture.checkout.clone(), Some("notes.md".into()))),
         "the button did not open this file's changes"
     );
@@ -5022,7 +5031,9 @@ async fn a_files_changes_offer_the_source_of_a_file_that_is_on_disk(cx: &mut Tes
     })
     .await;
     assert!(
-        fixture.view.read_with(cx, |app, _| app.open_diff.is_none()),
+        fixture
+            .view
+            .read_with(cx, |app, _| app.diff_pane.open_diff.is_none()),
         "the document and its changes are one panel, and it shows the document"
     );
 
@@ -5083,9 +5094,9 @@ async fn a_change_set_header_opens_the_working_file_in_the_editor(cx: &mut TestA
     })
     .await;
     fixture.view.read_with(cx, |app, _| {
-        assert!(app.open_diff.is_none());
+        assert!(app.diff_pane.open_diff.is_none());
         assert!(
-            app.expanded_diffs.contains(&key),
+            app.diff_pane.expanded_diffs.contains(&key),
             "the editor button did not fold the file"
         );
     });
@@ -7914,6 +7925,7 @@ async fn review_suggestion_and_export_finish_the_note_and_its_range(cx: &mut Tes
         assert_eq!(app.review.notes_for(&fixture.checkout, None), 2);
         assert!(app.review.exported.is_none());
         assert!(app
+            .diff_pane
             .diff_view
             .as_ref()
             .unwrap()
@@ -7942,6 +7954,7 @@ async fn review_suggestion_and_export_finish_the_note_and_its_range(cx: &mut Tes
         assert_eq!(app.review.exported.as_ref().unwrap().note_paths, note_paths);
         assert_eq!(app.review.notes_for(&fixture.checkout, None), 0);
         assert!(app
+            .diff_pane
             .diff_view
             .as_ref()
             .unwrap()
@@ -8020,6 +8033,7 @@ async fn review_delivery_keeps_an_open_edit_and_never_finishes_uncertain_notes(
                 );
                 assert_eq!(app.review.notes_for(&fixture.checkout, None), 1);
                 assert!(app
+                    .diff_pane
                     .diff_view
                     .as_ref()
                     .unwrap()
@@ -8415,6 +8429,7 @@ async fn diff_code_can_be_selected_and_copied_while_a_note_is_marked(cx: &mut Te
         let state = fixture
             .view
             .read(cx)
+            .diff_pane
             .diff_view
             .as_ref()
             .unwrap()
@@ -8581,7 +8596,7 @@ async fn review_composer_keeps_text_while_widening_and_escape_cancels(cx: &mut T
         // A range nobody can see is a range about the wrong lines, so the draft
         // marks the lines it covers with the diff's own selection.
         fixture.view.read_with(cx, |app, cx| {
-            let state = &app.diff_view.as_ref().unwrap().state;
+            let state = &app.diff_pane.diff_view.as_ref().unwrap().state;
             assert_eq!(
                 state.read(cx).selected_lines(),
                 Some(DiffLineRange::new("change.txt", DiffSide::Modified, 3, 3))
@@ -8646,7 +8661,7 @@ async fn review_composer_keeps_text_while_widening_and_escape_cancels(cx: &mut T
             "{widened:?} vs {card:?}"
         );
         fixture.view.read_with(cx, |app, cx| {
-            let state = &app.diff_view.as_ref().unwrap().state;
+            let state = &app.diff_pane.diff_view.as_ref().unwrap().state;
             assert_eq!(
                 state.read(cx).selected_lines(),
                 Some(DiffLineRange::new("change.txt", DiffSide::Modified, 1, 3))
@@ -8656,7 +8671,7 @@ async fn review_composer_keeps_text_while_widening_and_escape_cancels(cx: &mut T
         // A saved note leaves its lines washed on the diff: the mark is what
         // says which lines the comment is about.
         fixture.view.read_with(cx, |app, cx| {
-            let state = &app.diff_view.as_ref().unwrap().state;
+            let state = &app.diff_pane.diff_view.as_ref().unwrap().state;
             assert_eq!(
                 state.read(cx).selected_lines(),
                 Some(DiffLineRange::new("change.txt", DiffSide::Modified, 1, 3))
@@ -8707,7 +8722,7 @@ async fn review_composer_keeps_text_while_widening_and_escape_cancels(cx: &mut T
         });
         // A note being edited marks the lines it was saved against.
         fixture.view.read_with(cx, |app, cx| {
-            let state = &app.diff_view.as_ref().unwrap().state;
+            let state = &app.diff_pane.diff_view.as_ref().unwrap().state;
             assert_eq!(
                 state.read(cx).selected_lines(),
                 Some(DiffLineRange::new("change.txt", DiffSide::Modified, 1, 3))
@@ -8721,7 +8736,7 @@ async fn review_composer_keeps_text_while_widening_and_escape_cancels(cx: &mut T
         assert!(app.review.composer.is_none());
         // A cancelled draft gives the mark back to the note it came from: the
         // note that was applied last still says which lines it is about.
-        let state = &app.diff_view.as_ref().unwrap().state;
+        let state = &app.diff_pane.diff_view.as_ref().unwrap().state;
         assert_eq!(
             state.read(cx).selected_lines(),
             Some(DiffLineRange::new("change.txt", DiffSide::Modified, 1, 3)),
@@ -8766,7 +8781,7 @@ async fn reopening_a_diff_reveals_and_focuses_its_draft(cx: &mut TestAppContext)
         window.render_frame(cx);
         window.click("close-diff", cx);
         window.render_frame(cx);
-        assert!(fixture.view.read(cx).open_diff.is_none());
+        assert!(fixture.view.read(cx).diff_pane.open_diff.is_none());
         fixture.view.update(cx, |app, cx| {
             app.request_open_changes(&fixture.checkout, None, window, cx);
         });
@@ -8843,7 +8858,7 @@ async fn a_saved_note_is_edited_and_deleted_from_two_icons(cx: &mut TestAppConte
     // A saved note leaves its lines washed on the diff: the mark is what says
     // which lines the comment is about.
     fixture.view.read_with(cx, |app, cx| {
-        let state = &app.diff_view.as_ref().unwrap().state;
+        let state = &app.diff_pane.diff_view.as_ref().unwrap().state;
         assert_eq!(
             state.read(cx).selected_lines(),
             Some(DiffLineRange::new("change.txt", DiffSide::Modified, 3, 3))
@@ -8929,7 +8944,8 @@ async fn a_saved_note_is_edited_and_deleted_from_two_icons(cx: &mut TestAppConte
         // A note that is gone takes its lines with it: the mark belongs to the
         // note, so a note that is not there owns nothing.
         assert!(
-            app.diff_view
+            app.diff_pane
+                .diff_view
                 .as_ref()
                 .unwrap()
                 .state
@@ -9031,7 +9047,7 @@ async fn review_range_picker_moves_the_start_line(cx: &mut TestAppContext) {
             Some(gpui_kit::SharedString::from("+2"))
         );
         // The lines the note now covers are the ones it will be saved against.
-        let state = &app.diff_view.as_ref().unwrap().state;
+        let state = &app.diff_pane.diff_view.as_ref().unwrap().state;
         assert_eq!(
             state.read(cx).selected_lines(),
             Some(DiffLineRange::new("change.txt", DiffSide::Modified, 2, 3))
@@ -9117,7 +9133,7 @@ async fn a_note_can_cover_lines_the_change_removed(cx: &mut TestAppContext) {
             composer.start_picker.read(cx).selected_value().cloned(),
             Some(gpui_kit::SharedString::from("-2"))
         );
-        let state = &app.diff_view.as_ref().unwrap().state;
+        let state = &app.diff_pane.diff_view.as_ref().unwrap().state;
         assert_eq!(
             state.read(cx).selected_lines(),
             Some(DiffLineRange::new("change.txt", DiffSide::Original, 2, 3))
@@ -9236,7 +9252,7 @@ async fn a_note_on_an_added_line_may_start_on_a_removed_one_above_it(cx: &mut Te
             Some(gpui_kit::SharedString::from("-2"))
         );
         // The lines the note now covers are the lines it is saved against.
-        let state = &app.diff_view.as_ref().unwrap().state;
+        let state = &app.diff_pane.diff_view.as_ref().unwrap().state;
         assert_eq!(
             state.read(cx).selected_lines(),
             Some(DiffLineRange::new("change.txt", DiffSide::Original, 2, 3))

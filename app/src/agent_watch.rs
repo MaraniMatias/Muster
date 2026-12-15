@@ -833,7 +833,8 @@ impl TerminalWindow {
                             cx.notify();
                         }
                         if changed {
-                            if let Some(checkout) = app.open_diff.as_ref().map(|(id, _)| id.clone())
+                            if let Some(checkout) =
+                                app.diff_pane.open_diff.as_ref().map(|(id, _)| id.clone())
                             {
                                 app.restore_opencode_review(&checkout, cx);
                             }
