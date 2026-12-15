@@ -276,7 +276,7 @@ fn the_window_keeps_its_size_in_its_own_file(cx: &mut TestAppContext) {
     });
     cx.update_window(handle, |_, window, cx| window.bounds_changed(cx))
         .expect("the window reports its bounds");
-    app_entity.update(cx, |app, _| app.save_window_geometry());
+    app_entity.update(cx, |app, _| app.frame.save_window_geometry());
 
     let saved =
         muster_core::window::load(&state_path).expect("the window's own file holds its size");

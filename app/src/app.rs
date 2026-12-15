@@ -812,6 +812,58 @@ impl RemovalCheck {
     }
 }
 
+impl WindowFrame {
+    /// Watch whether the platform is presenting this window, and repaint on the
+    /// way back in.
+    ///
+    /// Returning to a minimised window is the moment the numbers, the worktree
+    /// list and the terminal rows are most likely to be out of date, and it is
+    /// also the moment nothing else in this crate would ask for a frame.
+    fn observe_visibility(&mut self, window: &Window, cx: &mut Context<TerminalWindow>) {
+        let weak = cx.weak_entity();
+        self._visibility = window.observe_window_visibility(move |visibility, _, cx| {
+            let _ = weak.update(cx, |app, cx| {
+                app.frame.visible = visibility.is_visible();
+                cx.notify();
+            });
+        });
+        self.visible = window.is_visible();
+    }
+
+    /// Watch the window's own size, and keep it while the window is there.
+    ///
+    /// The size the window is left at is the size the next launch opens at, so
+    /// it is read when the window's bounds change.
+    fn observe_window_geometry(&mut self, window: &mut Window, cx: &mut Context<TerminalWindow>) {
+        self._window_bounds = cx.observe_window_bounds(window, |app, window, _| {
+            app.frame.record_window_geometry(window);
+        });
+    }
+
+    /// Keep the window's own size, and so in the window's own file.
+    ///
+    /// The size kept is the windowed one: a maximized window's own bounds are
+    /// the screen's, so the size it had before it was maximized is what is
+    /// kept, and a window that is left maximized comes back maximized and comes
+    /// back to that size when it is un-maximized.
+    fn record_window_geometry(&mut self, window: &Window) {
+        self.window_geometry = window_geometry(window, self.window_geometry);
+    }
+
+    /// Keep the window's own size, so the next launch opens at it.
+    ///
+    /// The file is the window's own and not the workspace's: the workdirs on
+    /// the panel are the workspace's, and the window's frame is not.
+    fn save_window_geometry(&self) {
+        let Some(path) = self.window_state_path.as_ref() else {
+            return;
+        };
+        if let Err(error) = muster_core::window::save(path, &self.window_geometry) {
+            log::error!("window state save failed: {error}");
+        }
+    }
+}
+
 impl TerminalWindow {
     fn empty(backend: Arc<TerminalBackend>, owns_backend: bool, cx: &mut Context<Self>) -> Self {
         // This window is where the app menu's own Quit is asked of, which is
@@ -950,33 +1002,6 @@ impl TerminalWindow {
         }
     }
 
-    /// Watch whether the platform is presenting this window, and repaint on the
-    /// way back in.
-    ///
-    /// Returning to a minimised window is the moment the numbers, the worktree
-    /// list and the terminal rows are most likely to be out of date, and it is
-    /// also the moment nothing else in this crate would ask for a frame.
-    fn observe_visibility(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let weak = cx.weak_entity();
-        self.frame._visibility = window.observe_window_visibility(move |visibility, _, cx| {
-            let _ = weak.update(cx, |app, cx| {
-                app.frame.visible = visibility.is_visible();
-                cx.notify();
-            });
-        });
-        self.frame.visible = window.is_visible();
-    }
-
-    /// Watch the window's own size, and keep it while the window is there.
-    ///
-    /// The size the window is left at is the size the next launch opens at, so
-    /// it is read when the window's bounds change.
-    fn observe_window_geometry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.frame._window_bounds = cx.observe_window_bounds(window, |app, window, _| {
-            app.record_window_geometry(window);
-        });
-    }
-
     pub fn new(window: &mut Window, geometry: WindowGeometry, cx: &mut Context<Self>) -> Self {
         let mut app = Self::empty(Arc::new(TerminalBackend::default()), true, cx);
         // The size the window was left at is the size it opens at, and the
@@ -992,8 +1017,8 @@ impl TerminalWindow {
             let _ = weak.update(cx, |app, cx| app.request_window_close(window, cx));
             false
         });
-        app.observe_visibility(window, cx);
-        app.observe_window_geometry(window, cx);
+        app.frame.observe_visibility(window, cx);
+        app.frame.observe_window_geometry(window, cx);
         app.interaction.opening = true;
         let cwd = working_directory();
         let worker = cx
@@ -1126,7 +1151,7 @@ impl TerminalWindow {
             },
         );
         app.navigation.active_session = Some(id);
-        app.observe_window_geometry(window, cx);
+        app.frame.observe_window_geometry(window, cx);
         window.on_window_should_close(cx, move |_, _| {
             let status = shell.session.status();
             if status.foreground.running || status.poll_error.is_some() {
@@ -1396,29 +1421,6 @@ impl TerminalWindow {
         }
         if changed {
             self.persist();
-        }
-    }
-
-    /// Keep the window's own size, and so in the window's own file.
-    ///
-    /// The size kept is the windowed one: a maximized window's own bounds are
-    /// the screen's, so the size it had before it was maximized is what is
-    /// kept, and a window that is left maximized comes back maximized and comes
-    /// back to that size when it is un-maximized.
-    fn record_window_geometry(&mut self, window: &Window) {
-        self.frame.window_geometry = window_geometry(window, self.frame.window_geometry);
-    }
-
-    /// Keep the window's own size, so the next launch opens at it.
-    ///
-    /// The file is the window's own and not the workspace's: the workdirs on
-    /// the panel are the workspace's, and the window's frame is not.
-    fn save_window_geometry(&self) {
-        let Some(path) = self.frame.window_state_path.as_ref() else {
-            return;
-        };
-        if let Err(error) = muster_core::window::save(path, &self.frame.window_geometry) {
-            log::error!("window state save failed: {error}");
         }
     }
 
@@ -2309,7 +2311,7 @@ impl TerminalWindow {
         }) || !self.navigation.pending.is_empty();
         // The window's own size is kept as it is left, so the next launch
         // opens the window the way it was left.
-        self.save_window_geometry();
+        self.frame.save_window_geometry();
         if busy {
             const WINDOW_CLOSE_CHOICES: &[(&str, ButtonVariant)] = &[
                 ("Cancel", ButtonVariant::Default),
