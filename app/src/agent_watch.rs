@@ -760,6 +760,59 @@ fn maintain_rounds(
     (changed, pending)
 }
 
+impl crate::app::AgentWatch {
+    /// How long until the service is asked about again.
+    fn poll_interval(&self) -> Duration {
+        if self
+            .agent
+            .sessions
+            .iter()
+            .any(|session| session.running || session.awaiting_reply == Some(true))
+        {
+            BUSY_POLL
+        } else {
+            IDLE_POLL
+        }
+    }
+
+    /// The checkouts whose agent catalog is worth reading.
+    ///
+    /// Every checkout that has a terminal, not only the one on screen: a row in a
+    /// worktree that is not selected still says what its session is doing.
+    fn directories(
+        navigation: &crate::navigation::Navigation,
+        terminals: &crate::app::TerminalsState,
+    ) -> Vec<(String, PathBuf)> {
+        let mut directories = Vec::new();
+        for repo in &navigation.repos {
+            for checkout in &repo.checkouts {
+                if checkout.is_missing || navigation.archived.contains(&checkout.id) {
+                    continue;
+                }
+                if !checkout
+                    .sessions
+                    .iter()
+                    .any(|session| terminals.terminals.contains_key(&session.id))
+                {
+                    continue;
+                }
+                directories.push((checkout.id.clone(), PathBuf::from(&checkout.canonical_path)));
+            }
+        }
+        directories
+    }
+
+    /// The read that is on its way.
+    fn request(
+        &mut self,
+        navigation: &crate::navigation::Navigation,
+        terminals: &crate::app::TerminalsState,
+    ) -> AgentRequest {
+        let directories = Self::directories(navigation, terminals);
+        self.agent.request(directories)
+    }
+}
+
 impl TerminalWindow {
     /// Starts the watch that says what an OpenCode session is doing.
     ///
@@ -777,12 +830,16 @@ impl TerminalWindow {
             let mut pending_ack = Vec::new();
             loop {
                 let interval = view
-                    .read_with(cx, |app, _| app.agent_poll_interval())
+                    .read_with(cx, |app, _| app.agent_watch.poll_interval())
                     .unwrap_or(IDLE_POLL);
                 cx.background_executor().timer(interval).await;
-                let Ok((request, revision)) =
-                    view.update(cx, |app, _| (app.agent_request(), app.membership_revision))
-                else {
+                let Ok((request, revision)) = view.update(cx, |app, _| {
+                    (
+                        app.agent_watch
+                            .request(&app.navigation, &app.terminals_state),
+                        app.membership_revision,
+                    )
+                }) else {
                     return;
                 };
                 let guard = ObservationGuard(ReadBudget::new(OBSERVATION_TIMEOUT));
@@ -844,51 +901,6 @@ impl TerminalWindow {
                 }
             }
         }));
-    }
-
-    /// How long until the service is asked about again.
-    fn agent_poll_interval(&self) -> Duration {
-        if self
-            .agent_watch
-            .agent
-            .sessions
-            .iter()
-            .any(|session| session.running || session.awaiting_reply == Some(true))
-        {
-            BUSY_POLL
-        } else {
-            IDLE_POLL
-        }
-    }
-
-    /// The checkouts whose agent catalog is worth reading.
-    ///
-    /// Every checkout that has a terminal, not only the one on screen: a row in a
-    /// worktree that is not selected still says what its session is doing.
-    fn agent_directories(&self) -> Vec<(String, PathBuf)> {
-        let mut directories = Vec::new();
-        for repo in &self.navigation.repos {
-            for checkout in &repo.checkouts {
-                if checkout.is_missing || self.navigation.archived.contains(&checkout.id) {
-                    continue;
-                }
-                if !checkout
-                    .sessions
-                    .iter()
-                    .any(|session| self.terminals_state.terminals.contains_key(&session.id))
-                {
-                    continue;
-                }
-                directories.push((checkout.id.clone(), PathBuf::from(&checkout.canonical_path)));
-            }
-        }
-        directories
-    }
-
-    /// The read that is on its way.
-    fn agent_request(&mut self) -> AgentRequest {
-        let directories = self.agent_directories();
-        self.agent_watch.agent.request(directories)
     }
 
     /// Settle only pre-observation deliveries, then service durable queues on every
