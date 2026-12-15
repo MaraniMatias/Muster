@@ -1546,8 +1546,11 @@ impl TerminalWindow {
                         }
                         // The file is not what it was: what the Changes view will
                         // show about it has to be asked again.
-                        app.git_diff.remove(&(checkout_id.clone(), path.clone()));
-                        app.git_diff_request
+                        app.files_panel
+                            .git_diff
+                            .remove(&(checkout_id.clone(), path.clone()));
+                        app.files_panel
+                            .git_diff_request
                             .remove(&(checkout_id.clone(), path.clone()));
                         app.request_git_status(&checkout_id, cx);
                         if saved_cleanly {
@@ -1581,8 +1584,11 @@ impl TerminalWindow {
                         {
                             *preview = content.clone();
                         }
-                        app.git_diff.remove(&(checkout_id.clone(), path.clone()));
-                        app.git_diff_request
+                        app.files_panel
+                            .git_diff
+                            .remove(&(checkout_id.clone(), path.clone()));
+                        app.files_panel
+                            .git_diff_request
                             .remove(&(checkout_id.clone(), path.clone()));
                         refresh_git_status = true;
                         refusal = Some(format!(
@@ -1983,7 +1989,7 @@ impl TerminalWindow {
     pub(crate) fn clear_document(&mut self, cx: &mut App) {
         self.view_intent = self.view_intent.wrapping_add(1);
         if let Some(key) = self.document_pane.document_target.take() {
-            self.file_loading.remove(&key);
+            self.files_panel.file_loading.remove(&key);
             self.document_pane.document_errors.remove(&key);
         }
         self.document_pane.document_assets.release_all(cx);
@@ -2328,7 +2334,8 @@ impl TerminalWindow {
         checkout_id: &str,
         path: &str,
     ) -> Option<(Option<u64>, Option<u64>)> {
-        self.git_status
+        self.files_panel
+            .git_status
             .get(checkout_id)
             .filter(|status| status.files.iter().any(|file| file.path == path))
             .map(|status| {

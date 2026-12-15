@@ -516,11 +516,12 @@ fn perf_large_diff_through_app_state(cx: &mut TestAppContext) {
     let first_path = diffs[0].path.clone();
     let fixture = open_perf_window(cx, opened);
     fixture.view.update(cx, |app, cx| {
-        app.git_status.insert(checkout.clone(), status);
+        app.files_panel.git_status.insert(checkout.clone(), status);
         for diff in diffs {
             app.expanded_diffs
                 .insert((checkout.clone(), diff.path.clone()));
-            app.git_diff
+            app.files_panel
+                .git_diff
                 .insert((checkout.clone(), diff.path.clone()), diff);
         }
         app.open_changes(&checkout, None, cx);
@@ -531,6 +532,7 @@ fn perf_large_diff_through_app_state(cx: &mut TestAppContext) {
         generation = generation.wrapping_add(1);
         fixture.view.update(cx, |app, cx| {
             if let Some(diff) = app
+                .files_panel
                 .git_diff
                 .get_mut(&(checkout.clone(), first_path.clone()))
             {

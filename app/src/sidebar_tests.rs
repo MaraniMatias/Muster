@@ -651,7 +651,7 @@ fn a_worktree_name_that_does_not_fit_stays_on_one_line(cx: &mut TestAppContext) 
         .update(cx, |app, _| app.navigation.merge(opened, false));
     fixture.view.update(cx, |app, cx| {
         app.navigation.sidebar_width = 240.;
-        app.diff_totals.insert(
+        app.files_panel.diff_totals.insert(
             worktree.clone(),
             DiffTotals {
                 additions: 7674,
@@ -1411,22 +1411,23 @@ async fn diff_refresh_is_immediate_coalesced_and_skips_plain_folders(cx: &mut Te
     fixture.view.update(cx, |app, cx| {
         app.navigation.merge(opened, false);
         app.refresh_diff_totals(cx);
-        assert!(app.diff_refresh_running);
+        assert!(app.files_panel.diff_refresh_running);
         app.refresh_diff_totals(cx);
-        assert!(app.diff_refresh_again);
+        assert!(app.files_panel.diff_refresh_again);
     });
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
         let app = fixture.view.read(cx);
-        !app.diff_refresh_running
+        !app.files_panel.diff_refresh_running
             && app
+                .files_panel
                 .diff_totals
                 .get(&fixture.checkout)
                 .is_some_and(|counts| counts.additions == 1)
     })
     .await;
     fixture.view.read_with(cx, |app, _| {
-        assert!(!app.diff_refresh_again);
-        assert!(!app.diff_totals.contains_key(&plain_id));
+        assert!(!app.files_panel.diff_refresh_again);
+        assert!(!app.files_panel.diff_totals.contains_key(&plain_id));
     });
     std::fs::write(&path, "one\ntwo\n").unwrap();
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -1438,6 +1439,7 @@ async fn diff_refresh_is_immediate_coalesced_and_skips_plain_folders(cx: &mut Te
         fixture
             .view
             .read(cx)
+            .files_panel
             .diff_totals
             .get(&fixture.checkout)
             .is_some_and(|counts| counts.additions == 2)
@@ -1457,6 +1459,7 @@ async fn hovering_a_checkout_opens_its_line_counts(cx: &mut TestAppContext) {
         fixture
             .view
             .read(cx)
+            .files_panel
             .diff_totals
             .get(&fixture.checkout)
             .is_some_and(|counts| counts.additions == 2)
@@ -1547,6 +1550,7 @@ async fn the_background_sweep_finds_counts_with_only_the_pointer_over_a_row(
         fixture
             .view
             .read(cx)
+            .files_panel
             .diff_totals
             .get(&fixture.checkout)
             .is_some_and(|counts| counts.additions == 2)
@@ -1714,7 +1718,7 @@ async fn hover_opens_counts_wide_enough_to_need_the_strip(cx: &mut TestAppContex
     // wider than the strip a bare mark reserves and has to open into.
     let (worktree, _) = add_worktree(&fixture, cx);
     fixture.view.update(cx, |app, cx| {
-        app.diff_totals.insert(
+        app.files_panel.diff_totals.insert(
             worktree.clone(),
             DiffTotals {
                 additions: 43_084,
@@ -2284,6 +2288,7 @@ pub(super) async fn read_status(fixture: &GitFixture, checkout: &str, cx: &mut T
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_status
             .get(checkout)
             .is_some_and(|status| !status.files.is_empty())
@@ -2300,11 +2305,11 @@ pub(super) async fn read_status(fixture: &GitFixture, checkout: &str, cx: &mut T
 fn forget_status(fixture: &GitFixture, checkouts: &[&str], cx: &mut TestAppContext) {
     fixture.view.update(cx, |app, _| {
         for checkout in checkouts {
-            app.git_status.remove(*checkout);
+            app.files_panel.git_status.remove(*checkout);
             // The tree's index is built with the status it indexes, so a window
             // that has forgotten the status has forgotten the index with it.
-            app.status_index.remove(*checkout);
-            app.git_status_errors.remove(*checkout);
+            app.files_panel.status_index.remove(*checkout);
+            app.files_panel.git_status_errors.remove(*checkout);
         }
     });
 }
@@ -2335,6 +2340,7 @@ async fn a_row_with_no_line_counts_still_opens_its_change_set(cx: &mut TestAppCo
         fixture
             .view
             .read(cx)
+            .files_panel
             .diff_totals
             .contains_key(&fixture.checkout)
     })
@@ -2342,7 +2348,7 @@ async fn a_row_with_no_line_counts_still_opens_its_change_set(cx: &mut TestAppCo
     assert_eq!(
         fixture
             .view
-            .read_with(cx, |app, _| app.diff_totals[&fixture.checkout]),
+            .read_with(cx, |app, _| app.files_panel.diff_totals[&fixture.checkout]),
         DiffTotals {
             additions: 0,
             deletions: 0
@@ -2361,17 +2367,17 @@ async fn a_row_with_no_line_counts_still_opens_its_change_set(cx: &mut TestAppCo
             Some((fixture.checkout.clone(), None)),
             "a row whose counts are zero opened the terminal instead of its changes"
         );
-        assert_eq!(app.inspector_tab, InspectorTab::Changes);
+        assert_eq!(app.files_panel.inspector_tab, InspectorTab::Changes);
         assert!(app.pending_row_choice.is_none());
         assert_eq!(
-            app.diff_totals[&fixture.checkout],
+            app.files_panel.diff_totals[&fixture.checkout],
             DiffTotals {
                 additions: 0,
                 deletions: 0
             },
             "the change set was opened on the strength of a count the row does not have"
         );
-        let status = &app.git_status[&fixture.checkout];
+        let status = &app.files_panel.git_status[&fixture.checkout];
         assert_eq!(status.files.len(), 3, "{status:?}");
         assert!(
             status
@@ -2413,7 +2419,7 @@ async fn a_click_before_the_change_list_is_read_waits_for_it(cx: &mut TestAppCon
     .await;
     fixture.view.read_with(cx, |app, _| {
         assert_eq!(app.open_diff, Some((fixture.checkout.clone(), None)));
-        assert_eq!(app.inspector_tab, InspectorTab::Changes);
+        assert_eq!(app.files_panel.inspector_tab, InspectorTab::Changes);
     });
     close(&fixture, cx);
 }
@@ -2431,13 +2437,18 @@ async fn a_committed_change_ahead_of_the_merge_base_opens_the_change_set(cx: &mu
         .view
         .update(cx, |app, cx| app.refresh_diff_totals(cx));
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-        fixture.view.read(cx).diff_totals.contains_key(&worktree)
+        fixture
+            .view
+            .read(cx)
+            .files_panel
+            .diff_totals
+            .contains_key(&worktree)
     })
     .await;
     assert_eq!(
         fixture
             .view
-            .read_with(cx, |app, _| app.diff_totals[&worktree]),
+            .read_with(cx, |app, _| app.files_panel.diff_totals[&worktree]),
         DiffTotals {
             additions: 0,
             deletions: 0
@@ -2454,7 +2465,7 @@ async fn a_committed_change_ahead_of_the_merge_base_opens_the_change_set(cx: &mu
             Some((worktree.clone(), None)),
             "a worktree whose change is committed but uncounted showed its terminal"
         );
-        let status = &app.git_status[&worktree];
+        let status = &app.files_panel.git_status[&worktree];
         assert_eq!(status.ahead_count, Some(1), "{status:?}");
         assert_eq!(
             status.files.len(),
@@ -2470,7 +2481,8 @@ async fn a_committed_change_ahead_of_the_merge_base_opens_the_change_set(cx: &mu
 async fn read_root_listing(fixture: &GitFixture, path: &str, cx: &mut TestAppContext) {
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
-            app.file_entries
+            app.files_panel
+                .file_entries
                 .remove(&(fixture.checkout.clone(), String::new()));
             let repo = app
                 .navigation
@@ -2488,6 +2500,7 @@ async fn read_root_listing(fixture: &GitFixture, path: &str, cx: &mut TestAppCon
         fixture
             .view
             .read(cx)
+            .files_panel
             .file_entries
             .get(&(fixture.checkout.clone(), String::new()))
             .is_some_and(|entries| entries.iter().any(|entry| entry.path == path))
@@ -2535,7 +2548,10 @@ async fn a_known_clean_checkout_shows_its_terminal(cx: &mut TestAppContext) {
         fixture.view.read_with(cx, |app, cx| {
             assert!(app.open_diff.is_none());
             assert!(app.pending_row_choice.is_none());
-            assert!(!app.git_status_running.contains(&fixture.checkout));
+            assert!(!app
+                .files_panel
+                .git_status_running
+                .contains(&fixture.checkout));
             assert!(app
                 .terminal()
                 .is_some_and(|terminal| terminal.read(cx).focus_handle(cx).is_focused(window)));
@@ -2566,7 +2582,9 @@ async fn a_failed_change_read_is_said_rather_than_called_clean(cx: &mut TestAppC
     .await;
     fixture.view.read_with(cx, |app, _| {
         assert!(
-            app.git_status_errors.contains_key(&fixture.checkout),
+            app.files_panel
+                .git_status_errors
+                .contains_key(&fixture.checkout),
             "the read did not fail, so this is not the case it was written for"
         );
         assert!(
@@ -2602,13 +2620,16 @@ async fn a_clean_list_cached_before_a_failed_read_is_not_a_clean_checkout(cx: &m
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_status
             .contains_key(&fixture.checkout)
     })
     .await;
     fixture.view.read_with(cx, |app, _| {
         assert!(
-            app.git_status[&fixture.checkout].files.is_empty(),
+            app.files_panel.git_status[&fixture.checkout]
+                .files
+                .is_empty(),
             "the list this test starts from is not clean, so the rest is not this case"
         );
     });
@@ -2622,6 +2643,7 @@ async fn a_clean_list_cached_before_a_failed_read_is_not_a_clean_checkout(cx: &m
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_status_errors
             .contains_key(&fixture.checkout)
     })
@@ -2631,7 +2653,7 @@ async fn a_clean_list_cached_before_a_failed_read_is_not_a_clean_checkout(cx: &m
         window.click(format!("select-checkout-{}", fixture.checkout), cx);
         fixture.view.read_with(cx, |app, cx| {
             assert!(
-                app.git_status.contains_key(&fixture.checkout),
+                app.files_panel.git_status.contains_key(&fixture.checkout),
                 "the failed read dropped the list the decision is being taken against"
             );
             assert!(
@@ -2684,6 +2706,7 @@ async fn a_cached_change_list_is_not_opened_after_the_read_behind_it_failed(
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_status_errors
             .contains_key(&fixture.checkout)
     })
@@ -2693,7 +2716,9 @@ async fn a_cached_change_list_is_not_opened_after_the_read_behind_it_failed(
         window.click(format!("select-checkout-{}", fixture.checkout), cx);
         fixture.view.read_with(cx, |app, _| {
             assert!(
-                !app.git_status[&fixture.checkout].files.is_empty(),
+                !app.files_panel.git_status[&fixture.checkout]
+                    .files
+                    .is_empty(),
                 "the list this test starts from is empty, so the rest is not this case"
             );
             assert!(
@@ -2744,7 +2769,7 @@ async fn a_late_read_does_not_navigate_back_to_the_checkout_left_behind(cx: &mut
     // person left behind, and none of them navigated back to it.
     cx.run_until_parked();
     fixture.view.read_with(cx, |app, _| {
-        assert!(app.git_status.contains_key(&fixture.checkout));
+        assert!(app.files_panel.git_status.contains_key(&fixture.checkout));
         assert!(app.pending_row_choice.is_none());
         assert_eq!(app.open_diff, Some((worktree.clone(), None)));
         assert_eq!(
@@ -2772,6 +2797,7 @@ async fn a_late_read_does_not_take_the_terminal_the_person_asked_for(cx: &mut Te
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_status
             .get(&fixture.checkout)
             .is_some_and(|status| !status.files.is_empty())
@@ -2823,6 +2849,7 @@ async fn a_late_read_does_not_take_the_document_the_person_asked_for(cx: &mut Te
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_status
             .get(&fixture.checkout)
             .is_some_and(|status| !status.files.is_empty())
@@ -2882,14 +2909,15 @@ fn a_worktree_row_and_the_label_on_it_do_the_same_thing(cx: &mut TestAppContext)
     // showing. The line counts beside the row are presentation and play no part
     // in that: this row's own are zero.
     fixture.view.update(cx, |app, _| {
-        app.diff_totals.insert(
+        app.files_panel.diff_totals.insert(
             fixture.checkout.clone(),
             DiffTotals {
                 additions: 0,
                 deletions: 0,
             },
         );
-        app.git_status
+        app.files_panel
+            .git_status
             .insert(fixture.checkout.clone(), status_of(&[("change.txt", "M")]));
     });
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -2907,11 +2935,12 @@ fn a_worktree_row_and_the_label_on_it_do_the_same_thing(cx: &mut TestAppContext)
             app.navigation.active_checkout.as_deref(),
             Some(&*fixture.checkout)
         );
-        assert_eq!(app.inspector_tab, InspectorTab::Changes);
+        assert_eq!(app.files_panel.inspector_tab, InspectorTab::Changes);
     });
     // A checkout Git says is clean keeps the view it had: the terminal.
     fixture.view.update(cx, |app, _| {
-        app.git_status
+        app.files_panel
+            .git_status
             .insert(fixture.checkout.clone(), status_of(&[]));
         app.open_diff = Some((fixture.checkout.clone(), None));
     });
@@ -2940,6 +2969,7 @@ async fn the_row_and_the_figures_on_it_make_the_same_decision(cx: &mut TestAppCo
         fixture
             .view
             .read(cx)
+            .files_panel
             .diff_totals
             .get(&fixture.checkout)
             .is_some_and(|totals| totals.additions > 0)
@@ -3993,7 +4023,7 @@ fn stale_diff_totals_require_the_same_revision_and_checkout_membership(cx: &mut 
             )],
             cx,
         );
-        assert!(!app.diff_totals.contains_key(&id));
+        assert!(!app.files_panel.diff_totals.contains_key(&id));
 
         let current_revision = app.membership_revision;
         app.apply_diff_totals(
@@ -4009,8 +4039,8 @@ fn stale_diff_totals_require_the_same_revision_and_checkout_membership(cx: &mut 
             )],
             cx,
         );
-        assert_eq!(app.diff_totals[&id].additions, 4);
-        app.diff_totals.remove(&id);
+        assert_eq!(app.files_panel.diff_totals[&id].additions, 4);
+        app.files_panel.diff_totals.remove(&id);
         app.navigation.repos[0]
             .checkouts
             .retain(|checkout| checkout.id != id);
@@ -4020,7 +4050,7 @@ fn stale_diff_totals_require_the_same_revision_and_checkout_membership(cx: &mut 
             vec![(id.clone(), path, Ok(DiffTotals::default()))],
             cx,
         );
-        assert!(!app.diff_totals.contains_key(&id));
+        assert!(!app.files_panel.diff_totals.contains_key(&id));
     });
     close(&fixture, cx);
 }

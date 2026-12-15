@@ -129,7 +129,8 @@ impl TerminalWindow {
     /// The letter is already on the row and in the change list, so a notice that
     /// names a change reads the same one rather than asking Git again.
     fn git_status_status(&self, checkout: &str, path: &str) -> String {
-        self.git_status
+        self.files_panel
+            .git_status
             .get(checkout)
             .and_then(|status| status.files.iter().find(|file| file.path == path))
             .map(|file| file.status.clone())
@@ -152,7 +153,8 @@ impl TerminalWindow {
     /// It is what the checkout's status knows, and the status is what this window
     /// has not read yet when the chooser is made.
     pub(crate) fn default_branch_name(&self, checkout: &str) -> String {
-        self.git_status
+        self.files_panel
+            .git_status
             .get(checkout)
             .map(|status| status.default_branch.clone())
             .filter(|name| !name.is_empty())
@@ -216,7 +218,7 @@ impl TerminalWindow {
     /// chooser is drawn for one checkout, so it shows the origin that checkout is
     /// measured against rather than a branch it does not hold.
     pub(crate) fn effective_origin(&self, checkout: &str) -> DiffOrigin {
-        if let Some(status) = self.git_status.get(checkout)
+        if let Some(status) = self.files_panel.git_status.get(checkout)
             && status.requested_origin == self.diff_origin
         {
             return status.origin.clone();
@@ -245,7 +247,7 @@ impl TerminalWindow {
     /// name against, and a checkout whose status this window has not read has
     /// nothing to compare yet, so each says what it does know.
     pub(crate) fn diff_comparison_label(&self, checkout: &str) -> String {
-        let Some(status) = self.git_status.get(checkout) else {
+        let Some(status) = self.files_panel.git_status.get(checkout) else {
             return "All changes".to_owned();
         };
         let base = match self.effective_origin(checkout) {
@@ -281,7 +283,7 @@ impl TerminalWindow {
         self.diff_origin = origin;
         // A read that is on its way was asked for the other origin, so its answer
         // is about another change set and must not be drawn.
-        self.git_diff_request.clear();
+        self.files_panel.git_diff_request.clear();
         // Every checkout's change list is read against an origin too.
         let checkouts = self
             .navigation
@@ -367,10 +369,10 @@ impl TerminalWindow {
         if !self.is_git_checkout(checkout) {
             return ChangePresence::Absent;
         }
-        if self.git_status_errors.contains_key(checkout) {
+        if self.files_panel.git_status_errors.contains_key(checkout) {
             return ChangePresence::Failed;
         }
-        match self.git_status.get(checkout) {
+        match self.files_panel.git_status.get(checkout) {
             Some(status) if status.files.is_empty() => ChangePresence::Absent,
             Some(_) => ChangePresence::Present,
             None => ChangePresence::Unknown,
@@ -395,7 +397,7 @@ impl TerminalWindow {
         match self.change_presence(&choice.checkout) {
             ChangePresence::Present => {
                 self.pending_row_choice = None;
-                self.inspector_tab = InspectorTab::Changes;
+                self.files_panel.inspector_tab = InspectorTab::Changes;
                 self.open_changes(&choice.checkout, None, cx);
             }
             ChangePresence::Absent => {
@@ -407,6 +409,7 @@ impl TerminalWindow {
             ChangePresence::Failed => {
                 self.pending_row_choice = None;
                 let error = self
+                    .files_panel
                     .git_status_errors
                     .get(&choice.checkout)
                     .cloned()
@@ -1312,7 +1315,7 @@ impl TerminalWindow {
         self.refresh_diff_totals(cx);
         match self.change_presence(checkout) {
             ChangePresence::Present => {
-                self.inspector_tab = InspectorTab::Changes;
+                self.files_panel.inspector_tab = InspectorTab::Changes;
                 self.open_changes(checkout, None, cx);
             }
             ChangePresence::Absent => self.focus_terminal(window, cx),
@@ -1410,10 +1413,10 @@ impl TerminalWindow {
     pub(crate) fn collapse_diff_file(&mut self, checkout: &str, path: &str) {
         let key = (checkout.to_owned(), path.to_owned());
         self.expanded_diffs.remove(&key);
-        self.diff_queue.forget(&key);
-        self.git_diff_request.remove(&key);
-        self.git_diff.remove(&key);
-        self.git_diff_errors.remove(&key);
+        self.files_panel.diff_queue.forget(&key);
+        self.files_panel.git_diff_request.remove(&key);
+        self.files_panel.git_diff.remove(&key);
+        self.files_panel.git_diff_errors.remove(&key);
     }
 
     pub(crate) fn prune_diff_cache(&mut self) {
@@ -1428,9 +1431,13 @@ impl TerminalWindow {
                     }
             })
         };
-        self.git_diff.retain(|key, _| wanted(key));
-        self.git_diff_request.retain(|key, _| wanted(key));
-        self.git_diff_errors.retain(|key, _| wanted(key));
+        self.files_panel.git_diff.retain(|key, _| wanted(key));
+        self.files_panel
+            .git_diff_request
+            .retain(|key, _| wanted(key));
+        self.files_panel
+            .git_diff_errors
+            .retain(|key, _| wanted(key));
     }
 
     /// The centre pane's change set, as a patch or — for a delimited file — as
@@ -1482,7 +1489,10 @@ impl TerminalWindow {
         if !crate::document::is_delimited(&path) {
             return None;
         }
-        let diff = self.git_diff.get(&(checkout.clone(), path.clone()))?;
+        let diff = self
+            .files_panel
+            .git_diff
+            .get(&(checkout.clone(), path.clone()))?;
         if diff.is_binary || diff.too_large {
             return None;
         }
@@ -1560,6 +1570,7 @@ impl TerminalWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let revision = self
+            .files_panel
             .git_diff
             .get(&(checkout.to_owned(), path.to_owned()))
             .map(|diff| diff.revision.clone())
@@ -1642,18 +1653,19 @@ impl TerminalWindow {
 
     fn diff_empty_change_set_element(&self, checkout: &str, cx: &mut Context<Self>) -> AnyElement {
         let message = self
+            .files_panel
             .git_status_errors
             .get(checkout)
             .cloned()
             .unwrap_or_else(|| {
-                if self.git_status.contains_key(checkout) {
+                if self.files_panel.git_status.contains_key(checkout) {
                     "No changed files.".into()
                 } else {
                     "Loading changes…".into()
                 }
             });
         let mut empty = div().p_3().child(message);
-        if self.git_status_errors.contains_key(checkout) {
+        if self.files_panel.git_status_errors.contains_key(checkout) {
             let weak = cx.weak_entity();
             let checkout = checkout.to_owned();
             empty = empty.child(
@@ -1701,7 +1713,7 @@ impl TerminalWindow {
         });
         let paths = if let Some(path) = selected {
             vec![path.clone()]
-        } else if let Some(status) = self.git_status.get(checkout) {
+        } else if let Some(status) = self.files_panel.git_status.get(checkout) {
             status.files.iter().map(|file| file.path.clone()).collect()
         } else {
             Vec::new()
@@ -1710,11 +1722,11 @@ impl TerminalWindow {
             .iter()
             .map(|path| {
                 let key = (checkout.clone(), path.clone());
-                let revision = if let Some(diff) = self.git_diff.get(&key) {
+                let revision = if let Some(diff) = self.files_panel.git_diff.get(&key) {
                     diff.revision.clone()
-                } else if let Some(error) = self.git_diff_errors.get(&key) {
+                } else if let Some(error) = self.files_panel.git_diff_errors.get(&key) {
                     format!("error:{error}")
-                } else if self.git_diff_request.contains_key(&key) {
+                } else if self.files_panel.git_diff_request.contains_key(&key) {
                     "loading".into()
                 } else {
                     "unloaded".into()
@@ -1728,9 +1740,9 @@ impl TerminalWindow {
             if selected.is_none() && !self.expanded_diffs.contains(&key) {
                 continue;
             }
-            let (message, retry) = if let Some(error) = self.git_diff_errors.get(&key) {
+            let (message, retry) = if let Some(error) = self.files_panel.git_diff_errors.get(&key) {
                 (Some(error.clone()), true)
-            } else if let Some(diff) = self.git_diff.get(&key) {
+            } else if let Some(diff) = self.files_panel.git_diff.get(&key) {
                 let message = if diff.too_large {
                     Some("Diff exceeds safe preview limits (16 MiB, 100,000 rows, 10,000 hunks or 64 KiB per line).".into())
                 } else if let Some(target) = &diff.symlink_target {
@@ -1755,7 +1767,7 @@ impl TerminalWindow {
                     None
                 };
                 (message, false)
-            } else if self.git_diff_request.contains_key(&key) {
+            } else if self.files_panel.git_diff_request.contains_key(&key) {
                 (Some("Loading diff…".into()), false)
             } else {
                 (
@@ -1777,6 +1789,7 @@ impl TerminalWindow {
             let mut ready = std::collections::HashSet::new();
             for path in &paths {
                 let parsed = self
+                    .files_panel
                     .git_diff
                     .get(&(checkout.clone(), path.clone()))
                     .filter(|diff| !diff.patch.is_empty() && !diff.too_large && !diff.is_binary)
@@ -1801,6 +1814,7 @@ impl TerminalWindow {
                 };
                 let mut file = file.with_language(crate::document::syntax_language(path));
                 if let Some(sources) = self
+                    .files_panel
                     .git_diff
                     .get(&(checkout.clone(), path.clone()))
                     .and_then(|diff| diff.syntax_sources.as_ref())
@@ -1934,7 +1948,7 @@ impl TerminalWindow {
                 complete_diffs.insert(note.path.clone(), false);
                 continue;
             }
-            let Some(diff) = self.git_diff.get(&key) else {
+            let Some(diff) = self.files_panel.git_diff.get(&key) else {
                 self.review.anchor_hashes.remove(&key);
                 complete_diffs.insert(note.path.clone(), false);
                 continue;
@@ -2130,6 +2144,7 @@ impl TerminalWindow {
         // checkout the change set belongs to as well as the file.
         let header_id = checkout.clone();
         let stats = self
+            .files_panel
             .git_status
             .get(checkout)
             .map(|status| {

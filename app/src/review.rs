@@ -656,7 +656,11 @@ impl TerminalWindow {
             return;
         };
         let path = range.path().to_string();
-        let Some(diff) = self.git_diff.get(&(checkout_id.clone(), path.clone())) else {
+        let Some(diff) = self
+            .files_panel
+            .git_diff
+            .get(&(checkout_id.clone(), path.clone()))
+        else {
             return;
         };
         let (side, start, end) = if range.side() == range.end_side() {
@@ -749,6 +753,7 @@ impl TerminalWindow {
         });
         input.read(cx).focus_handle(cx).focus(window, cx);
         let lines = self
+            .files_panel
             .git_diff
             .get(&(note.checkout_id.clone(), note.path.clone()))
             .map(|diff| review::read_diff_lines(&diff.patch))
@@ -857,7 +862,11 @@ impl TerminalWindow {
             composer.path.clone(),
             composer.anchor,
         );
-        let Some(diff) = self.git_diff.get(&(checkout_id.clone(), path.clone())) else {
+        let Some(diff) = self
+            .files_panel
+            .git_diff
+            .get(&(checkout_id.clone(), path.clone()))
+        else {
             return;
         };
         let lines = review::read_diff_lines(&diff.patch);
@@ -1069,6 +1078,7 @@ impl TerminalWindow {
             .and_then(|notes| notes.iter().find(|note| note.id == id))
             .and_then(|note| {
                 let diff = self
+                    .files_panel
                     .git_diff
                     .get(&(checkout_id.to_owned(), note.path.clone()))?;
                 self.review

@@ -1352,7 +1352,7 @@ impl TerminalWindow {
         let has_close = repo.kind == RepoKind::Git
             && !checkout.is_primary
             && self.navigation.home.as_deref() != Some(&id);
-        let line_slot = Self::line_slot(self.diff_totals.get(&id));
+        let line_slot = Self::line_slot(self.files_panel.diff_totals.get(&id));
         let figures_width = line_slot.map_or(0., |(added, removed)| {
             let text = match (added > 0, removed > 0) {
                 (true, true) => format!("+{added} −{removed}"),
@@ -1488,7 +1488,7 @@ impl TerminalWindow {
                     .child(name),
             )
             .when(repo.kind == RepoKind::Git && !checkout.is_missing, |row| {
-                match Self::line_slot(self.diff_totals.get(&id)) {
+                match Self::line_slot(self.files_panel.diff_totals.get(&id)) {
                     Some((added, removed)) => row.child(
                         div()
                             .id(SharedString::from(format!("diff-{id}")))

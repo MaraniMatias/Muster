@@ -196,7 +196,7 @@ fn a_file_row_names_its_path_after_the_pointer_rests_on_it(cx: &mut TestAppConte
     let key = |path: &str| (fixture.checkout.clone(), path.to_owned());
     cx.update_window(fixture.handle, |_, _, cx| {
         fixture.view.update(cx, |app, cx| {
-            app.file_entries = std::collections::HashMap::from([(
+            app.files_panel.file_entries = std::collections::HashMap::from([(
                 key(""),
                 ["one.txt", "two.txt"]
                     .into_iter()
@@ -207,7 +207,7 @@ fn a_file_row_names_its_path_after_the_pointer_rests_on_it(cx: &mut TestAppConte
                     })
                     .collect(),
             )]);
-            app.inspector_tab = InspectorTab::Files;
+            app.files_panel.inspector_tab = InspectorTab::Files;
             cx.notify();
         })
     })
@@ -313,6 +313,7 @@ async fn escape_dismisses_tooltip_without_consuming_or_reopening_on_move(cx: &mu
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_diff
             .contains_key(&(fixture.checkout.clone(), path.into()))
     })

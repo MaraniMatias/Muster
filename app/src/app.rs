@@ -550,10 +550,7 @@ pub(crate) struct DocumentPane {
     pub(crate) document_request: u64,
 }
 
-pub struct TerminalWindow {
-    pub(crate) navigation: Navigation,
-    pub(crate) document_pane: DocumentPane,
-    pub(crate) terminals: HashMap<String, LiveTerminal>,
+pub(crate) struct FilesPanel {
     /// Line counts per checkout, absent when nothing was counted yet.
     ///
     /// Absent means "not counted", never "no changes": a checkout Git could
@@ -579,6 +576,32 @@ pub struct TerminalWindow {
     /// frame it draws and a name is asked once.
     pub(crate) measured_widths: WidthCache,
     pub(crate) selected_file: HashMap<String, String>,
+    pub(crate) file_request: HashMap<(String, String), u64>,
+    pub(crate) inspector_tab: InspectorTab,
+    pub(crate) git_status: HashMap<String, navigation::GitStatus>,
+    /// Each checkout's changed files by path, for the file tree.
+    ///
+    /// Built with the status it indexes and dropped with it, so the tree reads one
+    /// row's answer in a hash lookup rather than walking every changed file in the
+    /// workspace to find it. A refresh that failed keeps the answer the window
+    /// already had, and this is that answer indexed.
+    pub(crate) status_index: HashMap<String, crate::inspector::StatusIndex>,
+    pub(crate) git_status_errors: HashMap<String, String>,
+    pub(crate) git_status_request: HashMap<String, u64>,
+    pub(crate) git_status_running: HashSet<String>,
+    pub(crate) git_diff: HashMap<(String, String), navigation::FileDiff>,
+    pub(crate) git_diff_errors: HashMap<(String, String), String>,
+    pub(crate) git_diff_request: HashMap<(String, String), u64>,
+    /// The diff reads this window still wants, and how many are running.
+    pub(crate) diff_queue: crate::inspector::DiffQueue,
+    pub(crate) next_file_request: u64,
+}
+
+pub struct TerminalWindow {
+    pub(crate) navigation: Navigation,
+    pub(crate) document_pane: DocumentPane,
+    pub(crate) terminals: HashMap<String, LiveTerminal>,
+    pub(crate) files_panel: FilesPanel,
     pub(crate) open_diff: Option<(String, Option<String>)>,
     /// The view the centre pane was last on, kept when the pane leaves it.
     ///
@@ -606,8 +629,6 @@ pub struct TerminalWindow {
     /// for every frame would be the work repeated for a result already known.
     pub(crate) diff_table_comparison:
         Option<(Vec<String>, std::sync::Arc<muster_core::csv::TableDiff>)>,
-    pub(crate) file_request: HashMap<(String, String), u64>,
-    pub(crate) inspector_tab: InspectorTab,
     /// What the change set on screen is measured from.
     ///
     /// The branch's own changes since it left the default branch, its changes since it
@@ -616,20 +637,6 @@ pub struct TerminalWindow {
     /// choosing another one is a request to read them again rather than a change to what
     /// is already on screen.
     pub(crate) diff_origin: navigation::DiffOrigin,
-    pub(crate) git_status: HashMap<String, navigation::GitStatus>,
-    /// Each checkout's changed files by path, for the file tree.
-    ///
-    /// Built with the status it indexes and dropped with it, so the tree reads one
-    /// row's answer in a hash lookup rather than walking every changed file in the
-    /// workspace to find it. A refresh that failed keeps the answer the window
-    /// already had, and this is that answer indexed.
-    pub(crate) status_index: HashMap<String, crate::inspector::StatusIndex>,
-    pub(crate) git_status_errors: HashMap<String, String>,
-    pub(crate) git_status_request: HashMap<String, u64>,
-    pub(crate) git_status_running: HashSet<String>,
-    pub(crate) git_diff: HashMap<(String, String), navigation::FileDiff>,
-    pub(crate) git_diff_errors: HashMap<(String, String), String>,
-    pub(crate) git_diff_request: HashMap<(String, String), u64>,
     pub(crate) diff_view: Option<crate::diff::DiffView>,
     pub(crate) review: crate::review::ReviewState,
     /// What the OpenCode service says about its sessions and agents.
@@ -655,9 +662,6 @@ pub struct TerminalWindow {
     /// test may point it at another home so the guard can be driven against a service
     /// of its own.
     pub(crate) service_home: Option<PathBuf>,
-    /// The diff reads this window still wants, and how many are running.
-    pub(crate) diff_queue: crate::inspector::DiffQueue,
-    pub(crate) next_file_request: u64,
     pub(crate) worktree: Option<WorktreeDraft>,
     pub(crate) worktree_removal: Option<WorktreeRemovalDraft>,
     /// The directory being typed, for the machines whose picker cannot open.
@@ -801,13 +805,30 @@ impl TerminalWindow {
             settings_error: None,
             command_palette: None,
             terminals: HashMap::new(),
-            diff_totals: HashMap::new(),
-            diff_refresh_running: false,
-            diff_refresh_again: false,
-            file_entries: HashMap::new(),
-            expanded_files: HashSet::new(),
-            file_loading: HashSet::new(),
-            file_errors: HashMap::new(),
+            files_panel: FilesPanel {
+                diff_totals: HashMap::new(),
+                diff_refresh_running: false,
+                diff_refresh_again: false,
+                file_entries: HashMap::new(),
+                expanded_files: HashSet::new(),
+                file_loading: HashSet::new(),
+                file_errors: HashMap::new(),
+                external_notices: HashMap::new(),
+                measured_widths: HashMap::new(),
+                selected_file: HashMap::new(),
+                file_request: HashMap::new(),
+                inspector_tab: InspectorTab::Files,
+                git_status: HashMap::new(),
+                status_index: HashMap::new(),
+                git_status_errors: HashMap::new(),
+                git_status_request: HashMap::new(),
+                git_status_running: HashSet::new(),
+                git_diff: HashMap::new(),
+                git_diff_errors: HashMap::new(),
+                git_diff_request: HashMap::new(),
+                diff_queue: Default::default(),
+                next_file_request: 0,
+            },
             document_pane: DocumentPane {
                 document_errors: HashMap::new(),
                 open_document: None,
@@ -827,9 +848,6 @@ impl TerminalWindow {
                 document_grammar_query_seen: String::new(),
                 document_request: 0,
             },
-            external_notices: HashMap::new(),
-            measured_widths: HashMap::new(),
-            selected_file: HashMap::new(),
             open_diff: None,
             view_pin: None,
             expanded_diffs: HashSet::new(),
@@ -837,17 +855,7 @@ impl TerminalWindow {
             diff_table_grid: crate::table::Grid::new(),
             diff_table_key: String::new(),
             diff_table_comparison: None,
-            file_request: HashMap::new(),
-            inspector_tab: InspectorTab::Files,
             diff_origin: navigation::DiffOrigin::DefaultBranch,
-            git_status: HashMap::new(),
-            status_index: HashMap::new(),
-            git_status_errors: HashMap::new(),
-            git_status_request: HashMap::new(),
-            git_status_running: HashSet::new(),
-            git_diff: HashMap::new(),
-            git_diff_errors: HashMap::new(),
-            git_diff_request: HashMap::new(),
             diff_view: None,
             review: crate::review::ReviewState::default(),
             agent: crate::agent_watch::AgentState::default(),
@@ -859,8 +867,6 @@ impl TerminalWindow {
             follow_enabled_at: muster_core::opencode::now_millis(),
             follow_task: None,
             service_home: crate::agent_watch::home_directory(),
-            diff_queue: Default::default(),
-            next_file_request: 0,
             worktree: None,
             worktree_removal: None,
             open_directory: None,
@@ -1739,7 +1745,7 @@ impl TerminalWindow {
                     if ticks.is_multiple_of(cadence.count_every)
                         && let Some(id) = app.navigation.active_checkout.clone()
                         && (app.navigation.panels_visible || app.open_diff.is_some())
-                        && !app.git_status_running.contains(&id)
+                        && !app.files_panel.git_status_running.contains(&id)
                     {
                         app.request_git_status(&id, cx);
                     }
@@ -1884,15 +1890,20 @@ impl TerminalWindow {
             return;
         }
         let work = self.diff_checkout_work();
-        self.diff_totals
+        self.files_panel
+            .diff_totals
             .retain(|id, _| work.iter().any(|(checkout_id, ..)| checkout_id == id));
         let present = |id: &String| self.navigation.checkout(id).is_some();
-        self.git_status.retain(|id, _| present(id));
-        self.status_index.retain(|id, _| present(id));
-        self.git_status_errors.retain(|id, _| present(id));
-        self.git_status_request.retain(|id, _| present(id));
-        if self.diff_refresh_running {
-            self.diff_refresh_again = true;
+        self.files_panel.git_status.retain(|id, _| present(id));
+        self.files_panel.status_index.retain(|id, _| present(id));
+        self.files_panel
+            .git_status_errors
+            .retain(|id, _| present(id));
+        self.files_panel
+            .git_status_request
+            .retain(|id, _| present(id));
+        if self.files_panel.diff_refresh_running {
+            self.files_panel.diff_refresh_again = true;
             return;
         }
         if work.is_empty() {
@@ -1903,7 +1914,7 @@ impl TerminalWindow {
         // so a sweep that answers for another one is a sweep about another change
         // set and is dropped rather than drawn.
         let origin = self.diff_origin.clone();
-        self.diff_refresh_running = true;
+        self.files_panel.diff_refresh_running = true;
         let executor = cx.background_executor().clone();
         let worker = executor.clone().spawn({
             let executor = executor.clone();
@@ -1913,9 +1924,9 @@ impl TerminalWindow {
         cx.spawn(async move |view, cx| {
             let totals = worker.await;
             let _ = view.update(cx, |app, cx| {
-                app.diff_refresh_running = false;
+                app.files_panel.diff_refresh_running = false;
                 app.apply_diff_totals(revision, origin, totals, cx);
-                if std::mem::take(&mut app.diff_refresh_again)
+                if std::mem::take(&mut app.files_panel.diff_refresh_again)
                     || revision != app.membership_revision
                 {
                     app.refresh_diff_totals(cx);
@@ -1984,11 +1995,11 @@ impl TerminalWindow {
             }
             match total {
                 Ok(total) => {
-                    self.diff_totals.insert(id, total);
+                    self.files_panel.diff_totals.insert(id, total);
                 }
                 Err(error) => {
                     log::debug!("muster: {path}: {error}");
-                    self.diff_totals.remove(&id);
+                    self.files_panel.diff_totals.remove(&id);
                 }
             }
         }
@@ -3103,7 +3114,7 @@ impl TerminalWindow {
         } else {
             match self.navigation.dismiss_missing_checkout(checkout_id) {
                 Ok(()) => {
-                    self.diff_totals.remove(checkout_id);
+                    self.files_panel.diff_totals.remove(checkout_id);
                     self.membership_revision += 1;
                     self.persist();
                     self.refresh_diff_totals(cx);
@@ -3515,7 +3526,7 @@ impl TerminalWindow {
                             {
                                 app.worktree_removal = None;
                             }
-                            app.diff_totals.remove(&id);
+                            app.files_panel.diff_totals.remove(&id);
                             app.membership_revision += 1;
                             app.persist();
                             app.refresh_diff_totals(cx);

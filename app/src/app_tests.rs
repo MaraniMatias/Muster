@@ -1098,7 +1098,7 @@ fn the_whole_diff_header_row_opens_and_closes_its_file(cx: &mut TestAppContext) 
     .unwrap();
     cx.run_until_parked();
     let opened = fixture.view.read_with(cx, |app, _| {
-        app.expanded_diffs.contains(&key) && app.git_diff.contains_key(&key)
+        app.expanded_diffs.contains(&key) && app.files_panel.git_diff.contains_key(&key)
     });
     assert!(opened, "a click on the row reads the file's diff");
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -1704,6 +1704,7 @@ fn a_long_diff_line_leaves_the_header_in_the_pane(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(
         fixture.view.read_with(cx, |app, _| app
+            .files_panel
             .git_diff
             .contains_key(&(fixture.checkout.clone(), path.clone()))),
         "the click read the file's diff"

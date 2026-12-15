@@ -68,7 +68,7 @@ async fn collapsed_folders_hide_cached_children_loading_and_errors(cx: &mut Test
                 let tree = crate::inspector::prepare_tree(&crate::inspector::TreeSource {
                     checkout: &fixture.checkout, entries: &entries, loading: &loading,
                     errors: &errors, expanded: &expanded, statuses: None,
-                }, &mut app.measured_widths, window);
+                }, &mut app.files_panel.measured_widths, window);
                 assert_eq!(tree.rows.len(), 1, "collapsed folder, cached state {state}");
                 assert!(matches!(&tree.rows[0], TreeRow::Entry { entry, depth: 0, .. } if entry.path == "folder"));
             }
@@ -87,30 +87,34 @@ async fn membership_removal_prunes_status_and_index_even_during_a_sweep(cx: &mut
         fixture
             .view
             .read(cx)
+            .files_panel
             .status_index
             .contains_key(&fixture.checkout)
     })
     .await;
     fixture.view.update(cx, |app, cx| {
-        let status = app.git_status[&fixture.checkout].clone();
-        let index = app.status_index[&fixture.checkout].clone();
-        app.git_status.insert("removed".into(), status);
-        app.status_index.insert("removed".into(), index);
-        app.git_status_request.insert("removed".into(), 42);
-        app.git_status_errors
+        let status = app.files_panel.git_status[&fixture.checkout].clone();
+        let index = app.files_panel.status_index[&fixture.checkout].clone();
+        app.files_panel.git_status.insert("removed".into(), status);
+        app.files_panel.status_index.insert("removed".into(), index);
+        app.files_panel
+            .git_status_request
+            .insert("removed".into(), 42);
+        app.files_panel
+            .git_status_errors
             .insert("removed".into(), "failed".into());
-        app.diff_refresh_running = true;
+        app.files_panel.diff_refresh_running = true;
         app.refresh_diff_totals(cx);
-        assert!(!app.git_status.contains_key("removed"));
-        assert!(!app.status_index.contains_key("removed"));
-        assert!(!app.git_status_request.contains_key("removed"));
-        assert!(!app.git_status_errors.contains_key("removed"));
-        assert!(app.git_status.contains_key(&fixture.checkout));
-        assert!(app.status_index.contains_key(&fixture.checkout));
+        assert!(!app.files_panel.git_status.contains_key("removed"));
+        assert!(!app.files_panel.status_index.contains_key("removed"));
+        assert!(!app.files_panel.git_status_request.contains_key("removed"));
+        assert!(!app.files_panel.git_status_errors.contains_key("removed"));
+        assert!(app.files_panel.git_status.contains_key(&fixture.checkout));
+        assert!(app.files_panel.status_index.contains_key(&fixture.checkout));
         app.navigation.repos.clear();
         app.refresh_diff_totals(cx);
-        assert!(app.git_status.is_empty());
-        assert!(app.status_index.is_empty());
+        assert!(app.files_panel.git_status.is_empty());
+        assert!(app.files_panel.status_index.is_empty());
     });
     close(&fixture, cx);
 }
@@ -137,7 +141,8 @@ async fn a_file_row_wears_the_icon_its_own_name_resolves_to(cx: &mut TestAppCont
     std::fs::write(fixture.root.join("main.rs"), "fn main() {}\n").unwrap();
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
-            app.file_entries
+            app.files_panel
+                .file_entries
                 .remove(&(fixture.checkout.clone(), String::new()));
             let repo = app.navigation.repos[0].clone();
             let checkout = app.navigation.checkout(&fixture.checkout).unwrap().clone();
@@ -149,6 +154,7 @@ async fn a_file_row_wears_the_icon_its_own_name_resolves_to(cx: &mut TestAppCont
         fixture
             .view
             .read(cx)
+            .files_panel
             .file_entries
             .get(&(fixture.checkout.clone(), String::new()))
             .is_some_and(|entries| entries.iter().any(|entry| entry.path == "main.rs"))
@@ -182,7 +188,7 @@ async fn opening_a_nested_folder_keeps_the_folders_above_it_open(cx: &mut TestAp
 
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
-            app.file_entries.remove(&key(""));
+            app.files_panel.file_entries.remove(&key(""));
             let repo = app.navigation.repos[0].clone();
             let checkout = app.navigation.checkout(&fixture.checkout).unwrap().clone();
             app.request_directory(repo, checkout, String::new(), window, cx);
@@ -192,7 +198,8 @@ async fn opening_a_nested_folder_keeps_the_folders_above_it_open(cx: &mut TestAp
     for path in ["outer", "outer/inner"] {
         cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
             let view = fixture.view.read(cx);
-            view.file_entries.contains_key(&key("")) || view.file_entries.contains_key(&key(path))
+            view.files_panel.file_entries.contains_key(&key(""))
+                || view.files_panel.file_entries.contains_key(&key(path))
         })
         .await;
         let control = gpui_kit::ElementId::from(format!("file-control:{path}"));
@@ -202,15 +209,20 @@ async fn opening_a_nested_folder_keeps_the_folders_above_it_open(cx: &mut TestAp
         })
         .unwrap();
         cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-            fixture.view.read(cx).file_entries.contains_key(&key(path))
+            fixture
+                .view
+                .read(cx)
+                .files_panel
+                .file_entries
+                .contains_key(&key(path))
         })
         .await;
         cx.update_window(fixture.handle, |_, window, cx| {
             window.render_frame(cx);
             let (outer, opened) = fixture.view.read_with(cx, |app, _| {
                 (
-                    app.expanded_files.contains(&key("outer")),
-                    app.expanded_files.contains(&key(path)),
+                    app.files_panel.expanded_files.contains(&key("outer")),
+                    app.files_panel.expanded_files.contains(&key(path)),
                 )
             });
             assert!(outer, "outer stays open whatever happens below it");
@@ -248,7 +260,7 @@ async fn collapsing_a_folder_forgets_everything_under_it(cx: &mut TestAppContext
 
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
-            app.file_entries.remove(&key(""));
+            app.files_panel.file_entries.remove(&key(""));
             let repo = app.navigation.repos[0].clone();
             let checkout = app.navigation.checkout(&fixture.checkout).unwrap().clone();
             app.request_directory(repo, checkout, String::new(), window, cx);
@@ -259,6 +271,7 @@ async fn collapsing_a_folder_forgets_everything_under_it(cx: &mut TestAppContext
         fixture
             .view
             .read(cx)
+            .files_panel
             .file_entries
             .get(&key(""))
             .is_some_and(|entries| entries.len() == 2)
@@ -275,7 +288,12 @@ async fn collapsing_a_folder_forgets_everything_under_it(cx: &mut TestAppContext
         })
         .unwrap();
         cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-            fixture.view.read(cx).file_entries.contains_key(&key(path))
+            fixture
+                .view
+                .read(cx)
+                .files_panel
+                .file_entries
+                .contains_key(&key(path))
         })
         .await;
     }
@@ -293,12 +311,14 @@ async fn collapsing_a_folder_forgets_everything_under_it(cx: &mut TestAppContext
             let under =
                 |(owner, path): &(String, String)| owner == &checkout && within(path, "outer");
             let open: Vec<&String> = app
+                .files_panel
                 .expanded_files
                 .iter()
                 .filter(|e| under(e))
                 .map(|(_, p)| p)
                 .collect();
             let resident: Vec<&String> = app
+                .files_panel
                 .file_entries
                 .keys()
                 .filter(|e| under(e))
@@ -310,11 +330,13 @@ async fn collapsing_a_folder_forgets_everything_under_it(cx: &mut TestAppContext
                 "nothing under it stays resident: {resident:?}"
             );
             assert!(
-                app.expanded_files
+                app.files_panel
+                    .expanded_files
                     .contains(&(checkout.clone(), "src-tauri".into())),
                 "a sibling whose name merely starts the same is not under it"
             );
             assert!(app
+                .files_panel
                 .file_entries
                 .contains_key(&(checkout.clone(), "src-tauri".into())));
         });
@@ -338,7 +360,7 @@ async fn a_folder_that_is_still_loading_says_so_in_place(cx: &mut TestAppContext
 
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
-            app.file_entries.remove(&key(""));
+            app.files_panel.file_entries.remove(&key(""));
             let repo = app.navigation.repos[0].clone();
             let checkout = app.navigation.checkout(&fixture.checkout).unwrap().clone();
             app.request_directory(repo, checkout, String::new(), window, cx);
@@ -346,15 +368,20 @@ async fn a_folder_that_is_still_loading_says_so_in_place(cx: &mut TestAppContext
     })
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-        fixture.view.read(cx).file_entries.contains_key(&key(""))
+        fixture
+            .view
+            .read(cx)
+            .files_panel
+            .file_entries
+            .contains_key(&key(""))
     })
     .await;
 
     // Mark the folder as answering without letting it answer: this is the instant a
     // person spends looking at a folder, which is when a moving tree is noticed.
     fixture.view.update(cx, |app, cx| {
-        app.expanded_files.insert(key("outer"));
-        app.file_loading.insert(key("outer"));
+        app.files_panel.expanded_files.insert(key("outer"));
+        app.files_panel.file_loading.insert(key("outer"));
         cx.notify();
     });
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -613,7 +640,7 @@ async fn the_folder_stack_appears_over_a_scrolled_tree(cx: &mut TestAppContext) 
 
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
-            app.file_entries.remove(&key(""));
+            app.files_panel.file_entries.remove(&key(""));
             let repo = app.navigation.repos[0].clone();
             let checkout = app.navigation.checkout(&fixture.checkout).unwrap().clone();
             app.request_directory(repo, checkout, String::new(), window, cx);
@@ -621,7 +648,12 @@ async fn the_folder_stack_appears_over_a_scrolled_tree(cx: &mut TestAppContext) 
     })
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-        fixture.view.read(cx).file_entries.contains_key(&key(""))
+        fixture
+            .view
+            .read(cx)
+            .files_panel
+            .file_entries
+            .contains_key(&key(""))
     })
     .await;
     for path in ["src", "src/nested"] {
@@ -633,7 +665,12 @@ async fn the_folder_stack_appears_over_a_scrolled_tree(cx: &mut TestAppContext) 
         })
         .unwrap();
         cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-            fixture.view.read(cx).file_entries.contains_key(&key(path))
+            fixture
+                .view
+                .read(cx)
+                .files_panel
+                .file_entries
+                .contains_key(&key(path))
         })
         .await;
     }
@@ -737,7 +774,7 @@ async fn a_stacked_folder_keeps_its_own_click(cx: &mut TestAppContext) {
 
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
-            app.file_entries.remove(&key(""));
+            app.files_panel.file_entries.remove(&key(""));
             let repo = app.navigation.repos[0].clone();
             let checkout = app.navigation.checkout(&fixture.checkout).unwrap().clone();
             app.request_directory(repo, checkout, String::new(), window, cx);
@@ -745,7 +782,12 @@ async fn a_stacked_folder_keeps_its_own_click(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-        fixture.view.read(cx).file_entries.contains_key(&key(""))
+        fixture
+            .view
+            .read(cx)
+            .files_panel
+            .file_entries
+            .contains_key(&key(""))
     })
     .await;
     for path in ["src", "src/nested"] {
@@ -757,7 +799,12 @@ async fn a_stacked_folder_keeps_its_own_click(cx: &mut TestAppContext) {
         })
         .unwrap();
         cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-            fixture.view.read(cx).file_entries.contains_key(&key(path))
+            fixture
+                .view
+                .read(cx)
+                .files_panel
+                .file_entries
+                .contains_key(&key(path))
         })
         .await;
     }
@@ -799,7 +846,7 @@ async fn a_stacked_folder_keeps_its_own_click(cx: &mut TestAppContext) {
     cx.read(|cx| {
         let app = fixture.view.read(cx);
         assert!(
-            app.selected_file.is_empty(),
+            app.files_panel.selected_file.is_empty(),
             "a stacked folder is not a file row: the row underneath it was never clicked"
         );
         assert_eq!(
@@ -833,11 +880,13 @@ async fn a_stacked_folder_keeps_its_own_click(cx: &mut TestAppContext) {
     cx.read(|cx| {
         let app = fixture.view.read(cx);
         assert!(
-            !app.expanded_files.contains(&key("src")),
+            !app.files_panel.expanded_files.contains(&key("src")),
             "a stacked folder closes from the stack"
         );
         assert!(
-            !app.file_entries.contains_key(&key("src/nested")),
+            !app.files_panel
+                .file_entries
+                .contains_key(&key("src/nested")),
             "and a closed folder forgets what was under it"
         );
     });
@@ -894,7 +943,7 @@ async fn rows_keep_the_height_the_tree_scrolls_by(cx: &mut TestAppContext) {
     let key = |path: &str| (fixture.checkout.clone(), path.to_owned());
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
-            app.file_entries.remove(&key(""));
+            app.files_panel.file_entries.remove(&key(""));
             let repo = app.navigation.repos[0].clone();
             let checkout = app.navigation.checkout(&fixture.checkout).unwrap().clone();
             app.request_directory(repo, checkout, String::new(), window, cx);
@@ -905,6 +954,7 @@ async fn rows_keep_the_height_the_tree_scrolls_by(cx: &mut TestAppContext) {
         fixture
             .view
             .read(cx)
+            .files_panel
             .file_entries
             .get(&key(""))
             .is_some_and(|entries| entries.len() == 60)
@@ -959,7 +1009,7 @@ async fn rows_agreeing_about_git_keep_distinct_identities(cx: &mut TestAppContex
     }
     fixture.view.update(cx, |app, cx| {
         app.navigation.active_checkout = Some(fixture.checkout.clone());
-        app.inspector_tab = InspectorTab::Changes;
+        app.files_panel.inspector_tab = InspectorTab::Changes;
         app.request_git_status(&fixture.checkout, cx);
         cx.notify();
     });
@@ -967,6 +1017,7 @@ async fn rows_agreeing_about_git_keep_distinct_identities(cx: &mut TestAppContex
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_status
             .get(&fixture.checkout)
             .is_some_and(|status| status.files.len() == 2)
@@ -1008,7 +1059,8 @@ async fn a_second_status_read_replaces_what_the_rows_wear(cx: &mut TestAppContex
     let listing = |cx: &mut TestAppContext| {
         cx.update_window(fixture.handle, |_, window, cx| {
             fixture.view.update(cx, |app, cx| {
-                app.file_entries
+                app.files_panel
+                    .file_entries
                     .remove(&(fixture.checkout.clone(), String::new()));
                 let repo = app.navigation.repos[0].clone();
                 let checkout = app.navigation.checkout(&fixture.checkout).unwrap().clone();
@@ -1024,6 +1076,7 @@ async fn a_second_status_read_replaces_what_the_rows_wear(cx: &mut TestAppContex
         fixture
             .view
             .read(cx)
+            .files_panel
             .file_entries
             .get(&(fixture.checkout.clone(), String::new()))
             .is_some_and(|entries| entries.len() == 2)
@@ -1038,6 +1091,7 @@ async fn a_second_status_read_replaces_what_the_rows_wear(cx: &mut TestAppContex
         fixture
             .view
             .read(cx)
+            .files_panel
             .status_index
             .get(&fixture.checkout)
             .is_some_and(|index| index.contains_key("one.txt"))
@@ -1068,6 +1122,7 @@ async fn a_second_status_read_replaces_what_the_rows_wear(cx: &mut TestAppContex
         fixture
             .view
             .read(cx)
+            .files_panel
             .status_index
             .get(&fixture.checkout)
             .is_some_and(|index| index.contains_key("two.txt") && !index.contains_key("one.txt"))
@@ -1105,7 +1160,7 @@ async fn a_failure_in_another_checkout_is_not_a_note_in_this_tree(cx: &mut TestA
     std::fs::create_dir_all(fixture.root.join("docs")).unwrap();
     fixture.view.update(cx, |app, cx| {
         app.navigation.active_checkout = Some(fixture.checkout.clone());
-        app.file_entries.insert(
+        app.files_panel.file_entries.insert(
             (fixture.checkout.clone(), String::new()),
             vec![FileEntry {
                 name: "docs".into(),
@@ -1113,10 +1168,11 @@ async fn a_failure_in_another_checkout_is_not_a_note_in_this_tree(cx: &mut TestA
                 directory: true,
             }],
         );
-        app.expanded_files
+        app.files_panel
+            .expanded_files
             .insert((fixture.checkout.clone(), "docs".into()));
         // The same directory, in another checkout, failed to be read.
-        app.file_errors.insert(
+        app.files_panel.file_errors.insert(
             ("another-checkout".to_owned(), "docs".into()),
             "Permission denied (os error 13)".into(),
         );
@@ -1163,7 +1219,12 @@ async fn a_status_read_for_one_checkout_does_not_reach_another_checkouts_rows(
             .view
             .update(cx, |app, cx| app.request_git_status(&checkout, cx));
         cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-            fixture.view.read(cx).status_index.contains_key(&checkout)
+            fixture
+                .view
+                .read(cx)
+                .files_panel
+                .status_index
+                .contains_key(&checkout)
         })
         .await;
     }
@@ -1171,7 +1232,8 @@ async fn a_status_read_for_one_checkout_does_not_reach_another_checkouts_rows(
     // it took then; ask again the way a reader opening a folder does.
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
-            app.file_entries
+            app.files_panel
+                .file_entries
                 .remove(&(fixture.checkout.clone(), String::new()));
             let repo = app.navigation.repos[0].clone();
             let checkout = app.navigation.checkout(&fixture.checkout).unwrap().clone();
@@ -1183,6 +1245,7 @@ async fn a_status_read_for_one_checkout_does_not_reach_another_checkouts_rows(
         fixture
             .view
             .read(cx)
+            .files_panel
             .file_entries
             .get(&(fixture.checkout.clone(), String::new()))
             .is_some_and(|entries| entries.iter().any(|entry| entry.path == "shared.txt"))
@@ -1209,6 +1272,7 @@ async fn a_status_read_for_one_checkout_does_not_reach_another_checkouts_rows(
         fixture
             .view
             .read(cx)
+            .files_panel
             .file_entries
             .get(&(
                 fixture
@@ -1250,13 +1314,14 @@ fn files_root_load_and_simultaneous_directory_expansions_keep_independent_result
     std::fs::write(fixture.root.join("right/b.txt"), "b").unwrap();
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
-            app.file_entries
+            app.files_panel
+                .file_entries
                 .remove(&(fixture.checkout.clone(), String::new()));
             let repo = app.navigation.repos[0].clone();
             let checkout = app.navigation.checkout(&fixture.checkout).unwrap().clone();
             // Request through render, which supplies the active window context.
             app.request_directory(repo, checkout, String::new(), window, cx);
-            app.inspector_tab = InspectorTab::Files;
+            app.files_panel.inspector_tab = InspectorTab::Files;
         })
     })
     .unwrap();
@@ -1266,7 +1331,8 @@ fn files_root_load_and_simultaneous_directory_expansions_keep_independent_result
             let repo = app.navigation.repos[0].clone();
             let checkout = app.navigation.checkout(&fixture.checkout).unwrap().clone();
             for path in ["left", "right"] {
-                app.expanded_files
+                app.files_panel
+                    .expanded_files
                     .insert((fixture.checkout.clone(), path.into()));
                 app.request_directory(repo.clone(), checkout.clone(), path.into(), window, cx);
             }
@@ -1275,11 +1341,13 @@ fn files_root_load_and_simultaneous_directory_expansions_keep_independent_result
     .unwrap();
     cx.run_until_parked();
     fixture.view.read_with(cx, |app, _| {
-        assert!(app.file_entries[&(fixture.checkout.clone(), "left".into())]
-            .iter()
-            .any(|entry| entry.name == "a.txt"));
         assert!(
-            app.file_entries[&(fixture.checkout.clone(), "right".into())]
+            app.files_panel.file_entries[&(fixture.checkout.clone(), "left".into())]
+                .iter()
+                .any(|entry| entry.name == "a.txt")
+        );
+        assert!(
+            app.files_panel.file_entries[&(fixture.checkout.clone(), "right".into())]
                 .iter()
                 .any(|entry| entry.name == "b.txt")
         );
@@ -1294,7 +1362,8 @@ async fn folder_activation_keeps_expanded_accessibility_state_in_sync(cx: &mut T
     std::fs::write(fixture.root.join("folder/file.txt"), "content").unwrap();
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
-            app.file_entries
+            app.files_panel
+                .file_entries
                 .remove(&(fixture.checkout.clone(), String::new()));
             let repo = app.navigation.repos[0].clone();
             let checkout = app.navigation.checkout(&fixture.checkout).unwrap().clone();
@@ -1306,6 +1375,7 @@ async fn folder_activation_keeps_expanded_accessibility_state_in_sync(cx: &mut T
         fixture
             .view
             .read(cx)
+            .files_panel
             .file_entries
             .get(&(fixture.checkout.clone(), String::new()))
             .is_some_and(|entries| entries.iter().any(|entry| entry.path == "folder"))
@@ -1322,6 +1392,7 @@ async fn folder_activation_keeps_expanded_accessibility_state_in_sync(cx: &mut T
         fixture
             .view
             .read(cx)
+            .files_panel
             .file_entries
             .get(&(fixture.checkout.clone(), "folder".into()))
             .is_some_and(|entries| entries.iter().any(|entry| entry.name == "file.txt"))
@@ -1344,20 +1415,24 @@ async fn document_request_has_independent_token_and_changes_status_is_available(
 ) {
     let fixture: GitFixture = open_git(cx);
     fixture.view.update(cx, |app, cx| {
-        app.inspector_tab = InspectorTab::Changes;
+        app.files_panel.inspector_tab = InspectorTab::Changes;
         app.request_git_status(&fixture.checkout, cx);
     });
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_status
             .contains_key(&fixture.checkout)
     })
     .await;
     fixture.view.read_with(cx, |app, _| {
-        assert_eq!(app.inspector_tab, InspectorTab::Changes);
-        assert_eq!(app.git_status[&fixture.checkout].default_branch, "main");
+        assert_eq!(app.files_panel.inspector_tab, InspectorTab::Changes);
+        assert_eq!(
+            app.files_panel.git_status[&fixture.checkout].default_branch,
+            "main"
+        );
     });
     close(&fixture, cx);
 }
@@ -1378,6 +1453,7 @@ async fn changes_open_in_the_center_and_refresh_without_replacing_the_terminal(
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_diff
             .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
     })
@@ -1389,7 +1465,7 @@ async fn changes_open_in_the_center_and_refresh_without_replacing_the_terminal(
         );
         assert!(app.document_pane.open_document.is_none());
         assert!(
-            app.git_diff[&(fixture.checkout.clone(), "change.txt".into())]
+            app.files_panel.git_diff[&(fixture.checkout.clone(), "change.txt".into())]
                 .patch
                 .contains("+first")
         );
@@ -1439,6 +1515,7 @@ async fn changes_open_in_the_center_and_refresh_without_replacing_the_terminal(
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_diff
             .get(&(fixture.checkout.clone(), "change.txt".into()))
             .is_some_and(|diff| diff.patch.contains("+second"))
@@ -1448,6 +1525,7 @@ async fn changes_open_in_the_center_and_refresh_without_replacing_the_terminal(
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_status
             .contains_key(&fixture.checkout)
     })
@@ -1509,7 +1587,7 @@ fn the_titlebar_can_choose_the_diff_origin(cx: &mut TestAppContext) {
     let opened = navigation::open_directory(&fixture.root).unwrap();
     fixture.view.update(cx, |app, cx| {
         app.navigation.merge(opened, false);
-        app.inspector_tab = InspectorTab::Changes;
+        app.files_panel.inspector_tab = InspectorTab::Changes;
         app.open_changes(&fixture.checkout, None, cx);
     });
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -1560,7 +1638,7 @@ async fn the_diff_origin_chooser_asks_for_another_change_set(cx: &mut TestAppCon
     read_status(&fixture, &fixture.checkout, cx).await;
     fixture.view.read_with(cx, |app, _| {
         assert_eq!(app.diff_origin, DiffOrigin::DefaultBranch);
-        let files = &app.git_status[&fixture.checkout].files;
+        let files = &app.files_panel.git_status[&fixture.checkout].files;
         assert!(
             files.iter().any(|file| file.path == "committed.txt"),
             "{files:?}"
@@ -1591,6 +1669,7 @@ async fn the_diff_origin_chooser_asks_for_another_change_set(cx: &mut TestAppCon
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_status
             .get(&fixture.checkout)
             .is_some_and(|status| !status.files.iter().any(|file| file.path == "committed.txt"))
@@ -1598,7 +1677,7 @@ async fn the_diff_origin_chooser_asks_for_another_change_set(cx: &mut TestAppCon
     .await;
     fixture.view.read_with(cx, |app, _| {
         assert_eq!(app.diff_origin, DiffOrigin::WorkingTree);
-        let files = &app.git_status[&fixture.checkout].files;
+        let files = &app.files_panel.git_status[&fixture.checkout].files;
         assert!(
             !files.iter().any(|file| file.path == "committed.txt"),
             "{files:?}"
@@ -1668,6 +1747,7 @@ async fn a_missing_named_origin_resolves_to_the_checkout_default(cx: &mut TestAp
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_status
             .get(&fixture.checkout)
             .is_some_and(|status| {
@@ -1681,11 +1761,11 @@ async fn a_missing_named_origin_resolves_to_the_checkout_default(cx: &mut TestAp
             DiffOrigin::DefaultBranch
         );
         assert_eq!(
-            app.git_status[&fixture.checkout].origin,
+            app.files_panel.git_status[&fixture.checkout].origin,
             DiffOrigin::DefaultBranch
         );
         assert_eq!(
-            app.git_status[&fixture.checkout].requested_origin,
+            app.files_panel.git_status[&fixture.checkout].requested_origin,
             DiffOrigin::Branch("elsewhere".to_owned())
         );
     });
@@ -1844,12 +1924,14 @@ async fn the_staged_origin_names_the_index_against_the_last_commit(cx: &mut Test
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_diff
             .contains_key(&(fixture.checkout.clone(), "staged.txt".into()))
     })
     .await;
     fixture.view.read_with(cx, |app, _| {
         let diff = app
+            .files_panel
             .git_diff
             .get(&(fixture.checkout.clone(), "staged.txt".to_owned()))
             .unwrap();
@@ -1907,6 +1989,7 @@ async fn clearing_review_exports_requires_confirmation(cx: &mut TestAppContext) 
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_diff
             .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
     })
@@ -1966,6 +2049,7 @@ async fn forgetting_delivered_reviews_asks_first_and_says_what_it_costs(cx: &mut
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_diff
             .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
     })
@@ -2037,7 +2121,8 @@ async fn retry_after_a_failed_read_reads_the_file_again(cx: &mut TestAppContext)
     .await;
     fixture.view.read_with(cx, |app, _| {
         assert!(
-            !app.file_errors
+            !app.files_panel
+                .file_errors
                 .contains_key(&(fixture.checkout.clone(), "late.txt".into())),
             "a failed read was filed as a failed listing"
         );
@@ -2079,6 +2164,7 @@ async fn retry_after_a_failed_read_reads_the_file_again(cx: &mut TestAppContext)
             "the failure outlived its retry"
         );
         assert!(app
+            .files_panel
             .file_errors
             .values()
             .all(|error| !error.contains("late.txt")));
@@ -2093,7 +2179,7 @@ async fn a_refresh_reads_expanded_diffs_only_while_the_change_set_is_open(cx: &m
     std::fs::write(fixture.root.join("change.txt"), "one\n").unwrap();
     let key = (fixture.checkout.clone(), "change.txt".to_owned());
     fixture.view.update(cx, |app, cx| {
-        app.inspector_tab = InspectorTab::Changes;
+        app.files_panel.inspector_tab = InspectorTab::Changes;
         app.expanded_diffs.insert(key.clone());
         app.request_git_status(&fixture.checkout, cx);
     });
@@ -2101,6 +2187,7 @@ async fn a_refresh_reads_expanded_diffs_only_while_the_change_set_is_open(cx: &m
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_status
             .contains_key(&fixture.checkout)
     })
@@ -2108,7 +2195,8 @@ async fn a_refresh_reads_expanded_diffs_only_while_the_change_set_is_open(cx: &m
     cx.run_until_parked();
     fixture.view.read_with(cx, |app, _| {
         assert!(
-            app.git_diff_request.is_empty() && app.diff_queue.waiting() == 0,
+            app.files_panel.git_diff_request.is_empty()
+                && app.files_panel.diff_queue.waiting() == 0,
             "a refresh read diffs that nothing was drawing"
         );
     });
@@ -2118,8 +2206,11 @@ async fn a_refresh_reads_expanded_diffs_only_while_the_change_set_is_open(cx: &m
     });
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
         let app = fixture.view.read(cx);
-        !app.git_status_running.contains(&fixture.checkout)
+        !app.files_panel
+            .git_status_running
+            .contains(&fixture.checkout)
             && app
+                .files_panel
                 .git_diff
                 .get(&key)
                 .is_some_and(|diff| diff.path == "change.txt")
@@ -2147,13 +2238,14 @@ async fn a_burst_of_expansions_answers_every_one_of_them(cx: &mut TestAppContext
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_status
             .get(&fixture.checkout)
             .is_some_and(|status| status.files.len() >= count)
     })
     .await;
     let paths: Vec<String> = fixture.view.read_with(cx, |app, _| {
-        app.git_status[&fixture.checkout]
+        app.files_panel.git_status[&fixture.checkout]
             .files
             .iter()
             .map(|file| file.path.clone())
@@ -2169,15 +2261,17 @@ async fn a_burst_of_expansions_answers_every_one_of_them(cx: &mut TestAppContext
     let expected = paths.len();
     cx.wait_for(fixture.handle, Duration::from_secs(30), |_, cx| {
         let app = fixture.view.read(cx);
-        app.diff_queue.running() == 0
-            && app.diff_queue.waiting() == 0
-            && app.git_diff_request.is_empty()
+        app.files_panel.diff_queue.running() == 0
+            && app.files_panel.diff_queue.waiting() == 0
+            && app.files_panel.git_diff_request.is_empty()
             && paths
                 .iter()
                 .filter(|path| {
-                    app.git_diff
+                    app.files_panel
+                        .git_diff
                         .contains_key(&(fixture.checkout.clone(), (*path).clone()))
                         || app
+                            .files_panel
                             .git_diff_errors
                             .contains_key(&(fixture.checkout.clone(), (*path).clone()))
                 })
@@ -2220,13 +2314,18 @@ async fn large_json_uses_one_retained_unified_view_with_real_source_coordinates(
         app.open_changes(&fixture.checkout, Some("package.json".into()), cx)
     });
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-        fixture.view.read(cx).git_diff.contains_key(&key)
+        fixture
+            .view
+            .read(cx)
+            .files_panel
+            .git_diff
+            .contains_key(&key)
     })
     .await;
     cx.update_window(fixture.handle, |_, window, cx| window.render_frame(cx))
         .unwrap();
     let first = fixture.view.read_with(cx, |app, cx| {
-        let diff = &app.git_diff[&key];
+        let diff = &app.files_panel.git_diff[&key];
         assert!(diff.large && !diff.too_large && diff.patch.contains("key1499"));
         let state = app.diff_view.as_ref().unwrap().state.clone();
         assert_eq!(state.read(cx).mode(), DiffMode::Unified);
@@ -2269,6 +2368,7 @@ async fn large_json_uses_one_retained_unified_view_with_real_source_coordinates(
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_status
             .get(&fixture.checkout)
             .is_some_and(|s| s.files.len() == 2)
@@ -2283,8 +2383,9 @@ async fn large_json_uses_one_retained_unified_view_with_real_source_coordinates(
     });
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
         let app = fixture.view.read(cx);
-        app.git_diff.contains_key(&key)
+        app.files_panel.git_diff.contains_key(&key)
             && app
+                .files_panel
                 .git_diff
                 .contains_key(&(fixture.checkout.clone(), "other.json".into()))
     })
@@ -2308,6 +2409,7 @@ async fn large_json_uses_one_retained_unified_view_with_real_source_coordinates(
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_diff
             .get(&(fixture.checkout.clone(), "other.json".into()))
             .is_some_and(|d| d.patch.contains("null"))
@@ -2323,7 +2425,7 @@ async fn large_json_uses_one_retained_unified_view_with_real_source_coordinates(
     });
     // Parser refusals survive subsequent frames rather than becoming a clean diff.
     fixture.view.update(cx, |app, cx| {
-        let diff = app.git_diff.get_mut(&key).unwrap();
+        let diff = app.files_panel.git_diff.get_mut(&key).unwrap();
         diff.patch = "not a unified patch".into();
         diff.revision.push_str("-invalid");
         cx.notify();
@@ -2454,13 +2556,18 @@ async fn diff_injections_use_full_sources_without_moving_review_anchors(cx: &mut
             app.open_changes(&fixture.checkout, Some(path.into()), cx);
         });
         cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-            fixture.view.read(cx).git_diff.contains_key(&key)
+            fixture
+                .view
+                .read(cx)
+                .files_panel
+                .git_diff
+                .contains_key(&key)
         })
         .await;
         cx.update_window(fixture.handle, |_, window, cx| window.render_frame(cx))
             .unwrap();
         let state = fixture.view.read_with(cx, |app, _| {
-            let diff = &app.git_diff[&key];
+            let diff = &app.files_panel.git_diff[&key];
             assert!(
                 !diff.patch.contains("<script"),
                 "the hunk must not know its host block"
@@ -3150,25 +3257,30 @@ async fn a_refresh_during_a_status_read_is_coalesced_not_lost(cx: &mut TestAppCo
     let fixture = open_git(cx);
     let before = fixture.view.update(cx, |app, cx| {
         app.request_git_status(&fixture.checkout, cx);
-        let before = app.git_status_request[&fixture.checkout];
+        let before = app.files_panel.git_status_request[&fixture.checkout];
         app.request_git_status(&fixture.checkout, cx);
         app.request_git_status(&fixture.checkout, cx);
         assert_eq!(
-            app.git_status_request[&fixture.checkout],
+            app.files_panel.git_status_request[&fixture.checkout],
             before.wrapping_add(2)
         );
-        assert!(app.git_status_running.contains(&fixture.checkout));
+        assert!(app
+            .files_panel
+            .git_status_running
+            .contains(&fixture.checkout));
         before
     });
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
         let app = fixture.view.read(cx);
-        !app.git_status_running.contains(&fixture.checkout)
-            && app.git_status.contains_key(&fixture.checkout)
+        !app.files_panel
+            .git_status_running
+            .contains(&fixture.checkout)
+            && app.files_panel.git_status.contains_key(&fixture.checkout)
     })
     .await;
     fixture.view.read_with(cx, |app, _| {
         assert_eq!(
-            app.git_status_request[&fixture.checkout],
+            app.files_panel.git_status_request[&fixture.checkout],
             before.wrapping_add(3),
             "two pending refreshes launch one fresh snapshot after the old read"
         );
@@ -3212,14 +3324,15 @@ async fn the_file_and_change_lists_line_up_on_legacy_columns(cx: &mut TestAppCon
 
     fixture.view.update(cx, |app, cx| {
         app.navigation.active_checkout = Some(fixture.checkout.clone());
-        app.inspector_tab = InspectorTab::Files;
+        app.files_panel.inspector_tab = InspectorTab::Files;
         cx.notify();
     });
     // The window opened before these files existed, so its first listing is
     // already the empty one; ask again the way a reader opening a folder does.
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
-            app.file_entries
+            app.files_panel
+                .file_entries
                 .remove(&(fixture.checkout.clone(), String::new()));
             let repo = app.navigation.repos[0].clone();
             let checkout = app.navigation.checkout(&fixture.checkout).unwrap().clone();
@@ -3231,6 +3344,7 @@ async fn the_file_and_change_lists_line_up_on_legacy_columns(cx: &mut TestAppCon
         fixture
             .view
             .read(cx)
+            .files_panel
             .file_entries
             .get(&(fixture.checkout.clone(), String::new()))
             .is_some_and(|entries| !entries.is_empty())
@@ -3254,7 +3368,8 @@ async fn the_file_and_change_lists_line_up_on_legacy_columns(cx: &mut TestAppCon
     .unwrap();
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
-            app.expanded_files
+            app.files_panel
+                .expanded_files
                 .insert((fixture.checkout.clone(), "src".into()));
             let repo = app.navigation.repos[0].clone();
             let checkout = app.navigation.checkout(&fixture.checkout).unwrap().clone();
@@ -3266,6 +3381,7 @@ async fn the_file_and_change_lists_line_up_on_legacy_columns(cx: &mut TestAppCon
         fixture
             .view
             .read(cx)
+            .files_panel
             .file_entries
             .get(&(fixture.checkout.clone(), "src".into()))
             .is_some_and(|entries| !entries.is_empty())
@@ -3286,7 +3402,7 @@ async fn the_file_and_change_lists_line_up_on_legacy_columns(cx: &mut TestAppCon
     .unwrap();
 
     fixture.view.update(cx, |app, cx| {
-        app.inspector_tab = InspectorTab::Changes;
+        app.files_panel.inspector_tab = InspectorTab::Changes;
         app.request_git_status(&fixture.checkout, cx);
         cx.notify();
     });
@@ -3294,6 +3410,7 @@ async fn the_file_and_change_lists_line_up_on_legacy_columns(cx: &mut TestAppCon
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_status
             .get(&fixture.checkout)
             .is_some_and(|status| !status.files.is_empty())
@@ -3325,7 +3442,12 @@ async fn the_file_and_change_lists_line_up_on_legacy_columns(cx: &mut TestAppCon
     .unwrap();
     for status in ["R", "C", "T", "??"] {
         fixture.view.update(cx, |app, cx| {
-            app.git_status.get_mut(&fixture.checkout).unwrap().files[0].status = status.into();
+            app.files_panel
+                .git_status
+                .get_mut(&fixture.checkout)
+                .unwrap()
+                .files[0]
+                .status = status.into();
             app.open_diff = Some((fixture.checkout.clone(), None));
             cx.notify();
         });
@@ -4055,6 +4177,7 @@ async fn a_delimited_files_change_is_read_as_a_table_and_as_its_patch(cx: &mut T
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_diff
             .contains_key(&(fixture.checkout.clone(), "data.csv".into()))
     })
@@ -4930,7 +5053,12 @@ async fn a_change_set_header_opens_the_working_file_in_the_editor(cx: &mut TestA
     .unwrap();
     let key = (fixture.checkout.clone(), "live.rs".to_owned());
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
-        fixture.view.read(cx).git_diff.contains_key(&key)
+        fixture
+            .view
+            .read(cx)
+            .files_panel
+            .git_diff
+            .contains_key(&key)
     })
     .await;
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -7117,7 +7245,7 @@ async fn a_name_too_long_for_the_panel_is_scrolled_to_not_cut(cx: &mut TestAppCo
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
             app.navigation.active_checkout = Some(fixture.checkout.clone());
-            app.file_entries.remove(&key(""));
+            app.files_panel.file_entries.remove(&key(""));
             let repo = app.navigation.repos[0].clone();
             let checkout = app.navigation.checkout(&fixture.checkout).unwrap().clone();
             app.request_directory(repo, checkout, String::new(), window, cx);
@@ -7128,6 +7256,7 @@ async fn a_name_too_long_for_the_panel_is_scrolled_to_not_cut(cx: &mut TestAppCo
         fixture
             .view
             .read(cx)
+            .files_panel
             .file_entries
             .get(&key(""))
             .is_some_and(|entries| entries.iter().any(|entry| entry.path == long))
@@ -7167,7 +7296,7 @@ async fn a_name_too_long_for_the_panel_is_scrolled_to_not_cut(cx: &mut TestAppCo
     std::fs::write(fixture.root.join("short.txt"), "x").unwrap();
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
-            app.file_entries.remove(&key(""));
+            app.files_panel.file_entries.remove(&key(""));
             let repo = app.navigation.repos[0].clone();
             let checkout = app.navigation.checkout(&fixture.checkout).unwrap().clone();
             app.request_directory(repo, checkout, String::new(), window, cx);
@@ -7178,6 +7307,7 @@ async fn a_name_too_long_for_the_panel_is_scrolled_to_not_cut(cx: &mut TestAppCo
         fixture
             .view
             .read(cx)
+            .files_panel
             .file_entries
             .get(&key(""))
             .is_some_and(|entries| entries.iter().any(|entry| entry.path == "short.txt"))
@@ -7235,7 +7365,7 @@ async fn a_change_row_fits_the_panel_and_a_long_name_gives_up_its_room(cx: &mut 
     std::fs::write(fixture.root.join(long), "second\n").unwrap();
     fixture.view.update(cx, |app, cx| {
         app.navigation.active_checkout = Some(fixture.checkout.clone());
-        app.inspector_tab = InspectorTab::Changes;
+        app.files_panel.inspector_tab = InspectorTab::Changes;
         app.request_git_status(&fixture.checkout, cx);
         cx.notify();
     });
@@ -7243,6 +7373,7 @@ async fn a_change_row_fits_the_panel_and_a_long_name_gives_up_its_room(cx: &mut 
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_status
             .get(&fixture.checkout)
             .is_some_and(|status| !status.files.is_empty())
@@ -7395,9 +7526,9 @@ async fn a_refused_link_is_said_in_the_window_and_dismissed(cx: &mut TestAppCont
             "the document that was being read is still the one on screen"
         );
         assert!(app.document_pane.open_document.is_some());
-        assert!(app.external_notices.is_empty());
+        assert!(app.files_panel.external_notices.is_empty());
         assert!(
-            app.expanded_files.is_empty() && app.selected_file.is_empty(),
+            app.files_panel.expanded_files.is_empty() && app.files_panel.selected_file.is_empty(),
             "a link in a document is not a row in the tree"
         );
     });
@@ -7454,7 +7585,7 @@ async fn a_refused_link_is_said_whatever_the_inspector_is_showing(cx: &mut TestA
 
     for panels_visible in [true, false] {
         fixture.view.update(cx, |app, cx| {
-            app.inspector_tab = InspectorTab::Changes;
+            app.files_panel.inspector_tab = InspectorTab::Changes;
             app.navigation.panels_visible = panels_visible;
             cx.notify();
         });
@@ -7578,13 +7709,14 @@ async fn a_review_note_with_a_missing_line_stays_visible_on_its_file(cx: &mut Te
         app.review
             .notes
             .insert(fixture.checkout.clone(), vec![note]);
-        app.inspector_tab = InspectorTab::Changes;
+        app.files_panel.inspector_tab = InspectorTab::Changes;
         app.open_changes(&fixture.checkout, Some(path.into()), cx);
     });
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_diff
             .get(&(fixture.checkout.clone(), path.into()))
             .is_some_and(|diff| !diff.patch.is_empty())
@@ -7609,6 +7741,7 @@ async fn an_unknown_review_can_be_checked_again_without_authorizing_a_duplicate(
         let app = fixture.view.read(cx);
         !app.review.opencode_loading
             && app
+                .files_panel
                 .git_diff
                 .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
     })
@@ -7664,6 +7797,7 @@ async fn review_suggestion_and_export_finish_the_note_and_its_range(cx: &mut Tes
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_diff
             .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
     })
@@ -7822,6 +7956,7 @@ async fn review_delivery_keeps_an_open_edit_and_never_finishes_uncertain_notes(
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_diff
             .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
     })
@@ -7918,6 +8053,7 @@ async fn review_toolbar_separates_the_title_from_the_selected_action(cx: &mut Te
         let app = fixture.view.read(cx);
         !app.review.opencode_loading
             && app
+                .files_panel
                 .git_diff
                 .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
     })
@@ -8039,6 +8175,7 @@ async fn a_saved_review_names_the_file_it_wrote_and_copies_that_path(cx: &mut Te
         let app = fixture.view.read(cx);
         !app.review.opencode_loading
             && app
+                .files_panel
                 .git_diff
                 .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
     })
@@ -8205,6 +8342,7 @@ async fn diff_code_can_be_selected_and_copied_while_a_note_is_marked(cx: &mut Te
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_diff
             .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
     })
@@ -8299,6 +8437,7 @@ async fn the_diff_title_copies_the_path_it_names(cx: &mut TestAppContext) {
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_diff
             .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
     })
@@ -8341,6 +8480,7 @@ async fn review_composer_shows_platform_save_shortcut(cx: &mut TestAppContext) {
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_diff
             .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
     })
@@ -8382,6 +8522,7 @@ async fn review_composer_keeps_text_while_widening_and_escape_cancels(cx: &mut T
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_diff
             .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
     })
@@ -8582,7 +8723,12 @@ async fn reopening_a_diff_reveals_and_focuses_its_draft(cx: &mut TestAppContext)
         app.open_changes(&fixture.checkout, Some(path.into()), cx);
     });
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-        fixture.view.read(cx).git_diff.contains_key(&key)
+        fixture
+            .view
+            .read(cx)
+            .files_panel
+            .git_diff
+            .contains_key(&key)
     })
     .await;
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -8606,7 +8752,12 @@ async fn reopening_a_diff_reveals_and_focuses_its_draft(cx: &mut TestAppContext)
     })
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-        fixture.view.read(cx).git_diff.contains_key(&key)
+        fixture
+            .view
+            .read(cx)
+            .files_panel
+            .git_diff
+            .contains_key(&key)
     })
     .await;
     assert!(draw_until(&fixture, cx, "review-composer-card"));
@@ -8638,6 +8789,7 @@ async fn a_saved_note_is_edited_and_deleted_from_two_icons(cx: &mut TestAppConte
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_diff
             .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
     })
@@ -8789,6 +8941,7 @@ async fn review_range_picker_moves_the_start_line(cx: &mut TestAppContext) {
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_diff
             .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
     })
@@ -8882,6 +9035,7 @@ async fn a_note_can_cover_lines_the_change_removed(cx: &mut TestAppContext) {
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_diff
             .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
     })
@@ -8996,6 +9150,7 @@ async fn a_note_on_an_added_line_may_start_on_a_removed_one_above_it(cx: &mut Te
         fixture
             .view
             .read(cx)
+            .files_panel
             .git_diff
             .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
     })

@@ -936,25 +936,25 @@ impl TerminalWindow {
     ) {
         let checkout_id = checkout.id.clone();
         let key = (checkout_id.clone(), path.clone());
-        let token = self.next_file_request;
-        self.next_file_request += 1;
-        self.file_request.insert(key.clone(), token);
-        self.file_loading.insert(key.clone());
-        self.file_errors.remove(&key);
+        let token = self.files_panel.next_file_request;
+        self.files_panel.next_file_request += 1;
+        self.files_panel.file_request.insert(key.clone(), token);
+        self.files_panel.file_loading.insert(key.clone());
+        self.files_panel.file_errors.remove(&key);
         let worker = cx
             .background_executor()
             .spawn(async move { muster_core::files::list_directory(&repo, &checkout, &path) });
         cx.spawn_in(window, async move |view, cx| {
             let result = worker.await;
             let _ = view.update_in(cx, |app, _, cx| {
-                if app.file_request.get(&key) != Some(&token) {
+                if app.files_panel.file_request.get(&key) != Some(&token) {
                     cx.notify();
                     return;
                 }
-                app.file_loading.remove(&key);
+                app.files_panel.file_loading.remove(&key);
                 match result {
                     Ok(entries) => {
-                        app.file_errors.remove(&key);
+                        app.files_panel.file_errors.remove(&key);
                         // A directory collapsed while its listing was in flight keeps
                         // nothing: the answer is dropped with it, so a tree walked wide
                         // and closed again does not stay resident. The root is never
@@ -965,12 +965,12 @@ impl TerminalWindow {
                         // on arrival is what made opening a nested folder collapse
                         // everything above it: the subtree you were walking disappeared
                         // the moment its child finished loading.
-                        if key.1.is_empty() || app.expanded_files.contains(&key) {
-                            app.file_entries.insert(key, entries);
+                        if key.1.is_empty() || app.files_panel.expanded_files.contains(&key) {
+                            app.files_panel.file_entries.insert(key, entries);
                         }
                     }
                     Err(error) => {
-                        app.file_errors.insert(key.clone(), error);
+                        app.files_panel.file_errors.insert(key.clone(), error);
                     }
                 }
                 cx.notify();
@@ -1022,7 +1022,7 @@ impl TerminalWindow {
             .document_errors
             .remove(&(checkout_id.clone(), path.clone()));
         let key = (checkout_id.clone(), path.clone());
-        self.file_loading.insert(key.clone());
+        self.files_panel.file_loading.insert(key.clone());
         let worker = cx
             .background_executor()
             .spawn(async move { read_document(&repo, &checkout, &path) });
@@ -1033,7 +1033,7 @@ impl TerminalWindow {
                     cx.notify();
                     return;
                 }
-                app.file_loading.remove(&key);
+                app.files_panel.file_loading.remove(&key);
                 match result {
                     Ok(preview) => {
                         // A file the pane draws directly is a picture the
@@ -1057,10 +1057,10 @@ impl TerminalWindow {
     }
 
     pub(crate) fn request_git_status(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.git_status_running.contains(id) {
+        if self.files_panel.git_status_running.contains(id) {
             // Coalesce new intent behind the in-flight snapshot instead of
             // losing refreshes, including Files → Changes.
-            if let Some(token) = self.git_status_request.get_mut(id) {
+            if let Some(token) = self.files_panel.git_status_request.get_mut(id) {
                 *token = token.wrapping_add(1);
             }
             return;
@@ -1080,14 +1080,17 @@ impl TerminalWindow {
         if repo.kind != RepoKind::Git {
             return;
         }
-        self.git_status_running.insert(id.to_owned());
+        self.files_panel.git_status_running.insert(id.to_owned());
         let token = self
+            .files_panel
             .git_status_request
             .get(id)
             .copied()
             .unwrap_or(0)
             .wrapping_add(1);
-        self.git_status_request.insert(id.to_owned(), token);
+        self.files_panel
+            .git_status_request
+            .insert(id.to_owned(), token);
         let key = id.to_owned();
         // The origin the read is asked for is the one the window is asking
         // about now, so a read that is on its way for another one is answered
@@ -1104,8 +1107,8 @@ impl TerminalWindow {
         cx.spawn(async move |view, cx| {
             let result = worker.await;
             let _ = view.update(cx, |app, cx| {
-                app.git_status_running.remove(&key);
-                if app.git_status_request.get(&key) != Some(&token) {
+                app.files_panel.git_status_running.remove(&key);
+                if app.files_panel.git_status_request.get(&key) != Some(&token) {
                     app.request_git_status(&key, cx);
                     return;
                 }
@@ -1142,7 +1145,7 @@ impl TerminalWindow {
                                 app.queue_file_diff(&owner, &path, true, cx);
                             }
                         }
-                        app.git_status_errors.remove(&key);
+                        app.files_panel.git_status_errors.remove(&key);
                     }
                     Err(error) => {
                         // The answer the window already had is the answer it keeps:
@@ -1150,7 +1153,7 @@ impl TerminalWindow {
                         // a tree that emptied itself because a refresh failed would be
                         // reporting the failure as a clean checkout. The index follows
                         // the status it was built from, so it is kept with it.
-                        app.git_status_errors.insert(key.clone(), error);
+                        app.files_panel.git_status_errors.insert(key.clone(), error);
                     }
                 }
                 // A checkout row may be waiting on exactly this read to learn
@@ -1169,9 +1172,10 @@ impl TerminalWindow {
     /// index on every render it is on screen, and a status that arrived without one
     /// would leave the tree answering rows from a status it no longer holds.
     fn accept_git_status(&mut self, id: &str, status: muster_core::navigation::GitStatus) {
-        self.status_index
+        self.files_panel
+            .status_index
             .insert(id.to_owned(), status_index(&status));
-        self.git_status.insert(id.to_owned(), status);
+        self.files_panel.git_status.insert(id.to_owned(), status);
     }
 
     pub(crate) fn request_file_diff(&mut self, id: &str, path: &str, cx: &mut Context<Self>) {
@@ -1186,7 +1190,7 @@ impl TerminalWindow {
     /// come back open.
     pub(crate) fn collapse_directory(&mut self, checkout: &str, path: &str) {
         let key = (checkout.to_owned(), path.to_owned());
-        if self.expanded_files.remove(&key) {
+        if self.files_panel.expanded_files.remove(&key) {
             self.forget_subtree(&key);
         }
     }
@@ -1197,11 +1201,17 @@ impl TerminalWindow {
     /// is one pass over each collection rather than a walk of the filesystem.
     fn forget_subtree(&mut self, key: &(String, String)) {
         let under = |other: &(String, String)| other.0 == key.0 && within(&other.1, &key.1);
-        self.expanded_files.retain(|open| !under(open));
-        self.file_entries.retain(|entry, _| !under(entry));
-        self.file_request.retain(|entry, _| !under(entry));
-        self.file_loading.retain(|entry| !under(entry));
-        self.file_errors.retain(|entry, _| !under(entry));
+        self.files_panel.expanded_files.retain(|open| !under(open));
+        self.files_panel
+            .file_entries
+            .retain(|entry, _| !under(entry));
+        self.files_panel
+            .file_request
+            .retain(|entry, _| !under(entry));
+        self.files_panel.file_loading.retain(|entry| !under(entry));
+        self.files_panel
+            .file_errors
+            .retain(|entry, _| !under(entry));
     }
 
     /// Hand a file or a folder of this checkout to the application this machine has
@@ -1221,7 +1231,7 @@ impl TerminalWindow {
         cx: &mut Context<Self>,
     ) {
         let notice = (checkout.id.clone(), path.clone());
-        self.external_notices.remove(&notice);
+        self.files_panel.external_notices.remove(&notice);
         let worker = cx.background_executor().spawn(async move {
             let resolved = muster_core::files::external_path(&repo, &checkout, &path)?;
             muster_core::opener::open_path(&resolved)
@@ -1230,7 +1240,7 @@ impl TerminalWindow {
             let result = worker.await;
             let _ = view.update_in(cx, |app, _, cx| {
                 if let Err(error) = result {
-                    app.external_notices.insert(notice, error);
+                    app.files_panel.external_notices.insert(notice, error);
                 }
                 cx.notify();
             });
@@ -1271,9 +1281,9 @@ impl TerminalWindow {
     fn queue_file_diff(&mut self, id: &str, path: &str, refresh: bool, cx: &mut Context<Self>) {
         let key = (id.to_owned(), path.to_owned());
         if (!refresh
-            && self.git_diff.contains_key(&key)
-            && !self.git_diff_errors.contains_key(&key))
-            || self.git_diff_request.contains_key(&key)
+            && self.files_panel.git_diff.contains_key(&key)
+            && !self.files_panel.git_diff_errors.contains_key(&key))
+            || self.files_panel.git_diff_request.contains_key(&key)
         {
             return;
         }
@@ -1289,13 +1299,13 @@ impl TerminalWindow {
         else {
             return;
         };
-        let token = self.next_file_request;
-        self.next_file_request += 1;
-        self.git_diff_request.insert(key.clone(), token);
+        let token = self.files_panel.next_file_request;
+        self.files_panel.next_file_request += 1;
+        self.files_panel.git_diff_request.insert(key.clone(), token);
         // The failure that sent somebody here is answered by this read, so it
         // stops being drawn while the answer is on its way.
-        self.git_diff_errors.remove(&key);
-        let wanted = self.diff_queue.want(DiffWork {
+        self.files_panel.git_diff_errors.remove(&key);
+        let wanted = self.files_panel.diff_queue.want(DiffWork {
             key: key.clone(),
             token,
             path: path.to_owned(),
@@ -1304,13 +1314,13 @@ impl TerminalWindow {
             origin: self.diff_origin.clone(),
         });
         if !wanted {
-            self.git_diff_errors.insert(
+            self.files_panel.git_diff_errors.insert(
                 key.clone(),
                 "Too many diffs are loading. Wait for a row to finish, then retry.".into(),
             );
             // The queue said no, so this path has no read behind it. Leaving the
             // request registered would draw a read that does not exist.
-            self.git_diff_request.remove(&key);
+            self.files_panel.git_diff_request.remove(&key);
             return;
         }
         self.pump_diff_reads(cx);
@@ -1323,7 +1333,11 @@ impl TerminalWindow {
     /// many may exist. A read that finishes pumps the next one, which is what
     /// makes the bound a bound rather than a batch.
     fn pump_diff_reads(&mut self, cx: &mut Context<Self>) {
-        while let Some(work) = self.diff_queue.take(&self.git_diff_request) {
+        while let Some(work) = self
+            .files_panel
+            .diff_queue
+            .take(&self.files_panel.git_diff_request)
+        {
             let key = work.key.clone();
             let token = work.token;
             let worker = cx.background_executor().spawn(async move {
@@ -1338,30 +1352,30 @@ impl TerminalWindow {
             cx.spawn(async move |view, cx| {
                 let result = worker.await;
                 let _ = view.update(cx, |app, cx| {
-                    app.diff_queue.finished();
-                    if app.git_diff_request.get(&key) == Some(&token) {
-                        app.git_diff_request.remove(&key);
+                    app.files_panel.diff_queue.finished();
+                    if app.files_panel.git_diff_request.get(&key) == Some(&token) {
+                        app.files_panel.git_diff_request.remove(&key);
                         match result {
                             Ok(mut diff) => {
                                 let bytes = |diff: &muster_core::navigation::FileDiff| {
                                     diff.patch.len() + diff.syntax_sources.as_ref().map_or(0, |sources| sources.iter().map(|source| source.len()).sum::<usize>())
                                 };
-                                let retained: usize = app.git_diff.iter().filter(|(cached, _)| *cached != &key).map(|(_, diff)| bytes(diff)).sum();
+                                let retained: usize = app.files_panel.git_diff.iter().filter(|(cached, _)| *cached != &key).map(|(_, diff)| bytes(diff)).sum();
                                 if retained.saturating_add(bytes(&diff)) > crate::diff::MAX_RETAINED_PATCH_BYTES {
                                     // Optional parse context must not evict a reviewable patch.
                                     diff.syntax_sources = None;
                                 }
                                 if retained.saturating_add(bytes(&diff)) > crate::diff::MAX_RETAINED_PATCH_BYTES {
-                                    app.git_diff_errors.insert(key.clone(), "Too many expanded diffs. Collapse another file or open this change individually.".into());
+                                    app.files_panel.git_diff_errors.insert(key.clone(), "Too many expanded diffs. Collapse another file or open this change individually.".into());
                                     app.pump_diff_reads(cx);
                                     cx.notify();
                                     return;
                                 }
-                                app.git_diff.insert(key.clone(), diff);
-                                app.git_diff_errors.remove(&key);
+                                app.files_panel.git_diff.insert(key.clone(), diff);
+                                app.files_panel.git_diff_errors.remove(&key);
                             }
                             Err(error) => {
-                                app.git_diff_errors.insert(key.clone(), error);
+                                app.files_panel.git_diff_errors.insert(key.clone(), error);
                             }
                         }
                     }
@@ -1395,13 +1409,18 @@ impl TerminalWindow {
             files_tab,
             roles,
             cx.listener(|app, _, _, cx| {
-                app.inspector_tab = InspectorTab::Files;
+                app.files_panel.inspector_tab = InspectorTab::Files;
                 cx.notify();
             }),
         ));
         if repo.kind == RepoKind::Git {
             let id = checkout_id.to_owned();
-            let count = self.git_status.get(&id).map(|s| s.files.len()).unwrap_or(0);
+            let count = self
+                .files_panel
+                .git_status
+                .get(&id)
+                .map(|s| s.files.len())
+                .unwrap_or(0);
             tabs = tabs.child(inspector_tab(
                 "inspector-changes",
                 "Changes".to_owned(),
@@ -1409,7 +1428,7 @@ impl TerminalWindow {
                 !files_tab,
                 roles,
                 cx.listener(move |app, _, _, cx| {
-                    app.inspector_tab = InspectorTab::Changes;
+                    app.files_panel.inspector_tab = InspectorTab::Changes;
                     app.request_git_status(&id, cx);
                     cx.notify();
                 }),
@@ -1653,9 +1672,9 @@ impl TerminalWindow {
                 .child("Changes are available for Git checkouts only.")
                 .into_any_element();
         }
-        if !self.git_status.contains_key(checkout_id)
-            && !self.git_status_errors.contains_key(checkout_id)
-            && !self.git_status_running.contains(checkout_id)
+        if !self.files_panel.git_status.contains_key(checkout_id)
+            && !self.files_panel.git_status_errors.contains_key(checkout_id)
+            && !self.files_panel.git_status_running.contains(checkout_id)
         {
             self.request_git_status(checkout_id, cx);
         }
@@ -1667,7 +1686,7 @@ impl TerminalWindow {
             .flex_col()
             .py(px(2.))
             .child(all_changes);
-        if let Some(error) = self.git_status_errors.get(checkout_id) {
+        if let Some(error) = self.files_panel.git_status_errors.get(checkout_id) {
             let id = checkout_id.to_owned();
             body = body
                 .child(
@@ -1687,7 +1706,7 @@ impl TerminalWindow {
                         ),
                 );
         }
-        if let Some(status) = self.git_status.get(checkout_id) {
+        if let Some(status) = self.files_panel.git_status.get(checkout_id) {
             if status.files.is_empty() {
                 body = body.child(
                     div()
@@ -1699,7 +1718,7 @@ impl TerminalWindow {
             } else {
                 body = body.child(self.changes_list_section(status, checkout_id, roles, cx));
             }
-        } else if !self.git_status_errors.contains_key(checkout_id) {
+        } else if !self.files_panel.git_status_errors.contains_key(checkout_id) {
             body = body.child(
                 div()
                     .px_3()
@@ -1725,8 +1744,8 @@ impl TerminalWindow {
         let path = entry.path.clone();
         let directory = entry.directory;
         let key = (checkout.id.clone(), path.clone());
-        let open = self.expanded_files.contains(&key);
-        let empty = directory && listed_directory_is_empty(&self.file_entries, &key);
+        let open = self.files_panel.expanded_files.contains(&key);
+        let empty = directory && listed_directory_is_empty(&self.files_panel.file_entries, &key);
         let FileStatus {
             marker,
             additions,
@@ -1830,10 +1849,10 @@ impl TerminalWindow {
                                     return;
                                 }
                                 let key = (checkout.id.clone(), path.clone());
-                                if !app.expanded_files.remove(&key) {
-                                    app.expanded_files.insert(key.clone());
-                                    if !app.file_entries.contains_key(&key)
-                                        && !app.file_loading.contains(&key)
+                                if !app.files_panel.expanded_files.remove(&key) {
+                                    app.files_panel.expanded_files.insert(key.clone());
+                                    if !app.files_panel.file_entries.contains_key(&key)
+                                        && !app.files_panel.file_loading.contains(&key)
                                     {
                                         app.request_directory(
                                             repo.clone(),
@@ -1847,7 +1866,9 @@ impl TerminalWindow {
                                     app.forget_subtree(&key);
                                 }
                             } else {
-                                app.selected_file.insert(checkout.id.clone(), path.clone());
+                                app.files_panel
+                                    .selected_file
+                                    .insert(checkout.id.clone(), path.clone());
                                 app.request_document(
                                     repo.clone(),
                                     checkout.clone(),
@@ -1907,7 +1928,11 @@ impl TerminalWindow {
         roles: Roles,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
         let (drawn, above, below) = tree_window(prepared.rows.len(), top_row);
-        let selected = self.selected_file.get(&of.1.id).map(String::as_str);
+        let selected = self
+            .files_panel
+            .selected_file
+            .get(&of.1.id)
+            .map(String::as_str);
         div()
             .id("files-tree")
             .flex_1()
@@ -1992,7 +2017,7 @@ impl TerminalWindow {
         // no directory row for a note to sit under. Everything a folder below the
         // root has to say about itself is a row inside the list, where it can be
         // scrolled to and cannot resize the list around it.
-        if let Some(error) = self.file_errors.get(root) {
+        if let Some(error) = self.files_panel.file_errors.get(root) {
             children.push(
                 div()
                     .px_3()
@@ -2021,7 +2046,7 @@ impl TerminalWindow {
                     .into_any_element(),
             );
         }
-        if self.file_loading.contains(root) {
+        if self.files_panel.file_loading.contains(root) {
             children.push(
                 div()
                     .px_3()
@@ -2031,9 +2056,13 @@ impl TerminalWindow {
                     .into_any_element(),
             );
         }
-        if self.file_entries.get(root).is_some_and(Vec::is_empty)
-            && !self.file_loading.contains(root)
-            && !self.file_errors.contains_key(root)
+        if self
+            .files_panel
+            .file_entries
+            .get(root)
+            .is_some_and(Vec::is_empty)
+            && !self.files_panel.file_loading.contains(root)
+            && !self.files_panel.file_errors.contains_key(root)
         {
             children.push(div().px_3().child("No files").into_any_element());
         }
@@ -2041,7 +2070,7 @@ impl TerminalWindow {
         // open. It is drawn under the tree for the same reason the root's own
         // failure is: a row that stayed where it was looks exactly like one that
         // opened something, so the refusal is stated where the gesture was made.
-        for ((notice_checkout, path), error) in &self.external_notices {
+        for ((notice_checkout, path), error) in &self.files_panel.external_notices {
             if notice_checkout.as_str() != checkout_id {
                 continue;
             }
@@ -2065,7 +2094,7 @@ impl TerminalWindow {
                             .label("Dismiss")
                             .accessibility_label("Dismiss the message about this file")
                             .on_click(cx.listener(move |app, _, _, _| {
-                                app.external_notices.remove(&dismiss);
+                                app.files_panel.external_notices.remove(&dismiss);
                             })),
                     )
                     .into_any_element(),
@@ -2121,7 +2150,8 @@ impl TerminalWindow {
         if layout == PanelLayout::Side {
             panel = panel.border_l_1().border_color(roles.border);
         }
-        let files_tab = self.inspector_tab == InspectorTab::Files || repo.kind != RepoKind::Git;
+        let files_tab =
+            self.files_panel.inspector_tab == InspectorTab::Files || repo.kind != RepoKind::Git;
         panel = panel.child(self.files_tabs(&checkout_id, &repo, files_tab, layout, roles, cx));
         if !files_tab {
             return panel
@@ -2130,34 +2160,40 @@ impl TerminalWindow {
         }
 
         if !self
+            .files_panel
             .file_entries
             .contains_key(&(checkout_id.clone(), String::new()))
             && !self
+                .files_panel
                 .file_loading
                 .contains(&(checkout_id.clone(), String::new()))
             && !self
+                .files_panel
                 .file_errors
                 .contains_key(&(checkout_id.clone(), String::new()))
         {
             self.request_directory(repo.clone(), checkout.clone(), String::new(), window, cx);
         }
         if repo.kind == RepoKind::Git
-            && !self.git_status.contains_key(&checkout_id)
-            && !self.git_status_errors.contains_key(&checkout_id)
-            && !self.git_status_running.contains(&checkout_id)
+            && !self.files_panel.git_status.contains_key(&checkout_id)
+            && !self
+                .files_panel
+                .git_status_errors
+                .contains_key(&checkout_id)
+            && !self.files_panel.git_status_running.contains(&checkout_id)
         {
             self.request_git_status(&checkout_id, cx);
         }
         let prepared = prepare_tree(
             &TreeSource {
                 checkout: &checkout_id,
-                entries: &self.file_entries,
-                loading: &self.file_loading,
-                errors: &self.file_errors,
-                expanded: &self.expanded_files,
-                statuses: self.status_index.get(&checkout_id),
+                entries: &self.files_panel.file_entries,
+                loading: &self.files_panel.file_loading,
+                errors: &self.files_panel.file_errors,
+                expanded: &self.files_panel.expanded_files,
+                statuses: self.files_panel.status_index.get(&checkout_id),
             },
-            &mut self.measured_widths,
+            &mut self.files_panel.measured_widths,
             window,
         );
         let weak = cx.weak_entity();
