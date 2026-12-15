@@ -36,6 +36,7 @@ mod git;
 mod instance;
 mod persistence;
 mod worktrees;
+pub(crate) use worktrees::ensure_reviews_ignored;
 
 #[cfg(test)]
 use diffs::{parse_numstat_totals, untracked_lines};

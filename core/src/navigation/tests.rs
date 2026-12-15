@@ -151,6 +151,53 @@ fn the_filesystem_root_is_not_a_workdir() {
 }
 
 #[test]
+fn review_exports_are_ignored_locally_across_worktrees_without_hiding_other_files() {
+    use crate::{files::export_review_markdown, review::ReviewStorage};
+    let temp = tempdir().unwrap();
+    let root = repository(temp.path());
+    let linked = temp.path().join("linked");
+    git(
+        &root,
+        &["worktree", "add", "--detach", linked.to_str().unwrap()],
+    );
+    let exclude = root.join(".git/info/exclude");
+    fs::write(&exclude, "existing-rule").unwrap();
+    for path in [&linked, &root] {
+        let opened = open_directory(path).unwrap();
+        let checkout = opened
+            .repo
+            .checkouts
+            .iter()
+            .find(|c| c.id == opened.checkout_id)
+            .unwrap();
+        let export = export_review_markdown(
+            &opened.repo,
+            checkout,
+            ReviewStorage::Workdir,
+            "2026-06-02-1234",
+            "<!-- muster-review-export -->\nreview\n",
+        )
+        .unwrap();
+        assert!(export.is_file());
+        fs::write(path.join(".muster/other.txt"), "visible").unwrap();
+        let status = std::process::Command::new("git")
+            .current_dir(path)
+            .args(["status", "--porcelain", "-uall", "--", ".muster"])
+            .output()
+            .unwrap();
+        assert!(status.status.success());
+        assert_eq!(
+            String::from_utf8(status.stdout).unwrap(),
+            "?? .muster/other.txt\n"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(exclude).unwrap(),
+        "existing-rule\n/.muster/reviews/\n"
+    );
+}
+
+#[test]
 fn linked_worktree_subdirectory_opens_shared_repo_and_correct_checkout() {
     let temp = tempdir().unwrap();
     let root = repository(temp.path());

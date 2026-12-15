@@ -639,6 +639,9 @@ pub fn export_review_markdown(
     let (base, relative) = review_export_location(repo, checkout, storage)?;
     let parent = open_root(&base).map_err(|error| error.to_string())?;
     let directory = create_directories(&parent, &relative)?;
+    if storage == ReviewStorage::Workdir {
+        crate::navigation::ensure_reviews_ignored(repo, checkout)?;
+    }
     let filename = create_review_file(&directory, timestamp, markdown.as_bytes())?;
     Ok(base.join(relative).join(filename))
 }

@@ -657,9 +657,26 @@ pub(super) fn git_path(
     })
 }
 
-// Adapted from Legacy's ensure_worktrees_ignored. Open without following a
-// symlink even if it already contains the pattern, and preserve other entries.
 pub(super) fn ensure_worktrees_ignored(root: &Path, within: GitReadBudget) -> Result<(), String> {
+    ensure_local_exclusion(root, ".worktrees", within)
+}
+
+pub(crate) fn ensure_reviews_ignored(repo: &Repo, checkout: &Checkout) -> Result<(), String> {
+    if repo.kind != RepoKind::Git {
+        return Ok(());
+    }
+    let within = GitReadBudget::default();
+    let root = super::diffs::validated_checkout_root(repo, checkout, within)?;
+    ensure_local_exclusion(&root, ".muster/reviews", within)
+}
+
+// Open without following a symlink even if the file already contains the pattern,
+// and preserve other entries.
+fn ensure_local_exclusion(
+    root: &Path,
+    directory: &str,
+    within: GitReadBudget,
+) -> Result<(), String> {
     let path = git_path(root, &["rev-parse", "--git-path", "info/exclude"], within)?;
     let git_dir = git_path(root, &["rev-parse", "--absolute-git-dir"], within)?
         .canonicalize()
@@ -690,6 +707,10 @@ pub(super) fn ensure_worktrees_ignored(root: &Path, within: GitReadBudget) -> Re
     if !metadata.is_file() || metadata.len() > GIT_OUTPUT_CAP as u64 {
         return Err("Git exclude must be a regular file within the 16 MiB limit".into());
     }
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(&metadata) != 1 {
+        return Err("Git exclude must not be a hard link".into());
+    }
     let mut contents = Vec::new();
     (&mut file)
         .take(GIT_OUTPUT_CAP as u64 + 1)
@@ -702,18 +723,19 @@ pub(super) fn ensure_worktrees_ignored(root: &Path, within: GitReadBudget) -> Re
         .split(|byte| *byte == b'\n')
         .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
         .any(|line| {
-            matches!(
-                line,
-                b"/.worktrees/" | b"/.worktrees" | b".worktrees/" | b".worktrees"
-            )
+            let line = line.strip_prefix(b"/").unwrap_or(line);
+            let line = line.strip_suffix(b"/").unwrap_or(line);
+            line == directory.as_bytes()
         })
     {
         return Ok(());
     }
-    if !contents.is_empty() && !contents.ends_with(b"\n") {
-        file.write_all(b"\n").map_err(|error| error.to_string())?;
-    }
-    file.write_all(b"/.worktrees/\n")
+    let separator = if contents.is_empty() || contents.ends_with(b"\n") {
+        ""
+    } else {
+        "\n"
+    };
+    file.write_all(format!("{separator}/{directory}/\n").as_bytes())
         .and_then(|_| file.sync_all())
         .map_err(|error| format!("could not update Git exclude: {error}"))
 }
