@@ -189,6 +189,19 @@ impl StateWriter {
         }
     }
 
+    /// Start a pending save without waiting for disk or closing the slot.
+    pub(crate) fn expedite_pending(&self) {
+        let mut pending = self
+            .slot
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if pending.save_at.is_some() {
+            pending.save_at = Some(Instant::now());
+            self.slot.ready.notify_one();
+        }
+    }
+
     /// The failure the last save reported, taken once so the window can show
     /// it and stop asking about it on every tick.
     pub fn take_error(&self) -> Option<String> {
@@ -350,6 +363,24 @@ mod tests {
             assert_eq!(*written.lock().unwrap(), vec![300., latest]);
             assert_eq!(navigation::load(&path).unwrap(), state(latest));
         }
+    }
+
+    #[test]
+    fn expediting_skips_the_deadline_and_still_drains_a_later_snapshot() {
+        let (save, written, _) = recording(false);
+        let writer = StateWriter::saving(PathBuf::from("/dev/null"), save).unwrap();
+        // Put the deadline well beyond the test timeout, not a race against 250 ms.
+        {
+            let mut pending = writer.slot.state.lock().unwrap();
+            pending.latest = Some(state(310.));
+            pending.save_at = Some(Instant::now() + Duration::from_secs(60));
+        }
+        writer.expedite_pending();
+        assert!(wait_for(&written, 310.));
+        writer.expedite_pending();
+        writer.send(state(320.));
+        drop(writer);
+        assert_eq!(*written.lock().unwrap(), [310., 320.]);
     }
 
     #[test]

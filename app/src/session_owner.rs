@@ -167,6 +167,15 @@ impl SessionOwner {
             state.closing = true;
             state.shells.values().cloned().collect::<Vec<_>>()
         };
+        // Let the writer save during shell teardown rather than after it.
+        if let Some(writer) = self
+            .writer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            writer.expedite_pending();
+        }
         // This is synchronous deliberately: GPUI exits the process after its
         // quit hook. A detached close thread would lose that race.
         if self.owns_backend {
@@ -184,10 +193,13 @@ impl SessionOwner {
             .clear();
         // Dropping the writer is the flush: its `Drop` joins the save thread,
         // which drains the newest snapshot before it returns.
-        self.writer
+        let writer = self
+            .writer
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
+        // Joining the writer must not hold the mutex used by UI callbacks.
+        drop(writer);
     }
 }
 
