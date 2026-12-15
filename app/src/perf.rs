@@ -503,15 +503,20 @@ fn large_diff_fixture(file_count: usize, rows_per_file: usize) -> (GitStatus, Ve
 #[gpui_kit::test]
 #[ignore = "a measurement, not a test; run it with --ignored --nocapture"]
 fn perf_large_diff_through_app_state(cx: &mut TestAppContext) {
-    const FILES: usize = 48;
-    const ROWS_PER_FILE: usize = 40;
+    // Keep the original multi-file workload. Use a single file for the size
+    // series so only the row count changes. Each source row yields a +/- pair.
+    for (files, rows_per_file) in [(48, 40), (1, 50), (1, 500), (1, 2_500)] {
+        measure_diff_case(cx, files, rows_per_file);
+    }
+}
 
+fn measure_diff_case(cx: &mut TestAppContext, files: usize, rows_per_file: usize) {
     let directory = tempfile::tempdir().expect("the checkout directory is created");
     let opened = muster_core::navigation::open_directory(directory.path())
         .expect("the checkout is discovered");
     let checkout = opened.checkout_id.clone();
     let started = Instant::now();
-    let (status, diffs) = large_diff_fixture(FILES, ROWS_PER_FILE);
+    let (status, diffs) = large_diff_fixture(files, rows_per_file);
     let construction = started.elapsed();
     let first_path = diffs[0].path.clone();
     let fixture = open_perf_window(cx, opened);
@@ -545,7 +550,10 @@ fn perf_large_diff_through_app_state(cx: &mut TestAppContext) {
             .unwrap();
     });
     report(
-        &format!("diff: {FILES} files x {ROWS_PER_FILE} rows"),
+        &format!(
+            "diff: files={files}, {} data rows",
+            files * rows_per_file * 2
+        ),
         &[
             Figure {
                 name: "fixture construction",

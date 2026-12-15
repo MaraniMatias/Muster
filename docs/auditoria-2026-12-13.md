@@ -1,5 +1,18 @@
 # Auditoría de Muster — 13 de diciembre de 2026
 
+## R-4 — Native performance baseline
+
+`bash scripts/perf-native.sh --debug` on Apple M1 Pro, 32 GiB, Darwin 27.2.0 arm64, Rust 1.100.1 (optimized test profile with debug info). Mean time for diff preparation and headless rendering over 2,000 iterations per fixture, excluding fixture construction:
+
+| Files | Diff data rows (removals + additions) | Mean per iteration |
+| ---: | ---: | ---: |
+| 1 | 100 | 1.848 ms |
+| 1 | 1,000 | 2.129 ms |
+| 1 | 5,000 | 2.928 ms |
+| 48 | 3,840 | 2.897 ms |
+
+The single-file series varies only the row count. The last row preserves the original multi-file case. CI records measurements on pushes to `main` without timing thresholds. These figures do not measure interactive frame latency or idle CPU and disk usage (R-1/R-2).
+
 ## Follow-up at `061fe62`
 
 The original report below is unchanged. Its 39 finding IDs are tracked here against 37 commits since `40ffe7a`. At `061fe62`, 950 Rust tests passed, none failed and 5 were ignored. Formatting and Clippy passed. Interactive behavior and performance were not measured.
