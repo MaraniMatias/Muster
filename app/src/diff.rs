@@ -1991,6 +1991,141 @@ impl TerminalWindow {
         note_views
     }
 
+    fn review_toolbar_element(
+        &self,
+        owner: &(String, Option<String>),
+        suggest_disabled: bool,
+        suggest_help: &'static str,
+        roles: Roles,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (checkout, selected) = owner;
+        // What the change set is compared, in the words the title bar says it too.
+        let title = selected
+            .clone()
+            .unwrap_or_else(|| self.diff_comparison_label(checkout));
+        // The source of the file whose change is on screen, when there is one to
+        // read. A whole change set names no file, so it names no source either.
+        let source = selected.as_deref().and_then(|path| {
+            if !on_disk(&self.git_status_status(checkout, path)) {
+                return None;
+            }
+            let (repo, checkout) = self.document_source(checkout)?;
+            Some((repo, checkout, path.to_owned()))
+        });
+        let selected = selected.as_ref();
+        // Every note in the round, and not only the ones on screen: a save sends
+        // the review, not the file that happens to be open in it.
+        let note_count = self.review.notes_for(checkout, None);
+        let exporting_review = self.review.exporting;
+        // Name the last export only for its checkout and the files it covered.
+        // All changes keeps the checkout-wide receipt; file navigation only hides it.
+        let exported = self
+            .review
+            .exported
+            .as_ref()
+            .filter(|export| {
+                export.checkout_id == *checkout
+                    && selected.is_none_or(|path| export.note_paths.contains(path))
+            })
+            .map(|export| export.path.display().to_string());
+        let has_pending_opencode =
+            !crate::review::can_start_opencode_round(&self.review.opencode_rounds);
+        let include_outdated = self.review.include_outdated;
+        let destination_busy = self.review.destination_busy;
+        let opencode_loading = self.review.opencode_loading;
+        let opencode_selected = self.review.opencode_selected();
+        let destination_error = opencode_selected
+            .then(|| self.review.destination_error.clone())
+            .flatten();
+        let opencode_rounds = self.review.opencode_rounds.clone();
+        let opencode_choices = self.opencode_session_choices();
+        let opencode_total = self.review.opencode_sessions.len();
+        let opencode_target_label = match &self.review.destination {
+            Some(muster_core::opencode::Destination::Opencode { session_id }) => self
+                .review
+                .opencode_sessions
+                .iter()
+                .find(|session| &session.id == session_id)
+                .map(|session| session.display_title().to_string())
+                .unwrap_or_else(|| "Selected session".into()),
+            Some(muster_core::opencode::Destination::OpencodeNew) => "New session".into(),
+            _ => String::new(),
+        };
+        let opencode_search = self.review.opencode_search.clone();
+        let opencode_status = opencode_selected
+            .then(|| opencode_rounds.last())
+            .flatten()
+            .map(|round| {
+                format!(
+                    "Review · {}",
+                    crate::review::opencode_round_state(round.status)
+                )
+            });
+        let opencode_session = match (&self.review.destination, opencode_selected) {
+            (Some(muster_core::opencode::Destination::Opencode { session_id }), true) => {
+                Some(session_id.clone())
+            }
+            _ => None,
+        };
+        let has_outdated = self
+            .review
+            .notes
+            .get(checkout)
+            .is_some_and(|notes| notes.iter().any(|note| note.outdated));
+        let weak = cx.weak_entity();
+        let close = weak.clone();
+        div()
+            .id("review-toolbar")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px_3()
+            .py_1()
+            .flex_none()
+            .min_w_0()
+            .text_size(px(12.))
+            .border_b_1()
+            .border_color(roles.border)
+            .child(review_title_row(
+                (title, selected.cloned(), source),
+                (&weak, close),
+                roles,
+                (
+                    note_count,
+                    exporting_review,
+                    destination_busy,
+                    opencode_loading,
+                    opencode_selected,
+                    has_pending_opencode,
+                ),
+                (suggest_disabled, suggest_help),
+            ))
+            .child(review_secondary_row(
+                &weak,
+                roles,
+                (note_count, has_outdated, include_outdated),
+                exported,
+                (
+                    opencode_selected,
+                    opencode_choices,
+                    opencode_total,
+                    opencode_search,
+                    opencode_target_label,
+                    opencode_session,
+                    opencode_status,
+                ),
+                (
+                    destination_error,
+                    &opencode_rounds,
+                    destination_busy,
+                    opencode_loading,
+                ),
+            ))
+            .into_any_element()
+    }
+
     fn diff_patch_element(
         &mut self,
         window: &mut gpui_kit::Window,
@@ -2006,22 +2141,9 @@ impl TerminalWindow {
             return None;
         }
         let roles = Roles::of(cx);
-        // What the change set is compared, in the words the title bar says it too.
-        let title = selected
-            .clone()
-            .unwrap_or_else(|| self.diff_comparison_label(checkout));
         // The size the code in the diff is drawn at, which is the size the
         // document beside it is drawn at too.
         let mono = Theme::global(cx).mono_font_size;
-        // The source of the file whose change is on screen, when there is one to
-        // read. A whole change set names no file, so it names no source either.
-        let source = selected.as_deref().and_then(|path| {
-            if !on_disk(&self.git_status_status(checkout, path)) {
-                return None;
-            }
-            let (repo, checkout) = self.document_source(checkout)?;
-            Some((repo, checkout, path.to_owned()))
-        });
         let paths = if let Some(path) = selected {
             vec![path.clone()]
         } else if let Some(status) = self.files_panel.git_status.get(checkout) {
@@ -2124,67 +2246,6 @@ impl TerminalWindow {
             view.resume_composer = false;
         }
         let checkout_id = checkout.clone();
-        // Every note in the round, and not only the ones on screen: a save sends
-        // the review, not the file that happens to be open in it.
-        let note_count = self.review.notes_for(checkout, None);
-        let exporting_review = self.review.exporting;
-        // Name the last export only for its checkout and the files it covered.
-        // All changes keeps the checkout-wide receipt; file navigation only hides it.
-        let exported = self
-            .review
-            .exported
-            .as_ref()
-            .filter(|export| {
-                export.checkout_id == *checkout
-                    && selected
-                        .as_ref()
-                        .is_none_or(|path| export.note_paths.contains(path))
-            })
-            .map(|export| export.path.display().to_string());
-        let has_pending_opencode =
-            !crate::review::can_start_opencode_round(&self.review.opencode_rounds);
-        let include_outdated = self.review.include_outdated;
-        let destination_busy = self.review.destination_busy;
-        let opencode_loading = self.review.opencode_loading;
-        let opencode_selected = self.review.opencode_selected();
-        let destination_error = opencode_selected
-            .then(|| self.review.destination_error.clone())
-            .flatten();
-        let opencode_rounds = self.review.opencode_rounds.clone();
-        let opencode_choices = self.opencode_session_choices();
-        let opencode_total = self.review.opencode_sessions.len();
-        let opencode_target_label = match &self.review.destination {
-            Some(muster_core::opencode::Destination::Opencode { session_id }) => self
-                .review
-                .opencode_sessions
-                .iter()
-                .find(|session| &session.id == session_id)
-                .map(|session| session.display_title().to_string())
-                .unwrap_or_else(|| "Selected session".into()),
-            Some(muster_core::opencode::Destination::OpencodeNew) => "New session".into(),
-            _ => String::new(),
-        };
-        let opencode_search = self.review.opencode_search.clone();
-        let opencode_status = opencode_selected
-            .then(|| opencode_rounds.last())
-            .flatten()
-            .map(|round| {
-                format!(
-                    "Review · {}",
-                    crate::review::opencode_round_state(round.status)
-                )
-            });
-        let opencode_session = match (&self.review.destination, opencode_selected) {
-            (Some(muster_core::opencode::Destination::Opencode { session_id }), true) => {
-                Some(session_id.clone())
-            }
-            _ => None,
-        };
-        let has_outdated = self
-            .review
-            .notes
-            .get(checkout)
-            .is_some_and(|notes| notes.iter().any(|note| note.outdated));
         let id = checkout.clone();
         // The header row answers for the diff's own chevron, so it needs the
         // checkout the change set belongs to as well as the file.
@@ -2279,8 +2340,6 @@ impl TerminalWindow {
         } else {
             viewer.into_any_element()
         };
-        let weak = cx.weak_entity();
-        let close = weak.clone();
         Some(
             div()
                 .size_full()
@@ -2290,56 +2349,13 @@ impl TerminalWindow {
                 .flex_col()
                 .bg(roles.surface_base)
                 .text_color(roles.text)
-                .child(
-                    div()
-                        .id("review-toolbar")
-                        .test_support()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .px_3()
-                        .py_1()
-                        .flex_none()
-                        .min_w_0()
-                        .text_size(px(12.))
-                        .border_b_1()
-                        .border_color(roles.border)
-                        .child(review_title_row(
-                            (title, selected.clone(), source),
-                            (&weak, close),
-                            roles,
-                            (
-                                note_count,
-                                exporting_review,
-                                destination_busy,
-                                opencode_loading,
-                                opencode_selected,
-                                has_pending_opencode,
-                            ),
-                            (suggest_disabled, suggest_help),
-                        ))
-                        .child(review_secondary_row(
-                            &weak,
-                            roles,
-                            (note_count, has_outdated, include_outdated),
-                            exported,
-                            (
-                                opencode_selected,
-                                opencode_choices,
-                                opencode_total,
-                                opencode_search,
-                                opencode_target_label,
-                                opencode_session,
-                                opencode_status,
-                            ),
-                            (
-                                destination_error,
-                                &opencode_rounds,
-                                destination_busy,
-                                opencode_loading,
-                            ),
-                        )),
-                )
+                .child(self.review_toolbar_element(
+                    &owner,
+                    suggest_disabled,
+                    suggest_help,
+                    roles,
+                    cx,
+                ))
                 .child(
                     div()
                         .flex_1()
