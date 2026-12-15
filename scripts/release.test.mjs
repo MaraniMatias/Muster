@@ -41,8 +41,9 @@ function candidateRepository() {
   const remote = mkdtempSync(path.join(tmpdir(), 'muster-candidate-remote-'));
   mkdirSync(path.join(dir, 'scripts'), { recursive: true });
   mkdirSync(path.join(dir, 'app'), { recursive: true });
+  mkdirSync(path.join(dir, 'core'), { recursive: true });
   copyFileSync(path.join(root, 'scripts/release.sh'), path.join(dir, 'scripts/release.sh'));
-  for (const file of ['app/Cargo.toml', 'Cargo.lock', 'README.md']) {
+  for (const file of ['app/Cargo.toml', 'core/Cargo.toml', 'Cargo.lock', 'README.md']) {
     copyFileSync(path.join(root, file), path.join(dir, file));
   }
   // The changelog keeps the newest work under `Unreleased`, and the heading
@@ -105,8 +106,11 @@ test('the candidate command writes the version where the release reads it, and p
     assert.match(result.stdout, /nothing was committed, pushed or published/);
     // The manifest and the lock file are what the build and the workflow read
     // the version from, and they have to carry the same one.
-    assert.match(readFileSync(path.join(dir, 'app/Cargo.toml'), 'utf8'), new RegExp(`^version = "${escape(next)}"$`, 'm'));
-    assert.match(readFileSync(path.join(dir, 'Cargo.lock'), 'utf8'), new RegExp(`^version = "${escape(next)}"$`, 'm'));
+    const lock = readFileSync(path.join(dir, 'Cargo.lock'), 'utf8');
+    for (const [crate, name] of [['app', 'muster'], ['core', 'muster-core']]) {
+      assert.match(readFileSync(path.join(dir, crate, 'Cargo.toml'), 'utf8'), new RegExp(`^version = "${escape(next)}"$`, 'm'));
+      assert.ok(lock.includes(`name = "${name}"\nversion = "${next}"`), name);
+    }
     // The changelog keeps the newest work under `Unreleased` and renames that
     // heading to the version when it is tagged.
     assert.match(readFileSync(path.join(dir, 'CHANGELOG.md'), 'utf8'), new RegExp(`^## ${escape(next)}$`, 'm'));

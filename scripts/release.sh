@@ -75,21 +75,22 @@ rewrite() {
 # The workflow refuses a release whose two disagree, so they are read the same
 # way here.
 manifest_version() {
-  awk -F'"' '/^version = "/{print $2; exit}' app/Cargo.toml
+  awk -F'"' '/^version = "/{print $2; exit}' "${1:-app}/Cargo.toml"
 }
 
 lock_version() {
-  awk '/^name = "muster"$/{found=1; next} found && /^version = /{gsub(/"/, "", $3); print $3; exit}' Cargo.lock
+  awk -v package="\"${1:-muster}\"" '$1 == "name" {found = ($3 == package)} found && /^version = /{gsub(/"/, "", $3); print $3; exit}' Cargo.lock
 }
 
-# The version is written in the two places the build reads it from. The
-# manifest's own line is the package's; the lock file's is the one that
-# follows the package's name.
+# Both workspace crates move together in their manifests and lock entries.
 prepare_version() {
   local version="$1"
-  sed "s|^version = \".*\"|version = \"$version\"|" app/Cargo.toml | rewrite app/Cargo.toml
+  local manifest
+  for manifest in app/Cargo.toml core/Cargo.toml; do
+    sed "s|^version = \".*\"|version = \"$version\"|" "$manifest" | rewrite "$manifest"
+  done
   awk -v version="$version" '
-    /^name = "muster"$/ { found = 1 }
+    /^name = / { found = /^name = "muster(-core)?"$/ }
     found && /^version = / { print "version = \"" version "\""; found = 0; next }
     { print }
   ' Cargo.lock | rewrite Cargo.lock
@@ -199,7 +200,8 @@ publish() {
   local version="${1:-}" repo sha run_id url since
   local tag="v$version"
   require_version "$version"
-  if [[ "$(manifest_version)" != "$version" || "$(lock_version)" != "$version" ]]; then
+  if [[ "$(manifest_version)" != "$version" || "$(lock_version)" != "$version" ||
+        "$(manifest_version core)" != "$version" || "$(lock_version muster-core)" != "$version" ]]; then
     echo "release: publish: the tree does not carry $version" >&2
     exit 1
   fi
@@ -239,7 +241,8 @@ candidate() {
   prepare_version "$version"
   prepare_changelog "$version"
   prepare_readme "$version"
-  if [[ "$(manifest_version)" != "$version" || "$(lock_version)" != "$version" ]]; then
+  if [[ "$(manifest_version)" != "$version" || "$(lock_version)" != "$version" ||
+        "$(manifest_version core)" != "$version" || "$(lock_version muster-core)" != "$version" ]]; then
     echo 'release: candidate: the manifest and the lock file do not carry the same version' >&2
     exit 1
   fi
@@ -250,7 +253,7 @@ candidate() {
     exit 0
   fi
 
-  git add app/Cargo.toml Cargo.lock CHANGELOG.md README.md
+  git add app/Cargo.toml core/Cargo.toml Cargo.lock CHANGELOG.md README.md
   git commit -q -m "release: prepare $tag" \
     -m "The Native release workflow builds and validates every target, and it is what creates the tag and the release."
   git push origin main
