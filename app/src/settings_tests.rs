@@ -493,9 +493,11 @@ fn every_preference_has_a_row_and_nothing_else_does(cx: &mut TestAppContext) {
     dispose(&panel.fixture, cx);
 }
 
-/// The shortcut reference is read-only content of Interface, with labels for this platform.
+/// The read-only shortcut dialog closes back to the same settings draft.
 #[gpui_kit::test]
-fn keyboard_shortcuts_are_listed_in_interface_with_platform_labels(cx: &mut TestAppContext) {
+fn interface_opens_a_shortcut_dialog_with_platform_labels(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt;
+
     let panel = open_panel(cx);
     assert_eq!(
         selected_section(cx, &panel),
@@ -507,6 +509,15 @@ fn keyboard_shortcuts_are_listed_in_interface_with_platform_labels(cx: &mut Test
             (
                 "settings-shortcut-command-palette",
                 "Open command palette — ⌘⇧P",
+            ),
+            ("settings-shortcut-open-directory", "Open directory — ⌘⇧O"),
+            (
+                "settings-shortcut-open-changes",
+                "Open all changes — ⌘⇧G. In a Git checkout.",
+            ),
+            (
+                "settings-shortcut-new-worktree",
+                "New worktree — ⌘⇧T. In a Git repository.",
             ),
             ("settings-shortcut-toggle-panels", "Toggle panels — ⌘/"),
             ("settings-shortcut-new-terminal", "New terminal — ⌘N"),
@@ -529,6 +540,18 @@ fn keyboard_shortcuts_are_listed_in_interface_with_platform_labels(cx: &mut Test
                 "settings-shortcut-command-palette",
                 "Open command palette — Ctrl+Shift+P",
             ),
+            (
+                "settings-shortcut-open-directory",
+                "Open directory — Ctrl+Shift+O",
+            ),
+            (
+                "settings-shortcut-open-changes",
+                "Open all changes — Ctrl+Shift+G. In a Git checkout.",
+            ),
+            (
+                "settings-shortcut-new-worktree",
+                "New worktree — Ctrl+Shift+T. In a Git repository.",
+            ),
             ("settings-shortcut-toggle-panels", "Toggle panels — Ctrl+/"),
             ("settings-shortcut-new-terminal", "New terminal — Ctrl+N"),
             (
@@ -546,21 +569,38 @@ fn keyboard_shortcuts_are_listed_in_interface_with_platform_labels(cx: &mut Test
         ]
     };
 
-    cx.update_window(panel.fixture.handle, |_, window, _| {
+    cx.update_window(panel.fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("settings-shortcuts").is_none());
+        window.click("settings-show-shortcuts", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(panel.fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.has_active_dialog(cx));
         let shortcuts = window.find("settings-shortcuts");
         assert!(shortcuts.visible());
         assert_eq!(shortcuts.label(), Some("Keyboard shortcuts"));
         for (id, expected_label) in expected {
             assert_eq!(window.find(id).label(), Some(expected_label), "{id}");
         }
+        window.press("escape", cx);
     })
     .unwrap();
-
+    cx.run_until_parked();
+    assert_eq!(selected_section(cx, &panel), 0);
+    cx.update_window(panel.fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!window.has_active_dialog(cx));
+        assert!(window.find("settings-show-shortcuts").visible());
+    })
+    .unwrap();
     select_section(cx, &panel, 1);
     cx.update_window(panel.fixture.handle, |_, window, _| {
         assert!(
-            window.try_find("settings-shortcuts").is_none(),
-            "the shortcut reference is not a fifth settings section"
+            window.try_find("settings-show-shortcuts").is_none(),
+            "only Interface offers the shortcut reference"
         );
     })
     .unwrap();

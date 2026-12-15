@@ -41,7 +41,7 @@ use gpui_kit::component::{
     input::{Input, InputState},
     select::{Select, SelectEvent, SelectState},
     text::TextView,
-    Disableable, IndexPath, Sizable,
+    Disableable, IndexPath, Sizable, WindowExt,
 };
 use gpui_kit::{
     div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Div, Entity,
@@ -463,7 +463,7 @@ fn settings_shortcut_row(
         .into_any_element()
 }
 
-/// The app shortcuts that can be read from the Interface settings section.
+/// Read-only reference opened from Interface, independent of the settings draft.
 fn settings_shortcuts(roles: Roles) -> AnyElement {
     let shift = if cfg!(target_os = "macos") {
         "⇧"
@@ -476,6 +476,24 @@ fn settings_shortcuts(roles: Roles) -> AnyElement {
             "Open command palette",
             format!("{APP_SHORTCUT_MODIFIER}{shift}P"),
             None,
+        ),
+        (
+            "settings-shortcut-open-directory",
+            "Open directory",
+            format!("{APP_SHORTCUT_MODIFIER}{shift}O"),
+            None,
+        ),
+        (
+            "settings-shortcut-open-changes",
+            "Open all changes",
+            format!("{APP_SHORTCUT_MODIFIER}{shift}G"),
+            Some("In a Git checkout."),
+        ),
+        (
+            "settings-shortcut-new-worktree",
+            "New worktree",
+            format!("{APP_SHORTCUT_MODIFIER}{shift}T"),
+            Some("In a Git repository."),
         ),
         (
             "settings-shortcut-toggle-panels",
@@ -513,20 +531,11 @@ fn settings_shortcuts(roles: Roles) -> AnyElement {
         .id("settings-shortcuts")
         .test_support()
         .aria_label("Keyboard shortcuts")
-        .mt_3()
-        .border_t_1()
-        .border_color(roles.border)
-        .pt_3()
+        .max_h(px(360.))
+        .overflow_y_scroll()
         .flex()
         .flex_col()
         .gap_2()
-        .child(
-            div()
-                .text_size(px(12.))
-                .line_height(px(16.))
-                .text_color(roles.text)
-                .child("Keyboard shortcuts"),
-        )
         .children(
             shortcuts
                 .into_iter()
@@ -1195,7 +1204,24 @@ impl TerminalWindow {
                 )
             })
             .when(draft.selected_section == 0, |content| {
-                content.child(settings_shortcuts(roles))
+                content.child(
+                    div().mt_3().flex().child(
+                        Button::new("settings-show-shortcuts")
+                            .ghost()
+                            .small()
+                            .label("Keyboard shortcuts")
+                            .disabled(draft.saving)
+                            .on_click(|_, window, cx| {
+                                window.open_dialog(cx, |dialog, _, _| {
+                                    dialog
+                                        .title("Keyboard shortcuts")
+                                        .content(|content, _, cx| {
+                                            content.child(settings_shortcuts(Roles::of(cx)))
+                                        })
+                                });
+                            }),
+                    ),
+                )
             })
             .into_any_element()
     }
