@@ -1408,6 +1408,40 @@ async fn a_count_sweep_answers_every_batch_and_never_turns_a_failure_into_zero(
 }
 
 #[gpui_kit::test]
+fn focused_counts_keep_other_rows_and_only_read_the_active_checkout_and_diff(
+    cx: &mut TestAppContext,
+) {
+    let fixture = open_git(cx);
+    fixture.view.update(cx, |app, cx| {
+        let checkouts = &mut app.navigation.repos[0].checkouts;
+        for id in ["other", "diff"] {
+            let mut checkout = checkouts[0].clone();
+            checkout.id = id.into();
+            checkouts.push(checkout);
+        }
+        let ids = |app: &TerminalWindow, scope| {
+            app.diff_checkout_work(scope)
+                .into_iter()
+                .map(|(id, ..)| id)
+                .collect::<Vec<_>>()
+        };
+        let active = fixture.checkout.as_str();
+        app.diff_pane.open_diff = Some((fixture.checkout.clone(), None));
+        assert_eq!(ids(app, CountScope::Focused), [active]);
+        app.diff_pane.open_diff = Some(("diff".into(), None));
+        assert_eq!(ids(app, CountScope::Focused), [active, "diff"]);
+        assert_eq!(ids(app, CountScope::All), [active, "other", "diff"]);
+        app.navigation.archived.insert("diff".into());
+        assert_eq!(ids(app, CountScope::Focused), [active]);
+        app.files_panel
+            .diff_totals
+            .insert("other".into(), DiffTotals::default());
+        app.count_diff_totals(CountScope::Focused, cx);
+        assert!(app.files_panel.diff_totals.contains_key("other"));
+    });
+}
+
+#[gpui_kit::test]
 async fn diff_refresh_is_immediate_coalesced_and_skips_plain_folders(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
     let plain = tempfile::tempdir().unwrap();

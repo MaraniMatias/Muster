@@ -272,13 +272,15 @@ const TICK: Duration = Duration::from_secs(2);
 /// than once every two.
 const COUNT_EVERY_TICKS: u64 = 5;
 
-/// The same interval for a window nobody is looking at.
-///
-/// A minute, not never: the counts still have to catch up with what Git says
-/// while they are unwatched, so returning to a minimised workspace shows a
-/// figure that is at most a minute old rather than one from whenever it
-/// happened to last be on screen.
-const HIDDEN_COUNT_EVERY_TICKS: u64 = 30;
+/// A full pass every minute keeps inactive rows current even while the window
+/// is hidden. File contents can change without changing Git's file count.
+const FULL_COUNT_EVERY_TICKS: u64 = 30;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CountScope {
+    Focused,
+    All,
+}
 
 /// The same interval for discovery, off screen.
 const HIDDEN_DISCOVER_EVERY_TICKS: u64 = 30;
@@ -336,7 +338,7 @@ pub(crate) const fn cadence(visible: bool) -> Cadence {
     } else {
         Cadence {
             discover_every: HIDDEN_DISCOVER_EVERY_TICKS,
-            count_every: HIDDEN_COUNT_EVERY_TICKS,
+            count_every: FULL_COUNT_EVERY_TICKS,
         }
     }
 }
@@ -1803,8 +1805,13 @@ impl TerminalWindow {
                     // Counted far less often than membership is refreshed: a
                     // line total is a full Git read of every changed file, and
                     // this is a background refresh, not a Git watcher.
-                    if ticks.is_multiple_of(cadence.count_every) {
+                    if ticks.is_multiple_of(FULL_COUNT_EVERY_TICKS) {
                         app.refresh_diff_totals(cx);
+                    } else if ticks.is_multiple_of(cadence.count_every)
+                        && !app.files_panel.diff_refresh_running
+                    {
+                        // A slow sweep must not turn a routine tick into another full sweep.
+                        app.count_diff_totals(CountScope::Focused, cx);
                     }
                     if ticks.is_multiple_of(cadence.count_every)
                         && let Some(id) = app.navigation.active_checkout.clone()
@@ -1954,13 +1961,19 @@ impl TerminalWindow {
     /// sweep, and a pass whose result would describe a membership this window
     /// has since left is dropped by [`Self::apply_diff_totals`].
     pub(crate) fn refresh_diff_totals(&mut self, cx: &mut Context<Self>) {
+        self.count_diff_totals(CountScope::All, cx);
+    }
+
+    fn count_diff_totals(&mut self, scope: CountScope, cx: &mut Context<Self>) {
         if self.interaction.closing {
             return;
         }
-        let work = self.diff_checkout_work();
-        self.files_panel
-            .diff_totals
-            .retain(|id, _| work.iter().any(|(checkout_id, ..)| checkout_id == id));
+        let work = self.diff_checkout_work(scope);
+        if scope == CountScope::All {
+            self.files_panel
+                .diff_totals
+                .retain(|id, _| work.iter().any(|(checkout_id, ..)| checkout_id == id));
+        }
         let present = |id: &String| self.navigation.checkout(id).is_some();
         self.files_panel.git_status.retain(|id, _| present(id));
         self.files_panel.status_index.retain(|id, _| present(id));
@@ -2009,7 +2022,9 @@ impl TerminalWindow {
     ///
     /// The open checkout is counted first: it is the one a person is looking
     /// at, so it is the one that must survive a sweep that runs out of time.
-    fn diff_checkout_work(&self) -> Vec<(String, Repo, Checkout)> {
+    fn diff_checkout_work(&self, scope: CountScope) -> Vec<CountWork> {
+        let active = self.navigation.active_checkout.as_ref();
+        let diff = self.diff_pane.open_diff.as_ref().map(|(id, _)| id);
         let mut work = Vec::new();
         for repo in &self.navigation.repos {
             if repo.kind != RepoKind::Git {
@@ -2019,10 +2034,16 @@ impl TerminalWindow {
                 if checkout.is_missing || self.navigation.archived.contains(&checkout.id) {
                     continue;
                 }
+                if scope == CountScope::Focused
+                    && active != Some(&checkout.id)
+                    && diff != Some(&checkout.id)
+                {
+                    continue;
+                }
                 work.push((checkout.id.clone(), repo.clone(), checkout.clone()));
             }
         }
-        if let Some(open) = &self.navigation.active_checkout
+        if let Some(open) = active
             && let Some(index) = work.iter().position(|(id, ..)| id == open)
         {
             work.swap(0, index);
