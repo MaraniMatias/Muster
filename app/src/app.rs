@@ -1012,11 +1012,13 @@ impl TerminalWindow {
                 // be given to them again.
                 app.reset_panel_sizes(cx);
                 app.refresh_diff_totals(cx);
-                match loaded.state_path.map(StateWriter::new).transpose() {
-                    Ok(writer) => app.terminals_state.owner.install_writer(writer),
-                    Err(error) => app.push_error(error, cx),
+                if let Some(path) = loaded.state_path {
+                    if let Some(error) = loaded.workspace_error {
+                        app.offer_workspace_recovery(path, error, window, cx);
+                    } else {
+                        app.start_workspace_writer(path, cx);
+                    }
                 }
-                app.persist();
                 if let Some(id) = app.navigation.active_checkout.clone() {
                     app.request_terminal(&id, window, cx);
                 }
@@ -1028,6 +1030,76 @@ impl TerminalWindow {
         app.start_agent_watch(cx);
         app.terminals_state.follow_worktree = follow_setting();
         app
+    }
+
+    fn start_workspace_writer(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        match StateWriter::new(path) {
+            Ok(writer) => {
+                self.terminals_state.owner.install_writer(Some(writer));
+                self.persist();
+            }
+            Err(error) => self.push_error(error, cx),
+        }
+    }
+
+    fn offer_workspace_recovery(
+        &self,
+        path: PathBuf,
+        error: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.weak_entity();
+        crate::confirmation::ask(
+            window,
+            cx,
+            "Couldn’t load the workspace",
+            format!(
+                "{}\n{error}\n\nWorkspace changes won’t be saved unless you start fresh.",
+                path.display()
+            ),
+            &[
+                ("Don’t save", ButtonVariant::Default),
+                ("Open folder", ButtonVariant::Default),
+                ("Start fresh…", ButtonVariant::Primary),
+            ],
+            move |choice, window, cx| {
+                match choice {
+                1 => {
+                    cx.reveal_path(&path);
+                    let _ = view.update(cx, |app, cx| app.offer_workspace_recovery(path, error, window, cx));
+                }
+                2 => crate::confirmation::ask(
+                    window, cx, "Start a new workspace?",
+                    "Muster will move the unreadable file into a backup folder next to it and save this session as your new workspace. Your projects and reviews won’t change.",
+                    &[("Cancel", ButtonVariant::Default), ("Back up and start fresh", ButtonVariant::Primary)],
+                    move |choice, _, cx| {
+                        if choice == 1 {
+                            let _ = view.update(cx, |app, cx| app.recover_workspace(path, cx));
+                        }
+                    },
+                ),
+                _ => {}
+            }
+            },
+        );
+    }
+
+    fn recover_workspace(&self, path: PathBuf, cx: &mut Context<Self>) {
+        let worker = cx.background_executor().spawn(async move {
+            muster_core::navigation::back_up_invalid_workspace(&path).map(|backup| (path, backup))
+        });
+        cx.spawn(async move |view, cx| {
+            let result = worker.await;
+            let _ = view.update(cx, |app, cx| match result {
+                Ok((path, backup)) => {
+                    app.push_info(format!("Workspace backed up to {}", backup.display()), cx);
+                    app.start_workspace_writer(path, cx);
+                }
+                Err(error) => app.push_error(error, cx),
+            });
+        })
+        .detach();
     }
 
     pub fn with_session(
@@ -4386,6 +4458,7 @@ pub(crate) fn toggle(set: &mut std::collections::HashSet<String>, id: &str) {
 struct RestoredNavigation {
     navigation: Navigation,
     state_path: Option<PathBuf>,
+    workspace_error: Option<String>,
     errors: Vec<String>,
 }
 fn restore_navigation(cwd: &Path) -> RestoredNavigation {
@@ -4393,14 +4466,10 @@ fn restore_navigation(cwd: &Path) -> RestoredNavigation {
     let state_path = navigation::state_path()
         .map_err(|error| errors.push(error))
         .ok();
-    let state = state_path
-        .as_ref()
-        .and_then(|path| {
-            navigation::load(path)
-                .map_err(|error| errors.push(error))
-                .ok()
-        })
-        .unwrap_or_default();
+    let (state, workspace_error) = match state_path.as_deref().map(navigation::load).transpose() {
+        Ok(state) => (state.unwrap_or_default(), None),
+        Err(error) => (Default::default(), Some(error)),
+    };
     let mut nav = Navigation::new();
     let active_checkout_id = state.active_checkout_id.clone();
     nav.restore(&state);
@@ -4440,6 +4509,7 @@ fn restore_navigation(cwd: &Path) -> RestoredNavigation {
     RestoredNavigation {
         navigation: nav,
         state_path,
+        workspace_error,
         errors,
     }
 }

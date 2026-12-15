@@ -486,6 +486,33 @@ fn a_stamped_corrupt_and_oversized_file_is_refused_without_rewrite() {
 }
 
 #[test]
+fn workspace_recovery_preserves_invalid_bytes_and_refuses_valid_or_linked_files() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("native-workspace.json");
+    let old = dir.path().join("workspace-backup-1");
+    fs::create_dir(&old).unwrap();
+    fs::write(old.join("native-workspace.json"), "previous").unwrap();
+    fs::write(&path, "invalid").unwrap();
+    assert!(save(&path, &NavigationState::default()).is_err());
+    let backup = back_up_invalid_workspace(&path).unwrap();
+    assert_eq!(fs::read(&backup).unwrap(), b"invalid");
+    assert_eq!(
+        fs::read(old.join("native-workspace.json")).unwrap(),
+        b"previous"
+    );
+    assert!(!path.exists());
+    save(&path, &NavigationState::default()).unwrap();
+    assert!(back_up_invalid_workspace(&path).is_err());
+    assert!(path.exists());
+    assert_eq!(load(&path).unwrap(), NavigationState::default());
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&backup, &link).unwrap();
+    assert!(back_up_invalid_workspace(&link).is_err());
+    assert!(link.is_symlink());
+    assert_eq!(fs::read(backup).unwrap(), b"invalid");
+}
+
+#[test]
 fn malformed_checkout_references_duplicates_and_archived_selection_are_refused() {
     let root = "/work/repo".to_owned();
     let mut state = NavigationState {

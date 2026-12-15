@@ -3655,6 +3655,35 @@ const TEST_CONFIRMATION_CHOICES: &[(&str, gpui_kit::component::button::ButtonVar
 ];
 
 #[gpui_kit::test]
+fn workspace_recovery_requires_confirmation_before_moving_the_original(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native-workspace.json");
+    std::fs::write(&path, "broken").unwrap();
+    let offer = |cx: &mut TestAppContext| {
+        cx.update_window(fixture.handle, |_, window, cx| {
+            fixture.view.update(cx, |app, cx| {
+                app.offer_workspace_recovery(path.clone(), "Invalid workspace".into(), window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(confirmation_open(fixture.handle, cx));
+    };
+    offer(cx);
+    answer_confirmation(fixture.handle, "Don’t save", cx);
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(&path).unwrap(), b"broken");
+    offer(cx);
+    answer_confirmation(fixture.handle, "Start fresh…", cx);
+    cx.run_until_parked();
+    answer_confirmation(fixture.handle, "Cancel", cx);
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(&path).unwrap(), b"broken");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[gpui_kit::test]
 fn confirmation_escape_cancels_once_and_restores_focus(cx: &mut TestAppContext) {
     let fixture = open(cx);
     let target = format!("select-session-{}", fixture.sessions[0]);

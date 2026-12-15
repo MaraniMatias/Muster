@@ -194,6 +194,52 @@ pub fn load(path: &Path) -> Result<NavigationState, String> {
     Ok(state)
 }
 
+/// Move an unreadable workspace aside after explicit confirmation. The caller
+/// must hold the workspace lock and must not start the writer before this returns.
+pub fn back_up_invalid_workspace(path: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+
+    let metadata = || fs::symlink_metadata(path).map_err(|error| error.to_string());
+    let before = metadata()?;
+    if !before.is_file() || before.nlink() != 1 {
+        return Err("Only a regular workspace file without links can be backed up.".into());
+    }
+    if load(path).is_ok() {
+        return Err("The workspace is readable again. Reopen Muster to load it.".into());
+    }
+    let parent = path.parent().ok_or("Missing workspace folder")?;
+    let name = path.file_name().ok_or("Missing workspace filename")?;
+    let current = metadata()?;
+    if (
+        current.dev(),
+        current.ino(),
+        current.ctime(),
+        current.ctime_nsec(),
+    ) != (
+        before.dev(),
+        before.ino(),
+        before.ctime(),
+        before.ctime_nsec(),
+    ) {
+        return Err("The workspace changed during recovery. Reopen Muster to try again.".into());
+    }
+    // Reserve a fresh directory instead of overwriting a previous backup.
+    for index in 1..=1000 {
+        let folder = parent.join(format!("workspace-backup-{index}"));
+        match fs::DirBuilder::new().mode(0o700).create(&folder) {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("Could not create a workspace backup: {error}")),
+            Ok(()) => {
+                let backup = folder.join(name);
+                fs::rename(path, &backup)
+                    .map_err(|error| format!("Could not back up the workspace: {error}"))?;
+                return Ok(backup);
+            }
+        }
+    }
+    Err("No free workspace backup folder. Check your existing backups.".into())
+}
+
 /// Validate, write privately in the same directory, sync, then atomically replace.
 /// Invalid existing files are never silently overwritten. Hosts must serialize
 /// writes and surface errors; a directory-sync failure can occur after replacement.

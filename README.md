@@ -131,7 +131,9 @@ After acquiring the lock, Muster also writes diagnostics and Rust panic reports 
 
 If the error says other users have access to `~/.muster`, check that it is your own directory and not a symbolic link. Run `chmod 700 "$HOME/.muster"` and reopen Muster. This changes only the directory permissions, not the files inside.
 
-If the error names a workspace or review state file, back it up before removing it. Deleting it starts that store empty; it does not remove your repository files.
+If Muster can’t load the workspace, choose **Open folder** to inspect the file or **Don’t save** to continue without saving workspace changes. **Start fresh…** asks for confirmation before moving the unreadable file into a new `workspace-backup-N` folder beside it and saving the current session. This does not reset reviews or remove project files.
+
+If the error names a review state file, back it up before removing it. Deleting it starts that store empty; it does not remove your repository files.
 
 ## Development
 
