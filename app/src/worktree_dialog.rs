@@ -109,18 +109,18 @@ pub(crate) fn submodule_removal_note(submodules: &[String]) -> Option<String> {
 
 /// Close a worktree dialog only when its non-cancellable Git mutation is idle.
 pub(crate) fn close_worktree_dialog(app: &mut TerminalWindow, cx: &mut Context<TerminalWindow>) {
-    if let Some(draft) = app.worktree.as_mut() {
+    if let Some(draft) = app.dialogs.worktree.as_mut() {
         if draft.busy {
             draft.error =
                 Some("This worktree is still being created. Wait for it to finish.".into());
         } else {
-            app.worktree = None;
+            app.dialogs.worktree = None;
         }
-    } else if let Some(draft) = app.worktree_removal.as_mut() {
+    } else if let Some(draft) = app.dialogs.worktree_removal.as_mut() {
         if draft.busy {
             draft.error = Some("Worktree deletion is in progress. Wait for Git to finish.".into());
         } else {
-            app.worktree_removal = None;
+            app.dialogs.worktree_removal = None;
         }
     }
     cx.notify();
@@ -458,7 +458,7 @@ impl TerminalWindow {
                                     .on_change(move |checked, _, cx| {
                                         let _ = toggle_dirty.update(cx, |app, cx| {
                                             if let Some(draft) = app
-                                                .worktree_removal
+                                                .dialogs.worktree_removal
                                                 .as_mut()
                                                 .filter(|draft| draft.request_id == request_id)
                                             {
@@ -514,7 +514,7 @@ impl TerminalWindow {
                                     .on_change(move |checked, _, cx| {
                                         let _ = toggle_unmerged.update(cx, |app, cx| {
                                             if let Some(draft) = app
-                                                .worktree_removal
+                                                .dialogs.worktree_removal
                                                 .as_mut()
                                                 .filter(|draft| draft.request_id == request_id)
                                             {
@@ -549,7 +549,7 @@ impl TerminalWindow {
                                 .on_change(move |checked, _, cx| {
                                     let _ = toggle_branch.update(cx, |app, cx| {
                                         if let Some(draft) = app
-                                            .worktree_removal
+                                            .dialogs.worktree_removal
                                             .as_mut()
                                             .filter(|draft| draft.request_id == request_id)
                                         {

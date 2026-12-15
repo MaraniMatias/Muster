@@ -103,7 +103,8 @@ const SECTIONS: [(&str, &[&str]); 4] = [
 /// The section the panel is showing.
 fn selected_section(cx: &mut TestAppContext, panel: &Panel) -> usize {
     panel.fixture.view.read_with(cx, |app, _| {
-        app.settings
+        app.dialogs
+            .settings
             .as_ref()
             .expect("the panel is open")
             .selected_section
@@ -204,7 +205,8 @@ fn terminal_size_field(
     cx: &mut TestAppContext,
 ) -> gpui_kit::Entity<gpui_kit::component::input::InputState> {
     panel.fixture.view.read_with(cx, |app, _| {
-        app.settings
+        app.dialogs
+            .settings
             .as_ref()
             .expect("the panel is open")
             .terminal_font_size
@@ -236,7 +238,7 @@ fn a_thrown_away_draft_leaves_the_file_as_it_was(cx: &mut TestAppContext) {
     cx.update_window(panel.fixture.handle, move |_, _, cx| {
         view.update(cx, |app, cx| {
             // The door Cancel and Escape both walk out of.
-            app.settings = None;
+            app.dialogs.settings = None;
             cx.notify();
         });
     })
@@ -249,6 +251,7 @@ fn a_thrown_away_draft_leaves_the_file_as_it_was(cx: &mut TestAppContext) {
             .fixture
             .view
             .read_with(cx, |app, _| app
+                .dialogs
                 .settings
                 .as_ref()
                 .expect("the panel is open")
@@ -280,7 +283,7 @@ fn apply_writes_the_draft_and_the_next_open_reads_it_back(cx: &mut TestAppContex
         panel
             .fixture
             .view
-            .read_with(cx, |app, _| app.settings.is_none()),
+            .read_with(cx, |app, _| app.dialogs.settings.is_none()),
         "the panel closes on an Apply that landed, which is how a person is told it did"
     );
 
@@ -292,7 +295,8 @@ fn apply_writes_the_draft_and_the_next_open_reads_it_back(cx: &mut TestAppContex
     panel.reopen(cx);
     assert_eq!(
         panel.fixture.view.read_with(cx, |app, _| {
-            app.settings
+            app.dialogs
+                .settings
                 .as_ref()
                 .expect("the panel is open")
                 .draft
@@ -322,13 +326,18 @@ fn a_broken_file_opens_the_panel_says_so_and_is_never_written_over(cx: &mut Test
     .unwrap();
     assert_eq!(
         panel.fixture.view.read_with(cx, |app, _| {
-            app.settings.as_ref().expect("the panel is open").draft
+            app.dialogs
+                .settings
+                .as_ref()
+                .expect("the panel is open")
+                .draft
         }),
         AppSettings::default(),
         "the fields are the defaults; the failure is what is shown beside them"
     );
     assert!(
         panel.fixture.view.read_with(cx, |app, _| app
+            .dialogs
             .settings
             .as_ref()
             .expect("open")
@@ -365,7 +374,8 @@ fn reset_puts_the_defaults_back_in_the_fields_too(cx: &mut TestAppContext) {
     .unwrap();
     assert_eq!(
         panel.fixture.view.read_with(cx, |app, cx| {
-            app.settings
+            app.dialogs
+                .settings
                 .as_ref()
                 .expect("the panel is open")
                 .resolve(cx)
@@ -397,7 +407,8 @@ fn a_size_out_of_range_is_clamped_and_the_field_is_told(cx: &mut TestAppContext)
     panel.reopen(cx);
     assert_eq!(
         panel.fixture.view.read_with(cx, |app, cx| {
-            app.settings
+            app.dialogs
+                .settings
                 .as_ref()
                 .expect("the panel is open")
                 .resolve(cx)
@@ -672,7 +683,13 @@ fn a_checkbox_changes_only_the_draft_until_apply(cx: &mut TestAppContext) {
     let panel = open_panel(cx);
     select_section(cx, &panel, 0);
     let checked = panel.fixture.view.read_with(cx, |app, _| {
-        app.settings.as_ref().unwrap().draft.ui.tree_sticky_scroll
+        app.dialogs
+            .settings
+            .as_ref()
+            .unwrap()
+            .draft
+            .ui
+            .tree_sticky_scroll
     });
     cx.update_window(panel.fixture.handle, |_, window, cx| {
         let checkbox = window.find("settings-ui-sticky");
@@ -839,7 +856,7 @@ fn blocked_apply_keeps_the_ui_responsive_and_failure_keeps_the_draft(cx: &mut Te
     let view = panel.fixture.view.clone();
     cx.update_window(panel.fixture.handle, move |_, _, cx| {
         view.update(cx, |app, _| {
-            app.settings.as_mut().unwrap().save_override = Some(save);
+            app.dialogs.settings.as_mut().unwrap().save_override = Some(save);
         });
     })
     .unwrap();
@@ -870,23 +887,33 @@ fn blocked_apply_keeps_the_ui_responsive_and_failure_keeps_the_draft(cx: &mut Te
     .unwrap();
     assert_eq!(writes.load(Ordering::SeqCst), 1);
     assert!(panel.fixture.view.read_with(cx, |app, _| {
-        app.settings.as_ref().is_some_and(|draft| draft.saving)
+        app.dialogs
+            .settings
+            .as_ref()
+            .is_some_and(|draft| draft.saving)
     }));
 
     cx.background_executor
         .advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
     let view = &panel.fixture.view;
-    assert!(view.read_with(cx, |app, _| app.settings.is_some()));
+    assert!(view.read_with(cx, |app, _| app.dialogs.settings.is_some()));
     assert!(!view.read_with(cx, |app, _| {
-        app.settings.as_ref().unwrap().draft.terminal.ligatures
+        app.dialogs
+            .settings
+            .as_ref()
+            .unwrap()
+            .draft
+            .terminal
+            .ligatures
     }));
     assert_eq!(
         terminal_size_field(&panel, cx).read_with(cx, |input, _| input.value().to_string()),
         "23"
     );
     assert!(view.read_with(cx, |app, _| {
-        app.settings
+        app.dialogs
+            .settings
             .as_ref()
             .unwrap()
             .error
@@ -909,7 +936,7 @@ fn a_finished_save_cannot_close_a_replacement_draft(cx: &mut TestAppContext) {
     let view = panel.fixture.view.clone();
     cx.update_window(panel.fixture.handle, move |_, window, cx| {
         view.update(cx, |app, cx| {
-            app.settings.as_mut().unwrap().save_override = Some(save);
+            app.dialogs.settings.as_mut().unwrap().save_override = Some(save);
             app.apply_settings_draft(window, cx);
         });
     })
@@ -918,7 +945,7 @@ fn a_finished_save_cannot_close_a_replacement_draft(cx: &mut TestAppContext) {
     // Simulate replacement by an owner, not a Cancel of an already-started write.
     let view = panel.fixture.view.clone();
     cx.update_window(panel.fixture.handle, move |_, _, cx| {
-        view.update(cx, |app, _| app.settings = None);
+        view.update(cx, |app, _| app.dialogs.settings = None);
     })
     .unwrap();
     panel.reopen(cx);
@@ -928,6 +955,6 @@ fn a_finished_save_cannot_close_a_replacement_draft(cx: &mut TestAppContext) {
     assert!(panel
         .fixture
         .view
-        .read_with(cx, |app, _| app.settings.is_some()));
+        .read_with(cx, |app, _| app.dialogs.settings.is_some()));
     dispose(&panel.fixture, cx);
 }

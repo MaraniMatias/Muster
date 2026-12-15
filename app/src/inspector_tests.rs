@@ -5396,7 +5396,10 @@ async fn command_palette_new_terminal_respects_the_document_draft(cx: &mut TestA
         cx.run_until_parked();
         assert!(confirmation_open(fixture.handle, cx));
         fixture.view.read_with(cx, |app, _| {
-            assert!(app.command_palette.is_none(), "close the palette first");
+            assert!(
+                app.dialogs.command_palette.is_none(),
+                "close the palette first"
+            );
             assert!(app.navigation.pending.is_empty(), "wait for the decision");
             assert!(app.terminals_state.terminals.is_empty());
         });

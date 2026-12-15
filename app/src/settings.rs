@@ -663,7 +663,7 @@ impl TerminalWindow {
             Err(error) => {
                 // No location is an error the panel still opens on: it would otherwise be a
                 // button that does nothing, with nothing on screen saying why.
-                self.settings_error = Some(error);
+                self.dialogs.settings_error = Some(error);
                 cx.notify();
             }
         }
@@ -681,11 +681,16 @@ impl TerminalWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.as_ref().is_some_and(|draft| draft.saving) {
+        if self
+            .dialogs
+            .settings
+            .as_ref()
+            .is_some_and(|draft| draft.saving)
+        {
             return;
         }
         let (saved, failure) = match settings::load(&path) {
-            Ok(saved) => (saved, self.settings_error.take()),
+            Ok(saved) => (saved, self.dialogs.settings_error.take()),
             Err(error) => (AppSettings::default(), Some(error)),
         };
         let ui_font_size = number_field(saved.ui.font_size, window, cx);
@@ -793,7 +798,7 @@ impl TerminalWindow {
             }),
         );
 
-        self.settings = Some(SettingsDraft {
+        self.dialogs.settings = Some(SettingsDraft {
             path,
             draft: saved,
             review_storage,
@@ -828,7 +833,7 @@ impl TerminalWindow {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut AppSettings),
     ) {
-        if let Some(draft) = self.settings.as_mut().filter(|draft| !draft.saving) {
+        if let Some(draft) = self.dialogs.settings.as_mut().filter(|draft| !draft.saving) {
             edit(&mut draft.draft);
             draft.error = None;
             cx.notify();
@@ -841,7 +846,7 @@ impl TerminalWindow {
         storage: ReviewStorage,
         cx: &mut Context<Self>,
     ) {
-        if let Some(draft) = self.settings.as_mut().filter(|draft| !draft.saving) {
+        if let Some(draft) = self.dialogs.settings.as_mut().filter(|draft| !draft.saving) {
             draft.review_storage = storage;
             draft.error = None;
             cx.notify();
@@ -853,7 +858,7 @@ impl TerminalWindow {
     /// The panel is a sidebar of sections and the rows of the one on it, so
     /// this is all the navigation the sidebar does.
     pub(crate) fn select_settings_section(&mut self, section: usize, cx: &mut Context<Self>) {
-        if let Some(draft) = self.settings.as_mut() {
+        if let Some(draft) = self.dialogs.settings.as_mut() {
             draft.selected_section = section;
             cx.notify();
         }
@@ -864,11 +869,16 @@ impl TerminalWindow {
     /// It replaces rather than edits, which is why the controls are told as well: a Reset that
     /// changed only the model would leave four numbers on screen that Apply does not mean.
     pub(crate) fn reset_settings_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.as_ref().is_some_and(|draft| draft.saving) {
+        if self
+            .dialogs
+            .settings
+            .as_ref()
+            .is_some_and(|draft| draft.saving)
+        {
             return;
         }
         let defaults = AppSettings::default();
-        let Some(draft) = self.settings.as_ref() else {
+        let Some(draft) = self.dialogs.settings.as_ref() else {
             return;
         };
         for (input, value) in [
@@ -907,6 +917,7 @@ impl TerminalWindow {
             });
         }
         let draft = self
+            .dialogs
             .settings
             .as_mut()
             .expect("the draft was there a line ago");
@@ -923,7 +934,7 @@ impl TerminalWindow {
     /// it: a failure to write it has to leave the panel open with the person's choices still
     /// in them, which is the only state from which they can be applied again.
     pub(crate) fn apply_settings_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(draft) = self.settings.as_mut() else {
+        let Some(draft) = self.dialogs.settings.as_mut() else {
             return;
         };
         if draft.saving {
@@ -955,7 +966,7 @@ impl TerminalWindow {
                 .await;
 
             let _ = this.update_in(cx, |app, window, cx| {
-                let Some(draft) = app.settings.as_mut() else {
+                let Some(draft) = app.dialogs.settings.as_mut() else {
                     return;
                 };
                 if draft.draft_id != draft_id || !draft.saving {
@@ -982,7 +993,7 @@ impl TerminalWindow {
                             input.update(cx, |input, cx| input.set_value(value, window, cx));
                         }
                         app.set_follow_worktree(next.terminal.follow_worktree);
-                        app.settings = None;
+                        app.dialogs.settings = None;
                         if storage != app.navigation.review_storage {
                             app.set_review_storage(storage, cx);
                         }
@@ -1046,9 +1057,13 @@ impl TerminalWindow {
                                 .disabled(saving)
                                 .on_click(move |_, _, cx| {
                                     let _ = cancel.update(cx, |app, cx| {
-                                        if !app.settings.as_ref().is_some_and(|draft| draft.saving)
+                                        if !app
+                                            .dialogs
+                                            .settings
+                                            .as_ref()
+                                            .is_some_and(|draft| draft.saving)
                                         {
-                                            app.settings = None;
+                                            app.dialogs.settings = None;
                                             cx.notify();
                                         }
                                     });
@@ -1068,8 +1083,13 @@ impl TerminalWindow {
             )
             .on_cancel(move |_, _, cx| {
                 let _ = cancel.update(cx, |app, cx| {
-                    if !app.settings.as_ref().is_some_and(|draft| draft.saving) {
-                        app.settings = None;
+                    if !app
+                        .dialogs
+                        .settings
+                        .as_ref()
+                        .is_some_and(|draft| draft.saving)
+                    {
+                        app.dialogs.settings = None;
                         cx.notify();
                     }
                 });

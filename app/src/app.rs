@@ -662,6 +662,21 @@ pub(crate) struct Interaction {
     pub(crate) suppress_sidebar_click: bool,
 }
 
+pub(crate) struct Dialogs {
+    pub(crate) worktree: Option<WorktreeDraft>,
+    pub(crate) worktree_removal: Option<WorktreeRemovalDraft>,
+    /// The directory being typed, for the machines whose picker cannot open.
+    pub(crate) open_directory: Option<OpenDirectoryDraft>,
+    /// The preferences panel's own draft, while it is open.
+    ///
+    /// A field rather than part of `Navigation`, because a preference is not workspace state
+    /// and the file it is written to is not the one navigation is persisted to.
+    pub(crate) settings: Option<crate::settings::SettingsDraft>,
+    /// Why the panel has nowhere to write, when that is what stopped it opening.
+    pub(crate) settings_error: Option<String>,
+    pub(crate) command_palette: Option<crate::command_palette::OpenPalette>,
+}
+
 pub struct TerminalWindow {
     pub(crate) navigation: Navigation,
     pub(crate) document_pane: DocumentPane,
@@ -689,18 +704,7 @@ pub struct TerminalWindow {
     /// test may point it at another home so the guard can be driven against a service
     /// of its own.
     pub(crate) service_home: Option<PathBuf>,
-    pub(crate) worktree: Option<WorktreeDraft>,
-    pub(crate) worktree_removal: Option<WorktreeRemovalDraft>,
-    /// The directory being typed, for the machines whose picker cannot open.
-    pub(crate) open_directory: Option<OpenDirectoryDraft>,
-    /// The preferences panel's own draft, while it is open.
-    ///
-    /// A field rather than part of `Navigation`, because a preference is not workspace state
-    /// and the file it is written to is not the one navigation is persisted to.
-    pub(crate) settings: Option<crate::settings::SettingsDraft>,
-    /// Why the panel has nowhere to write, when that is what stopped it opening.
-    pub(crate) settings_error: Option<String>,
-    pub(crate) command_palette: Option<crate::command_palette::OpenPalette>,
+    pub(crate) dialogs: Dialogs,
     pub(crate) membership_revision: u64,
     /// What the person last said this window should show.
     ///
@@ -813,9 +817,14 @@ impl TerminalWindow {
         };
         Self {
             navigation: Navigation::new(),
-            settings: None,
-            settings_error: None,
-            command_palette: None,
+            dialogs: Dialogs {
+                worktree: None,
+                worktree_removal: None,
+                open_directory: None,
+                settings: None,
+                settings_error: None,
+                command_palette: None,
+            },
             terminals_state: TerminalsState {
                 terminals: HashMap::new(),
                 follow_worktree: FollowWorktree::default(),
@@ -886,9 +895,6 @@ impl TerminalWindow {
             agent: crate::agent_watch::AgentState::default(),
             _agent_watch: None,
             service_home: crate::agent_watch::home_directory(),
-            worktree: None,
-            worktree_removal: None,
-            open_directory: None,
             interaction: Interaction {
                 toasts: crate::toast::ToastStack::default(),
                 opening: false,
@@ -1632,7 +1638,7 @@ impl TerminalWindow {
     /// portal, which is a service the desktop session may not run: without
     /// this, adding a directory would be a button that does nothing at all.
     pub(crate) fn open_directory_fallback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open_directory.is_some() || self.interaction.closing {
+        if self.dialogs.open_directory.is_some() || self.interaction.closing {
             return;
         }
         let path = cx.new(|cx| {
@@ -1641,7 +1647,7 @@ impl TerminalWindow {
             input
         });
         path.read(cx).focus_handle(cx).focus(window, cx);
-        self.open_directory = Some(OpenDirectoryDraft {
+        self.dialogs.open_directory = Some(OpenDirectoryDraft {
             path,
             error: None,
             busy: false,
@@ -1654,7 +1660,7 @@ impl TerminalWindow {
     /// The read is Git's, so it runs off the UI thread, and the dialog stays
     /// open with what went wrong when it fails.
     pub(crate) fn submit_open_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(draft) = self.open_directory.as_ref() else {
+        let Some(draft) = self.dialogs.open_directory.as_ref() else {
             return;
         };
         if draft.busy {
@@ -1662,7 +1668,7 @@ impl TerminalWindow {
         }
         let typed = draft.path.read(cx).value().trim().to_owned();
         if typed.is_empty() {
-            if let Some(draft) = self.open_directory.as_mut() {
+            if let Some(draft) = self.dialogs.open_directory.as_mut() {
                 draft.error = Some("Type the path of the directory to open.".into());
             }
             cx.notify();
@@ -1670,7 +1676,7 @@ impl TerminalWindow {
         }
         let path = PathBuf::from(typed);
         let revision = self.navigation.revision;
-        if let Some(draft) = self.open_directory.as_mut() {
+        if let Some(draft) = self.dialogs.open_directory.as_mut() {
             draft.busy = true;
             draft.error = None;
         }
@@ -1680,13 +1686,13 @@ impl TerminalWindow {
                 .spawn(async move { navigation::open_directory(&path) })
                 .await;
             let _ = view.update_in(cx, |app, window, cx| {
-                let Some(draft) = app.open_directory.as_mut() else {
+                let Some(draft) = app.dialogs.open_directory.as_mut() else {
                     return;
                 };
                 draft.busy = false;
                 match result {
                     Ok(opened) => {
-                        app.open_directory = None;
+                        app.dialogs.open_directory = None;
                         if !app.interaction.closing {
                             app.merge_opened_directory(opened, revision, window, cx);
                         }
@@ -2284,7 +2290,10 @@ impl TerminalWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.interaction.closing || self.worktree.is_some() || self.worktree_removal.is_some() {
+        if self.interaction.closing
+            || self.dialogs.worktree.is_some()
+            || self.dialogs.worktree_removal.is_some()
+        {
             return;
         }
         let Some(repo) = self
@@ -2331,7 +2340,7 @@ impl TerminalWindow {
             }),
             cx.subscribe_in(&branch, window, |app, _, event, _, cx| {
                 if matches!(event, InputEvent::Change)
-                    && let Some(draft) = app.worktree.as_mut()
+                    && let Some(draft) = app.dialogs.worktree.as_mut()
                 {
                     if !draft.syncing_branch {
                         draft.branch_edited = true;
@@ -2367,7 +2376,7 @@ impl TerminalWindow {
         task.read(cx).focus_handle(cx).focus(window, cx);
         let repo_id = repo_id.to_owned();
         let request_id = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
-        self.worktree = Some(WorktreeDraft {
+        self.dialogs.worktree = Some(WorktreeDraft {
             request_id,
             repo_id: repo_id.clone(),
             task,
@@ -2405,6 +2414,7 @@ impl TerminalWindow {
         cx: &mut Context<Self>,
     ) {
         let Some(draft) = self
+            .dialogs
             .worktree
             .as_mut()
             .filter(|draft| draft.repo_id == repo_id && draft.request_id == request_id)
@@ -2439,7 +2449,10 @@ impl TerminalWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.interaction.closing || self.worktree.is_some() || self.worktree_removal.is_some() {
+        if self.interaction.closing
+            || self.dialogs.worktree.is_some()
+            || self.dialogs.worktree_removal.is_some()
+        {
             return;
         }
         let Some(repo) = self
@@ -2482,7 +2495,7 @@ impl TerminalWindow {
         }
 
         let request_id = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
-        self.worktree_removal = Some(WorktreeRemovalDraft {
+        self.dialogs.worktree_removal = Some(WorktreeRemovalDraft {
             request_id,
             repo_id: repo.id.clone(),
             checkout_id: checkout.id.clone(),
@@ -2501,6 +2514,7 @@ impl TerminalWindow {
             let result = worker.await;
             let _ = view.update_in(cx, |app, _, cx| {
                 let Some(draft) = app
+                    .dialogs
                     .worktree_removal
                     .as_mut()
                     .filter(|draft| draft.request_id == request_id)
@@ -2600,7 +2614,7 @@ impl TerminalWindow {
     /// over by typing in it. Editing it is not reversible here: a rename would
     /// silently move a branch the person had already chosen.
     fn sync_worktree_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(draft) = self.worktree.as_ref() else {
+        let Some(draft) = self.dialogs.worktree.as_ref() else {
             return;
         };
         if draft.branch_edited || draft.busy {
@@ -2608,11 +2622,11 @@ impl TerminalWindow {
         }
         let suggested = format!("feature/{}", Self::slug_for(&draft.task.read(cx).value()));
         let entity = draft.branch.clone();
-        if let Some(draft) = self.worktree.as_mut() {
+        if let Some(draft) = self.dialogs.worktree.as_mut() {
             draft.syncing_branch = true;
         }
         entity.update(cx, |input, cx| input.set_value(suggested, window, cx));
-        if let Some(draft) = self.worktree.as_mut() {
+        if let Some(draft) = self.dialogs.worktree.as_mut() {
             draft.syncing_branch = false;
         }
     }
@@ -2624,7 +2638,7 @@ impl TerminalWindow {
     /// deleting a branch that now holds someone's commits is worse than a row
     /// the person has to reopen.
     pub(crate) fn submit_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(draft) = self.worktree.as_ref() else {
+        let Some(draft) = self.dialogs.worktree.as_ref() else {
             return;
         };
         if draft.busy || draft.loading_defaults {
@@ -2644,14 +2658,14 @@ impl TerminalWindow {
         let typed_base = draft.base.read(cx).value().trim().to_owned();
         let base = typed_base;
         if task.is_empty() || branch.is_empty() || base.is_empty() {
-            if let Some(draft) = self.worktree.as_mut() {
+            if let Some(draft) = self.dialogs.worktree.as_mut() {
                 draft.error =
                     Some("Enter a task name, a new branch, and the branch it starts from.".into());
                 cx.notify();
             }
             return;
         }
-        if let Some(draft) = self.worktree.as_mut() {
+        if let Some(draft) = self.dialogs.worktree.as_mut() {
             draft.busy = true;
             draft.error = None;
         }
@@ -2662,7 +2676,7 @@ impl TerminalWindow {
             let result = worker.await;
             let _ = view.update_in(cx, |app, window, cx| {
                 let mut created = None;
-                if let Some(draft) = app.worktree.as_mut() {
+                if let Some(draft) = app.dialogs.worktree.as_mut() {
                     draft.busy = false;
                     match result {
                         Ok(opened) => created = Some(opened),
@@ -2671,7 +2685,7 @@ impl TerminalWindow {
                 }
                 if let Some(opened) = created {
                     let checkout = opened.checkout_id.clone();
-                    app.worktree = None;
+                    app.dialogs.worktree = None;
                     app.membership_revision += 1;
                     app.navigation.merge(opened, true);
                     app.persist();
@@ -3191,6 +3205,7 @@ impl TerminalWindow {
                 return Err("This worktree is already being removed.".into());
             }
             let draft = self
+                .dialogs
                 .worktree_removal
                 .as_ref()
                 .filter(|draft| draft.request_id == request_id && draft.checkout_id == id)
@@ -3225,7 +3240,7 @@ impl TerminalWindow {
         match result {
             Ok(check) => {
                 self.interaction.removing_checkouts.insert(id.to_string());
-                if let Some(draft) = self.worktree_removal.as_mut() {
+                if let Some(draft) = self.dialogs.worktree_removal.as_mut() {
                     draft.busy = true;
                     draft.error = None;
                 }
@@ -3240,7 +3255,7 @@ impl TerminalWindow {
 
     fn revalidate_worktree_removal(&self, check: &RemovalCheck) -> Result<(), String> {
         let id = &check.checkout.id;
-        let current = self.worktree_removal.as_ref().is_some_and(|draft| {
+        let current = self.dialogs.worktree_removal.as_ref().is_some_and(|draft| {
             draft.request_id == check.request_id && draft.checkout_id == *id && draft.busy
         });
         let repo = self
@@ -3278,6 +3293,7 @@ impl TerminalWindow {
 
     fn worktree_removal_error(&mut self, request_id: u64, error: String, cx: &mut Context<Self>) {
         if let Some(draft) = self
+            .dialogs
             .worktree_removal
             .as_mut()
             .filter(|draft| draft.request_id == request_id)
@@ -3293,6 +3309,7 @@ impl TerminalWindow {
 
     pub(crate) fn submit_worktree_archive(&mut self, cx: &mut Context<Self>) {
         let Some((request_id, id, busy)) = self
+            .dialogs
             .worktree_removal
             .as_ref()
             .map(|draft| (draft.request_id, draft.checkout_id.clone(), draft.busy))
@@ -3371,7 +3388,7 @@ impl TerminalWindow {
         match self.navigation.archive(id) {
             Ok(()) => {
                 self.interaction.removing_checkouts.remove(id);
-                self.worktree_removal = None;
+                self.dialogs.worktree_removal = None;
                 self.membership_revision += 1;
                 self.persist();
                 self.refresh_diff_totals(cx);
@@ -3383,7 +3400,7 @@ impl TerminalWindow {
 
     pub(crate) fn submit_worktree_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((request_id, repo_id, id, info, confirm_dirty, confirm_unmerged, delete_branch)) =
-            self.worktree_removal.as_ref().map(|draft| {
+            self.dialogs.worktree_removal.as_ref().map(|draft| {
                 (
                     draft.request_id,
                     draft.repo_id.clone(),
@@ -3398,6 +3415,7 @@ impl TerminalWindow {
             return;
         };
         if self
+            .dialogs
             .worktree_removal
             .as_ref()
             .is_some_and(|draft| draft.busy || draft.loading)
@@ -3571,11 +3589,11 @@ impl TerminalWindow {
                     Ok(removed) => match app.navigation.forget_removed_worktree(&id) {
                         Ok(()) => {
                             if app
-                                .worktree_removal
+                                .dialogs.worktree_removal
                                 .as_ref()
                                 .is_some_and(|draft| draft.request_id == request_id)
                             {
-                                app.worktree_removal = None;
+                                app.dialogs.worktree_removal = None;
                             }
                             app.files_panel.diff_totals.remove(&id);
                             app.membership_revision += 1;
@@ -3763,9 +3781,15 @@ impl TerminalWindow {
             cx.notify();
             return;
         }
-        let dialog_open = self.worktree.is_some() || self.worktree_removal.is_some();
+        let dialog_open =
+            self.dialogs.worktree.is_some() || self.dialogs.worktree_removal.is_some();
         if event.keystroke.key == "escape" && (self.interaction.editing.is_some() || dialog_open) {
-            if self.worktree.as_ref().is_some_and(|draft| draft.busy) {
+            if self
+                .dialogs
+                .worktree
+                .as_ref()
+                .is_some_and(|draft| draft.busy)
+            {
                 self.push_error(
                     "This worktree is still being created. Wait for it to finish.",
                     cx,
@@ -3774,11 +3798,12 @@ impl TerminalWindow {
                 return;
             }
             if self
+                .dialogs
                 .worktree_removal
                 .as_ref()
                 .is_some_and(|draft| draft.busy)
             {
-                if let Some(draft) = self.worktree_removal.as_mut() {
+                if let Some(draft) = self.dialogs.worktree_removal.as_mut() {
                     draft.error =
                         Some("Worktree deletion is in progress. Wait for Git to finish.".into());
                 }
@@ -3786,8 +3811,8 @@ impl TerminalWindow {
                 return;
             }
             self.interaction.editing = None;
-            self.worktree = None;
-            self.worktree_removal = None;
+            self.dialogs.worktree = None;
+            self.dialogs.worktree_removal = None;
             cx.stop_propagation();
             self.focus_terminal(window, cx);
             cx.notify();
@@ -3808,11 +3833,11 @@ impl TerminalWindow {
             if !self.interaction.opening
                 && !self.interaction.closing
                 && !dialog_open
-                && self.command_palette.is_none()
+                && self.dialogs.command_palette.is_none()
                 && self.interaction.sidebar_drag.is_none()
                 && self.interaction.editing.is_none()
-                && self.settings.is_none()
-                && self.open_directory.is_none()
+                && self.dialogs.settings.is_none()
+                && self.dialogs.open_directory.is_none()
                 && !self.document_pane.document_grammar_open
                 && self.interaction.open_crumb.is_none()
                 && self.interaction.open_repo_menu.is_none()
@@ -3831,10 +3856,10 @@ impl TerminalWindow {
         }
         if shortcut == Shortcut::FocusTerminal {
             let overlay_open = self.interaction.editing.is_some()
-                || self.worktree.is_some()
-                || self.worktree_removal.is_some()
+                || self.dialogs.worktree.is_some()
+                || self.dialogs.worktree_removal.is_some()
                 || self.document_pane.document_grammar_open
-                || self.command_palette.is_some();
+                || self.dialogs.command_palette.is_some();
             let terminal_focused = self
                 .terminal()
                 .is_some_and(|terminal| terminal.read(cx).focus_handle(cx).is_focused(window));
@@ -4152,11 +4177,13 @@ impl Render for TerminalWindow {
             });
         }
         let dialog = self
+            .dialogs
             .worktree
             .as_ref()
             .map(|draft| self.worktree_dialog(draft, cx))
             .or_else(|| {
-                self.worktree_removal
+                self.dialogs
+                    .worktree_removal
                     .as_ref()
                     .map(|draft| self.worktree_removal_dialog(draft, cx))
             })
@@ -4165,14 +4192,16 @@ impl Render for TerminalWindow {
             .or_else(|| self.opencode_forget_dialog(cx))
             .or_else(|| self.review_delete_dialog(cx))
             .or_else(|| {
-                self.open_directory
+                self.dialogs
+                    .open_directory
                     .as_ref()
                     .map(|draft| self.open_directory_dialog(draft, cx))
             })
             // Last, so a confirmation raised from inside the panel is the dialog on screen
             // rather than the panel behind it.
             .or_else(|| {
-                self.settings
+                self.dialogs
+                    .settings
                     .as_ref()
                     .map(|draft| self.settings_dialog(draft, cx))
             });

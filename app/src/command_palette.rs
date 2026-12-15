@@ -103,13 +103,14 @@ fn dismiss(
     cx: &mut Context<TerminalWindow>,
 ) -> bool {
     if !app
+        .dialogs
         .command_palette
         .as_ref()
         .is_some_and(|palette| palette.id == id)
     {
         return false;
     }
-    app.command_palette = None;
+    app.dialogs.command_palette = None;
     window.close_dialog(cx);
     true
 }
@@ -206,7 +207,7 @@ fn open_search_dialog(
             });
         }
     });
-    app.command_palette = Some(OpenPalette {
+    app.dialogs.command_palette = Some(OpenPalette {
         id,
         _escape: escape,
         scan: None,
@@ -234,11 +235,12 @@ fn open_search_dialog(
             .on_close(move |_, _, cx| {
                 let _ = close_view.update(cx, |app, _| {
                     if app
+                        .dialogs
                         .command_palette
                         .as_ref()
                         .is_some_and(|palette| palette.id == id)
                     {
-                        app.command_palette = None;
+                        app.dialogs.command_palette = None;
                     }
                 });
             })

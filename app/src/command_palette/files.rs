@@ -240,6 +240,7 @@ pub(super) fn open(
         let catalog = worker.await;
         let _ = view.update_in(cx, |app, window, cx| {
             if app
+                .dialogs
                 .command_palette
                 .as_ref()
                 .is_some_and(|palette| palette.id == id)
@@ -259,7 +260,7 @@ pub(super) fn open(
             }
         });
     });
-    if let Some(palette) = &mut app.command_palette {
+    if let Some(palette) = &mut app.dialogs.command_palette {
         palette.scan = Some(Scan {
             cancelled,
             _task: task,

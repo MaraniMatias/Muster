@@ -529,7 +529,9 @@ fn starting_a_worktree_closes_the_picker_before_opening_the_dialog(cx: &mut Test
     })
     .unwrap();
     cx.run_until_parked();
-    assert!(fixture.view.read_with(cx, |app, _| app.worktree.is_some()));
+    assert!(fixture
+        .view
+        .read_with(cx, |app, _| app.dialogs.worktree.is_some()));
     assert_eq!(
         fixture
             .view

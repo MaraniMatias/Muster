@@ -82,7 +82,7 @@ impl TerminalWindow {
                             .disabled(busy)
                             .on_click(move |_, _, cx| {
                                 let _ = cancel.update(cx, |app, cx| {
-                                    app.open_directory = None;
+                                    app.dialogs.open_directory = None;
                                     cx.notify();
                                 });
                             }),
@@ -101,7 +101,7 @@ impl TerminalWindow {
             )
             .on_cancel(move |_, _, cx| {
                 let _ = cancel_dialog.update(cx, |app, cx| {
-                    app.open_directory = None;
+                    app.dialogs.open_directory = None;
                     cx.notify();
                 });
                 false

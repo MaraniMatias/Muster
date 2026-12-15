@@ -1808,9 +1808,9 @@ fn worktree_creation_cannot_submit_while_defaults_are_loading(cx: &mut TestAppCo
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
             app.open_worktree_dialog(&fixture.repo_id, window, cx);
-            assert!(app.worktree.as_ref().unwrap().loading_defaults);
+            assert!(app.dialogs.worktree.as_ref().unwrap().loading_defaults);
             app.submit_worktree(window, cx);
-            assert!(!app.worktree.as_ref().unwrap().busy);
+            assert!(!app.dialogs.worktree.as_ref().unwrap().busy);
         });
     })
     .unwrap();
@@ -3998,6 +3998,7 @@ async fn archiving_keeps_worktree_files_and_git_registration(cx: &mut TestAppCon
         fixture
             .view
             .read(cx)
+            .dialogs
             .worktree_removal
             .as_ref()
             .is_some_and(|draft| draft.info.is_some())
@@ -4052,6 +4053,7 @@ async fn the_destructive_action_comes_first_in_the_removal_dialog(cx: &mut TestA
         fixture
             .view
             .read(cx)
+            .dialogs
             .worktree_removal
             .as_ref()
             .is_some_and(|draft| draft.info.is_some())
@@ -4140,10 +4142,10 @@ fn late_worktree_defaults_cannot_update_a_reopened_dialog(cx: &mut TestAppContex
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
             app.open_worktree_dialog(&fixture.repo_id, window, cx);
-            let stale_request = app.worktree.as_ref().unwrap().request_id;
+            let stale_request = app.dialogs.worktree.as_ref().unwrap().request_id;
             close_worktree_dialog(app, cx);
             app.open_worktree_dialog(&fixture.repo_id, window, cx);
-            let current_request = app.worktree.as_ref().unwrap().request_id;
+            let current_request = app.dialogs.worktree.as_ref().unwrap().request_id;
             assert_ne!(stale_request, current_request);
 
             app.apply_worktree_defaults(
@@ -4153,7 +4155,7 @@ fn late_worktree_defaults_cannot_update_a_reopened_dialog(cx: &mut TestAppContex
                 window,
                 cx,
             );
-            let draft = app.worktree.as_ref().unwrap();
+            let draft = app.dialogs.worktree.as_ref().unwrap();
             assert_eq!(draft.request_id, current_request);
             assert!(draft.error.is_none());
             assert!(draft.base.read(cx).value().is_empty());
@@ -4170,7 +4172,7 @@ async fn archive_does_not_wait_for_a_git_removal_preview(cx: &mut TestAppContext
     let (id, path) = add_worktree(&fixture, cx);
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
-            app.worktree_removal = Some(WorktreeRemovalDraft {
+            app.dialogs.worktree_removal = Some(WorktreeRemovalDraft {
                 request_id: NEXT_SESSION.fetch_add(1, Ordering::Relaxed),
                 repo_id: fixture.repo_id.clone(),
                 checkout_id: id.clone(),
@@ -4244,6 +4246,7 @@ async fn detached_worktree_delete_requires_acknowledging_unreferenced_commits(
         fixture
             .view
             .read(cx)
+            .dialogs
             .worktree_removal
             .as_ref()
             .is_some_and(|draft| {
@@ -4255,7 +4258,13 @@ async fn detached_worktree_delete_requires_acknowledging_unreferenced_commits(
     })
     .await;
     fixture.view.read_with(cx, |app, _| {
-        assert!(!app.worktree_removal.as_ref().unwrap().unmerged_confirmed);
+        assert!(
+            !app.dialogs
+                .worktree_removal
+                .as_ref()
+                .unwrap()
+                .unmerged_confirmed
+        );
     });
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture
@@ -4264,7 +4273,13 @@ async fn detached_worktree_delete_requires_acknowledging_unreferenced_commits(
     })
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
-        assert!(app.worktree_removal.as_ref().unwrap().error.is_some());
+        assert!(app
+            .dialogs
+            .worktree_removal
+            .as_ref()
+            .unwrap()
+            .error
+            .is_some());
     });
     assert!(path.is_dir());
 
@@ -4278,6 +4293,7 @@ async fn detached_worktree_delete_requires_acknowledging_unreferenced_commits(
         fixture
             .view
             .read(cx)
+            .dialogs
             .worktree_removal
             .as_ref()
             .is_some_and(|draft| draft.unmerged_confirmed)
@@ -4290,7 +4306,7 @@ async fn detached_worktree_delete_requires_acknowledging_unreferenced_commits(
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(30), |_, cx| {
         let app = fixture.view.read(cx);
-        app.worktree_removal.is_none() && app.navigation.checkout(&id).is_none()
+        app.dialogs.worktree_removal.is_none() && app.navigation.checkout(&id).is_none()
     })
     .await;
     assert!(!path.exists());
@@ -4327,6 +4343,7 @@ async fn dirty_worktree_delete_needs_ack_and_preserves_branch_by_default(cx: &mu
         fixture
             .view
             .read(cx)
+            .dialogs
             .worktree_removal
             .as_ref()
             .is_some_and(|draft| {
@@ -4340,7 +4357,7 @@ async fn dirty_worktree_delete_needs_ack_and_preserves_branch_by_default(cx: &mu
     })
     .await;
     fixture.view.read_with(cx, |app, _| {
-        let draft = app.worktree_removal.as_ref().unwrap();
+        let draft = app.dialogs.worktree_removal.as_ref().unwrap();
         assert!(!draft.dirty_confirmed);
         assert!(!draft.delete_branch);
     });
@@ -4350,14 +4367,14 @@ async fn dirty_worktree_delete_needs_ack_and_preserves_branch_by_default(cx: &mu
     })
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
-        assert!(app.worktree_removal.as_ref().unwrap().delete_branch);
+        assert!(app.dialogs.worktree_removal.as_ref().unwrap().delete_branch);
     });
     cx.update_window(fixture.handle, |_, window, cx| {
         window.click("worktree-delete-branch", cx);
     })
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
-        assert!(!app.worktree_removal.as_ref().unwrap().delete_branch);
+        assert!(!app.dialogs.worktree_removal.as_ref().unwrap().delete_branch);
     });
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
@@ -4370,7 +4387,13 @@ async fn dirty_worktree_delete_needs_ack_and_preserves_branch_by_default(cx: &mu
     })
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
-        assert!(app.worktree_removal.as_ref().unwrap().error.is_some());
+        assert!(app
+            .dialogs
+            .worktree_removal
+            .as_ref()
+            .unwrap()
+            .error
+            .is_some());
     });
     assert!(path.is_dir(), "an unconfirmed delete removed the checkout");
 
@@ -4379,7 +4402,13 @@ async fn dirty_worktree_delete_needs_ack_and_preserves_branch_by_default(cx: &mu
     })
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
-        assert!(app.worktree_removal.as_ref().unwrap().dirty_confirmed);
+        assert!(
+            app.dialogs
+                .worktree_removal
+                .as_ref()
+                .unwrap()
+                .dirty_confirmed
+        );
     });
     cx.run_until_parked();
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -4390,7 +4419,7 @@ async fn dirty_worktree_delete_needs_ack_and_preserves_branch_by_default(cx: &mu
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(30), |_, cx| {
         let app = fixture.view.read(cx);
-        app.worktree_removal.is_none() && app.navigation.checkout(&id).is_none()
+        app.dialogs.worktree_removal.is_none() && app.navigation.checkout(&id).is_none()
     })
     .await;
     assert!(!path.exists());
@@ -4477,6 +4506,7 @@ async fn a_worktree_holding_a_submodule_is_deleted(cx: &mut TestAppContext) {
         fixture
             .view
             .read(cx)
+            .dialogs
             .worktree_removal
             .as_ref()
             .is_some_and(|draft| {
@@ -4503,7 +4533,7 @@ async fn a_worktree_holding_a_submodule_is_deleted(cx: &mut TestAppContext) {
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(30), |_, cx| {
         let app = fixture.view.read(cx);
-        app.worktree_removal.is_none() && app.navigation.checkout(&id).is_none()
+        app.dialogs.worktree_removal.is_none() && app.navigation.checkout(&id).is_none()
     })
     .await;
     assert!(!path.exists(), "the worktree that held a submodule is gone");
@@ -4516,7 +4546,7 @@ fn removal_attempt(
     id: &str,
     cx: &mut Context<TerminalWindow>,
 ) -> RemovalCheck {
-    app.worktree_removal = Some(WorktreeRemovalDraft {
+    app.dialogs.worktree_removal = Some(WorktreeRemovalDraft {
         request_id: 100,
         repo_id: repo_id.into(),
         checkout_id: id.into(),
@@ -4555,6 +4585,7 @@ fn removal_reserves_before_waiting_and_rechecks_pending_navigation_pi_and_identi
             assert!(!app.navigation.archived.contains(&id));
             assert!(!app.interaction.removing_checkouts.contains(&id));
             assert!(app
+                .dialogs
                 .worktree_removal
                 .as_ref()
                 .unwrap()
@@ -4593,6 +4624,7 @@ fn removal_reserves_before_waiting_and_rechecks_pending_navigation_pi_and_identi
             app.archive_worktree(check, cx);
             assert!(!app.navigation.archived.contains(&id));
             assert!(app
+                .dialogs
                 .worktree_removal
                 .as_ref()
                 .unwrap()
@@ -4653,7 +4685,13 @@ fn delete_completion_rechecks_activity_that_arrived_during_network_wait(cx: &mut
             app.remove_worktree_now(repo, checkout, confirmation, check, window, cx);
             assert!(app.navigation.checkout(&id).is_some());
             assert!(!app.interaction.removing_checkouts.contains(&id));
-            assert!(app.worktree_removal.as_ref().unwrap().error.is_some());
+            assert!(app
+                .dialogs
+                .worktree_removal
+                .as_ref()
+                .unwrap()
+                .error
+                .is_some());
             app.navigation.pending.clear();
         });
     })
@@ -4708,7 +4746,7 @@ fn a_worktree_whose_opencode_activity_cannot_be_read_is_not_archived(cx: &mut Te
     cx.update_window(fixture.handle, |_, _window, cx| {
         fixture.view.update(cx, |app, cx| {
             app.service_home = Some(home.path().to_path_buf());
-            app.worktree_removal = Some(WorktreeRemovalDraft {
+            app.dialogs.worktree_removal = Some(WorktreeRemovalDraft {
                 request_id: NEXT_SESSION.fetch_add(1, Ordering::Relaxed),
                 repo_id: fixture.repo_id.clone(),
                 checkout_id: id.clone(),
@@ -4731,6 +4769,7 @@ fn a_worktree_whose_opencode_activity_cannot_be_read_is_not_archived(cx: &mut Te
             "a worktree whose activity could not be read was archived"
         );
         let error = app
+            .dialogs
             .worktree_removal
             .as_ref()
             .and_then(|draft| draft.error.as_deref())
@@ -4760,6 +4799,7 @@ async fn pending_terminal_creation_blocks_archive_and_delete(cx: &mut TestAppCon
         fixture
             .view
             .read(cx)
+            .dialogs
             .worktree_removal
             .as_ref()
             .is_some_and(|draft| draft.info.is_some())
@@ -4804,7 +4844,13 @@ async fn pending_terminal_creation_blocks_archive_and_delete(cx: &mut TestAppCon
     fixture.view.read_with(cx, |app, _| {
         assert!(app.navigation.checkout(&id).is_some());
         assert!(!app.navigation.archived.contains(&id));
-        assert!(app.worktree_removal.as_ref().unwrap().error.is_some());
+        assert!(app
+            .dialogs
+            .worktree_removal
+            .as_ref()
+            .unwrap()
+            .error
+            .is_some());
     });
     assert!(path.is_dir());
     close(&fixture, cx);
@@ -4843,13 +4889,14 @@ async fn a_worktree_is_created_from_the_dialog_and_a_shell_opens_in_it(cx: &mut 
         fixture
             .view
             .read(cx)
+            .dialogs
             .worktree
             .as_ref()
             .is_some_and(|draft| draft.location.is_some() && draft.base.read(cx).value() == "main")
     })
     .await;
     fixture.view.read_with(cx, |app, cx| {
-        let draft = app.worktree.as_ref().expect("the dialog is open");
+        let draft = app.dialogs.worktree.as_ref().expect("the dialog is open");
         assert_eq!(draft.base.read(cx).value(), "main");
         assert_eq!(draft.task.read(cx).value(), "new-task");
         assert_eq!(draft.branch.read(cx).value(), "feature/new-task");
@@ -4868,7 +4915,7 @@ async fn a_worktree_is_created_from_the_dialog_and_a_shell_opens_in_it(cx: &mut 
     })
     .unwrap();
     fixture.view.read_with(cx, |app, cx| {
-        let draft = app.worktree.as_ref().unwrap();
+        let draft = app.dialogs.worktree.as_ref().unwrap();
         assert_eq!(draft.branch.read(cx).value(), "feature/checkout-flow");
         assert!(!draft.branch_edited);
     });
@@ -4879,7 +4926,7 @@ async fn a_worktree_is_created_from_the_dialog_and_a_shell_opens_in_it(cx: &mut 
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(30), |_, cx| {
         let app = fixture.view.read(cx);
-        app.worktree.is_none() && app.terminals_state.terminals.len() == 1
+        app.dialogs.worktree.is_none() && app.terminals_state.terminals.len() == 1
     })
     .await;
 
@@ -4983,7 +5030,8 @@ async fn creating_a_worktree_is_allowed_while_another_checkout_is_missing(cx: &m
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
         fixture.view.read_with(cx, |app, cx| {
-            app.worktree
+            app.dialogs
+                .worktree
                 .as_ref()
                 .is_some_and(|draft| draft.base.read(cx).value() == "main")
         })
@@ -5004,7 +5052,7 @@ async fn creating_a_worktree_is_allowed_while_another_checkout_is_missing(cx: &m
     })
     .await;
     fixture.view.read_with(cx, |app, _| {
-        assert!(app.worktree.is_none());
+        assert!(app.dialogs.worktree.is_none());
         assert!(app.navigation.checkout(&missing_id).unwrap().is_missing);
     });
     assert!(fixture.root.join(".worktrees/new-task").is_dir());
@@ -5023,7 +5071,7 @@ async fn a_missing_default_branch_keeps_manual_base_creation_available(cx: &mut 
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
         fixture.view.read_with(cx, |app, _| {
-            app.worktree.as_ref().is_some_and(|draft| {
+            app.dialogs.worktree.as_ref().is_some_and(|draft| {
                 draft.location.is_some()
                     && draft
                         .error
@@ -5034,7 +5082,7 @@ async fn a_missing_default_branch_keeps_manual_base_creation_available(cx: &mut 
     })
     .await;
     fixture.view.read_with(cx, |app, _| {
-        let draft = app.worktree.as_ref().unwrap();
+        let draft = app.dialogs.worktree.as_ref().unwrap();
         assert_eq!(
             draft.location.as_deref(),
             Some(
@@ -5049,7 +5097,7 @@ async fn a_missing_default_branch_keeps_manual_base_creation_available(cx: &mut 
     });
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
-            let base = app.worktree.as_ref().unwrap().base.clone();
+            let base = app.dialogs.worktree.as_ref().unwrap().base.clone();
             base.update(cx, |input, cx| input.set_value("trunk", window, cx));
             app.submit_worktree(window, cx);
         });
@@ -5082,6 +5130,7 @@ async fn a_worktree_with_nothing_to_start_from_is_refused_before_git_is_asked(
         fixture
             .view
             .read(cx)
+            .dialogs
             .worktree
             .as_ref()
             .is_some_and(|draft| draft.location.is_some() && draft.base.read(cx).value() == "main")
@@ -5091,7 +5140,7 @@ async fn a_worktree_with_nothing_to_start_from_is_refused_before_git_is_asked(
     // A person clears the base because Git named the wrong one.
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
-            let base = app.worktree.as_ref().unwrap().base.clone();
+            let base = app.dialogs.worktree.as_ref().unwrap().base.clone();
             base.update(cx, |input, cx| input.set_value(String::new(), window, cx));
         });
         window.render_frame(cx);
@@ -5106,7 +5155,11 @@ async fn a_worktree_with_nothing_to_start_from_is_refused_before_git_is_asked(
     .unwrap();
     cx.run_until_parked();
     fixture.view.read_with(cx, |app, _| {
-        let draft = app.worktree.as_ref().expect("the dialog refused to close");
+        let draft = app
+            .dialogs
+            .worktree
+            .as_ref()
+            .expect("the dialog refused to close");
         assert!(!draft.busy);
         assert!(draft.error.is_some(), "a refused creation needs a reason");
     });
@@ -5119,7 +5172,9 @@ async fn a_worktree_with_nothing_to_start_from_is_refused_before_git_is_asked(
     cx.update_window(fixture.handle, |_, window, cx| window.press("escape", cx))
         .unwrap();
     cx.run_until_parked();
-    assert!(fixture.view.read_with(cx, |app, _| app.worktree.is_none()));
+    assert!(fixture
+        .view
+        .read_with(cx, |app, _| app.dialogs.worktree.is_none()));
     close(&fixture, cx);
 }
 
@@ -5788,7 +5843,7 @@ async fn a_typed_path_opens_a_checkout_when_the_picker_cannot(cx: &mut TestAppCo
             Some(checkout.as_str())
         );
         assert!(
-            app.open_directory.is_none(),
+            app.dialogs.open_directory.is_none(),
             "the dialog closes once the directory is open"
         );
     });
@@ -5822,6 +5877,7 @@ async fn a_path_that_is_not_a_directory_is_refused(cx: &mut TestAppContext) {
         fixture
             .view
             .read(cx)
+            .dialogs
             .open_directory
             .as_ref()
             .is_some_and(|draft| draft.error.is_some())
@@ -5829,7 +5885,7 @@ async fn a_path_that_is_not_a_directory_is_refused(cx: &mut TestAppContext) {
     .await;
     fixture.view.read_with(cx, |app, _| {
         assert!(
-            app.open_directory.is_some(),
+            app.dialogs.open_directory.is_some(),
             "the dialog stays open with the reason on it"
         );
     });
