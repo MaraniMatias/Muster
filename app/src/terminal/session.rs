@@ -3251,7 +3251,12 @@ mod tests {
             sessions.push(session);
 
             let path = pid_file.clone();
-            wait_for("the child to publish its pid", || path.exists());
+            wait_for("the child to publish its pid", || {
+                std::fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|content| content.trim().parse::<i32>().ok())
+                    .is_some()
+            });
             pids.push(
                 std::fs::read_to_string(&pid_file)
                     .expect("the pid file reads")
