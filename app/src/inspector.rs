@@ -640,7 +640,9 @@ fn sticky_row(
                 // of the tree is that many pixels from it.
                 let target = index.saturating_sub(depth) as f32 * ROW_HEIGHT;
                 let _ = reveal.update(cx, |app, _| {
-                    app.files_scroll.set_offset(point(px(0.), px(-target)));
+                    app.frame
+                        .files_scroll
+                        .set_offset(point(px(0.), px(-target)));
                 });
             }),
         roles,
@@ -1017,7 +1019,7 @@ impl TerminalWindow {
         });
         window.blur(cx);
         self.diff_pane.open_diff = None;
-        self.focus_pending = false;
+        self.frame.focus_pending = false;
         self.document_pane
             .document_errors
             .remove(&(checkout_id.clone(), path.clone()));
@@ -2138,7 +2140,7 @@ impl TerminalWindow {
         let mut panel = div()
             .id("inspector-panel")
             .test_support()
-            .track_focus(&self.files_panel_focus)
+            .track_focus(&self.frame.files_panel_focus)
             .w_full()
             .min_w_0()
             .h_full()
@@ -2201,7 +2203,7 @@ impl TerminalWindow {
             window,
         );
         let weak = cx.weak_entity();
-        let scroll = self.files_scroll.clone();
+        let scroll = self.frame.files_scroll.clone();
         // Before this frame's layout, the offset and bounds describe the previous
         // frame. Use that observation for the row window and sticky stack rather
         // than laying out the tree twice.

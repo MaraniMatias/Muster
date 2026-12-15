@@ -2417,7 +2417,7 @@ async fn a_click_before_the_change_list_is_read_waits_for_it(cx: &mut TestAppCon
             "the click decided without asking Git"
         );
         assert!(
-            app.diff_pane.open_diff.is_none() && !app.focus_pending,
+            app.diff_pane.open_diff.is_none() && !app.frame.focus_pending,
             "the click answered for a checkout nobody had read"
         );
     });
@@ -2609,7 +2609,7 @@ async fn a_failed_change_read_is_said_rather_than_called_clean(cx: &mut TestAppC
             "the click is still waiting on a read that already failed"
         );
         assert!(app.diff_pane.open_diff.is_none());
-        assert!(!app.focus_pending, "a failed read took the keyboard");
+        assert!(!app.frame.focus_pending, "a failed read took the keyboard");
     });
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
@@ -2699,7 +2699,7 @@ async fn a_clean_list_cached_before_a_failed_read_is_not_a_clean_checkout(cx: &m
     fixture.view.read_with(cx, |app, _| {
         assert!(app.diff_pane.pending_row_choice.is_none());
         assert!(app.diff_pane.open_diff.is_none());
-        assert!(!app.focus_pending, "a failed read took the keyboard");
+        assert!(!app.frame.focus_pending, "a failed read took the keyboard");
     });
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
@@ -2768,7 +2768,7 @@ async fn a_cached_change_list_is_not_opened_after_the_read_behind_it_failed(
     fixture.view.read_with(cx, |app, _| {
         assert!(app.diff_pane.pending_row_choice.is_none());
         assert!(app.diff_pane.open_diff.is_none());
-        assert!(!app.focus_pending);
+        assert!(!app.frame.focus_pending);
     });
     close(&fixture, cx);
 }
@@ -3367,12 +3367,12 @@ fn sidebar_drag_autoscrolls_near_the_scroll_viewport_edge(cx: &mut TestAppContex
             cx.notify();
         });
         window.render_frame(cx);
-        assert!(fixture.view.read(cx).scroll.max_offset().y > px(0.));
+        assert!(fixture.view.read(cx).frame.scroll.max_offset().y > px(0.));
         let from = window
             .find(SharedString::from(format!("select-session-{id}")))
             .bounds()
             .center();
-        let viewport = fixture.view.read(cx).scroll.bounds();
+        let viewport = fixture.view.read(cx).frame.scroll.bounds();
         let edge = gpui_kit::point(from.x, viewport.bottom() - px(4.));
         pointer_move(window, from, None, cx);
         pointer_down(window, from, cx);
@@ -3381,7 +3381,7 @@ fn sidebar_drag_autoscrolls_near_the_scroll_viewport_edge(cx: &mut TestAppContex
             window.simulate_next_frame(cx);
             window.render_frame(cx);
         }
-        assert!(fixture.view.read(cx).scroll.offset().y < px(0.));
+        assert!(fixture.view.read(cx).frame.scroll.offset().y < px(0.));
         window.press("escape", cx);
         pointer_up(window, edge, cx);
     })

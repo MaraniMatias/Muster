@@ -687,7 +687,8 @@ async fn the_folder_stack_appears_over_a_scrolled_tree(cx: &mut TestAppContext) 
 
     cx.update(|cx| {
         fixture.view.update(cx, |app, _| {
-            app.files_scroll
+            app.frame
+                .files_scroll
                 .set_offset(gpui_kit::point(px(0.), px(-30. * 26.)))
         })
     });
@@ -740,7 +741,7 @@ async fn the_folder_stack_appears_over_a_scrolled_tree(cx: &mut TestAppContext) 
         window.render_frame(cx);
         window.render_frame(cx);
         assert_eq!(
-            fixture.view.read(cx).files_scroll.offset().y,
+            fixture.view.read(cx).frame.files_scroll.offset().y,
             px(0.),
             "clicking a stacked folder brings it back to the top of the tree"
         );
@@ -812,6 +813,7 @@ async fn a_stacked_folder_keeps_its_own_click(cx: &mut TestAppContext) {
         fixture
             .view
             .read(cx)
+            .frame
             .files_scroll
             .set_offset(gpui_kit::point(px(0.), px(-30. * 26.)))
     });
@@ -850,7 +852,7 @@ async fn a_stacked_folder_keeps_its_own_click(cx: &mut TestAppContext) {
             "a stacked folder is not a file row: the row underneath it was never clicked"
         );
         assert_eq!(
-            app.files_scroll.offset().y,
+            app.frame.files_scroll.offset().y,
             px(0.),
             "and the click brought the folder to the top of the tree instead"
         );
@@ -863,6 +865,7 @@ async fn a_stacked_folder_keeps_its_own_click(cx: &mut TestAppContext) {
         fixture
             .view
             .read(cx)
+            .frame
             .files_scroll
             .set_offset(gpui_kit::point(px(0.), px(-30. * 26.)))
     });
@@ -7341,7 +7344,7 @@ async fn a_name_too_long_for_the_panel_is_scrolled_to_not_cut(cx: &mut TestAppCo
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
-        let scroll = fixture.view.read(cx).files_scroll.clone();
+        let scroll = fixture.view.read(cx).frame.files_scroll.clone();
         let name = window.find(format!("file-name-{long}")).bounds();
         let slot = window.find(format!("file-slot-{long}")).bounds();
         assert!(
@@ -7391,7 +7394,7 @@ async fn a_name_too_long_for_the_panel_is_scrolled_to_not_cut(cx: &mut TestAppCo
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
-        let scroll = fixture.view.read(cx).files_scroll.clone();
+        let scroll = fixture.view.read(cx).frame.files_scroll.clone();
         assert_eq!(
             scroll.max_offset().x,
             px(0.),

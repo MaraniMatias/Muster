@@ -252,7 +252,7 @@ fn the_window_keeps_the_size_it_was_left_at(cx: &mut TestAppContext) {
     // size.
     cx.update_window(handle, |_, window, cx| window.bounds_changed(cx))
         .expect("the window reports its bounds");
-    let geometry = app_entity.read_with(cx, |app, _| app.window_geometry);
+    let geometry = app_entity.read_with(cx, |app, _| app.frame.window_geometry);
     assert_eq!(geometry.width, 1000.);
     assert_eq!(geometry.height, 700.);
     assert!(!geometry.maximized);
@@ -272,7 +272,7 @@ fn the_window_keeps_its_size_in_its_own_file(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let state_path = directory.path().join("native-window.json");
     app_entity.update(cx, |app, _| {
-        app.window_state_path = Some(state_path.clone());
+        app.frame.window_state_path = Some(state_path.clone());
     });
     cx.update_window(handle, |_, window, cx| window.bounds_changed(cx))
         .expect("the window reports its bounds");

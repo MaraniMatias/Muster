@@ -404,7 +404,7 @@ impl TerminalWindow {
                 self.diff_pane.pending_row_choice = None;
                 // Nothing central is open, so the next frame hands the keyboard to
                 // the terminal rather than this background answer taking it.
-                self.focus_pending = true;
+                self.frame.focus_pending = true;
             }
             ChangePresence::Failed => {
                 self.diff_pane.pending_row_choice = None;
@@ -1380,7 +1380,7 @@ impl TerminalWindow {
         self.restore_opencode_review(checkout, cx);
         self.sync_opencode_sessions(cx);
         self.prune_diff_cache();
-        self.focus_pending = false;
+        self.frame.focus_pending = false;
         self.interaction.open_crumb = None;
         if let Some(path) = path {
             self.request_file_diff(checkout, &path, cx);

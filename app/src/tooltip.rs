@@ -265,5 +265,5 @@ fn tooltips(window: &Window, cx: &App) -> Option<Entity<Tooltips>> {
         .clone()
         .downcast::<TerminalWindow>()
         .ok()?;
-    Some(app.read(cx).tooltips.clone())
+    Some(app.read(cx).frame.tooltips.clone())
 }

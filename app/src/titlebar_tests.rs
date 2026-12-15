@@ -703,7 +703,7 @@ fn a_worktree_row_names_its_path_after_the_pointer_rests_on_it(cx: &mut TestAppC
     .unwrap();
     fixture.view.read_with(cx, |app, cx| {
         assert_eq!(
-            app.tooltips.read(cx).resting_text(),
+            app.frame.tooltips.read(cx).resting_text(),
             Some(path.as_str()),
             "the row did not name its path"
         );

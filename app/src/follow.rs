@@ -629,7 +629,7 @@ impl TerminalWindow {
             live.checkout_id = checkout.into();
         }
         if visible {
-            self.focus_pending = true;
+            self.frame.focus_pending = true;
         } else {
             // move_session selects its destination. Undo that navigation for a row
             // moving behind a document, diff, empty pane, or another terminal.

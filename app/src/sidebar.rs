@@ -1060,7 +1060,7 @@ impl TerminalWindow {
                 if !drag.started {
                     return false;
                 }
-                let bounds = self.scroll.bounds();
+                let bounds = self.frame.scroll.bounds();
                 let (x, y) = drag.position;
                 x >= bounds.left().as_f32()
                     && x <= bounds.right().as_f32()
@@ -2521,9 +2521,9 @@ impl TerminalWindow {
                     .flex()
                     .flex_col()
                     .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
+                    .track_scroll(&self.frame.scroll)
                     .children(rows)
-                    .vertical_scrollbar(&self.scroll),
+                    .vertical_scrollbar(&self.frame.scroll),
             )
             .child(self.sidebar_footer(cx, dragging))
             .when_some(drag_dispatcher, |panel, dispatcher| panel.child(dispatcher))

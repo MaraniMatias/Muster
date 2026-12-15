@@ -677,43 +677,7 @@ pub(crate) struct Dialogs {
     pub(crate) command_palette: Option<crate::command_palette::OpenPalette>,
 }
 
-pub struct TerminalWindow {
-    pub(crate) navigation: Navigation,
-    pub(crate) document_pane: DocumentPane,
-    pub(crate) terminals_state: TerminalsState,
-    pub(crate) files_panel: FilesPanel,
-    pub(crate) diff_pane: DiffPane,
-    pub(crate) interaction: Interaction,
-    /// The view the centre pane was last on, kept when the pane leaves it.
-    ///
-    /// The sidebar draws it as a row, so the panel says which file the pane
-    /// is on rather than leaving a terminal marked while a file is read.
-    pub(crate) view_pin: Option<ViewPin>,
-    pub(crate) review: crate::review::ReviewState,
-    /// What the OpenCode service says about its sessions and agents.
-    ///
-    /// Read in the background and drawn in the panel: a row says what its session is
-    /// doing, and a review round is sent to one of the sessions this names.
-    pub(crate) agent: crate::agent_watch::AgentState,
-    /// The watch that reads the OpenCode service, for this window's life.
-    pub(crate) _agent_watch: Option<Task<()>>,
-    /// Where the OpenCode service registers itself, which is where the removal guard
-    /// looks for it.
-    ///
-    /// The same home the service watch reads, resolved once when the window opens: a
-    /// test may point it at another home so the guard can be driven against a service
-    /// of its own.
-    pub(crate) service_home: Option<PathBuf>,
-    pub(crate) dialogs: Dialogs,
-    pub(crate) membership_revision: u64,
-    /// What the person last said this window should show.
-    ///
-    /// A checkout row cannot tell a dirty checkout from a clean one until Git
-    /// answers, and the answer arrives after the click. Every path that
-    /// replaces what the window shows clears the document first, so that is
-    /// where this moves, and a decision made from a late answer is dropped when
-    /// this no longer carries it.
-    pub(crate) view_intent: u64,
+pub(crate) struct WindowFrame {
     pub(crate) resize: Entity<ResizableState>,
     /// The horizontal group of the one-column layout: the column that holds
     /// the sidebar and the Files panel, and the body beside it.
@@ -765,6 +729,46 @@ pub struct TerminalWindow {
     /// The panels' group rescales its slots when the window is resized, so a
     /// window that changed size is the thing that has to be read back.
     viewport: Size<Pixels>,
+}
+
+pub struct TerminalWindow {
+    pub(crate) navigation: Navigation,
+    pub(crate) document_pane: DocumentPane,
+    pub(crate) terminals_state: TerminalsState,
+    pub(crate) files_panel: FilesPanel,
+    pub(crate) diff_pane: DiffPane,
+    pub(crate) interaction: Interaction,
+    /// The view the centre pane was last on, kept when the pane leaves it.
+    ///
+    /// The sidebar draws it as a row, so the panel says which file the pane
+    /// is on rather than leaving a terminal marked while a file is read.
+    pub(crate) view_pin: Option<ViewPin>,
+    pub(crate) review: crate::review::ReviewState,
+    /// What the OpenCode service says about its sessions and agents.
+    ///
+    /// Read in the background and drawn in the panel: a row says what its session is
+    /// doing, and a review round is sent to one of the sessions this names.
+    pub(crate) agent: crate::agent_watch::AgentState,
+    /// The watch that reads the OpenCode service, for this window's life.
+    pub(crate) _agent_watch: Option<Task<()>>,
+    /// Where the OpenCode service registers itself, which is where the removal guard
+    /// looks for it.
+    ///
+    /// The same home the service watch reads, resolved once when the window opens: a
+    /// test may point it at another home so the guard can be driven against a service
+    /// of its own.
+    pub(crate) service_home: Option<PathBuf>,
+    pub(crate) dialogs: Dialogs,
+    pub(crate) membership_revision: u64,
+    /// What the person last said this window should show.
+    ///
+    /// A checkout row cannot tell a dirty checkout from a clean one until Git
+    /// answers, and the answer arrives after the click. Every path that
+    /// replaces what the window shows clears the document first, so that is
+    /// where this moves, and a decision made from a late answer is dropped when
+    /// this no longer carries it.
+    pub(crate) view_intent: u64,
+    pub(crate) frame: WindowFrame,
 }
 
 /// Ephemeral authorization for one removal attempt, never persisted.
@@ -909,23 +913,25 @@ impl TerminalWindow {
             },
             membership_revision: 0,
             view_intent: 0,
-            resize: cx.new(|_| ResizableState::default()),
-            merged_resize: cx.new(|_| ResizableState::default()),
-            column_resize: cx.new(|_| ResizableState::default()),
-            workspace_focus: cx.focus_handle(),
-            files_panel_focus: cx.focus_handle(),
-            scroll: ScrollHandle::new(),
-            tooltips: cx.new(Tooltips::new),
-            files_scroll: ScrollHandle::new(),
-            focus_pending: true,
-            visible: true,
-            injected: false,
-            _maintenance: None,
-            _visibility: Subscription::new(|| {}),
-            _window_bounds: Subscription::new(|| {}),
-            window_geometry: WindowGeometry::default(),
-            window_state_path: None,
-            viewport: size(px(0.), px(0.)),
+            frame: WindowFrame {
+                resize: cx.new(|_| ResizableState::default()),
+                merged_resize: cx.new(|_| ResizableState::default()),
+                column_resize: cx.new(|_| ResizableState::default()),
+                workspace_focus: cx.focus_handle(),
+                files_panel_focus: cx.focus_handle(),
+                scroll: ScrollHandle::new(),
+                tooltips: cx.new(Tooltips::new),
+                files_scroll: ScrollHandle::new(),
+                focus_pending: true,
+                visible: true,
+                injected: false,
+                _maintenance: None,
+                _visibility: Subscription::new(|| {}),
+                _window_bounds: Subscription::new(|| {}),
+                window_geometry: WindowGeometry::default(),
+                window_state_path: None,
+                viewport: size(px(0.), px(0.)),
+            },
         }
     }
 
@@ -937,13 +943,13 @@ impl TerminalWindow {
     /// also the moment nothing else in this crate would ask for a frame.
     fn observe_visibility(&mut self, window: &Window, cx: &mut Context<Self>) {
         let weak = cx.weak_entity();
-        self._visibility = window.observe_window_visibility(move |visibility, _, cx| {
+        self.frame._visibility = window.observe_window_visibility(move |visibility, _, cx| {
             let _ = weak.update(cx, |app, cx| {
-                app.visible = visibility.is_visible();
+                app.frame.visible = visibility.is_visible();
                 cx.notify();
             });
         });
-        self.visible = window.is_visible();
+        self.frame.visible = window.is_visible();
     }
 
     /// Watch the window's own size, and keep it while the window is there.
@@ -951,7 +957,7 @@ impl TerminalWindow {
     /// The size the window is left at is the size the next launch opens at, so
     /// it is read when the window's bounds change.
     fn observe_window_geometry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self._window_bounds = cx.observe_window_bounds(window, |app, window, _| {
+        self.frame._window_bounds = cx.observe_window_bounds(window, |app, window, _| {
             app.record_window_geometry(window);
         });
     }
@@ -960,8 +966,8 @@ impl TerminalWindow {
         let mut app = Self::empty(Arc::new(TerminalBackend::default()), true, cx);
         // The size the window was left at is the size it opens at, and the
         // size it comes back to when it is un-maximized.
-        app.window_geometry = geometry;
-        app.window_state_path = muster_core::window::state_path().ok();
+        app.frame.window_geometry = geometry;
+        app.frame.window_state_path = muster_core::window::state_path().ok();
         OWNERS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1016,7 +1022,7 @@ impl TerminalWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut app = Self::empty(backend, false, cx);
-        app.injected = true;
+        app.frame.injected = true;
         let shell = Arc::new(OwnedShell {
             session: session.clone(),
             metrics: Arc::new(Mutex::new(UNMEASURED_CELL)),
@@ -1210,8 +1216,9 @@ impl TerminalWindow {
         self.focus_terminal_without_central_view(window, cx);
         // A focused control can disappear with the panel. Keep window shortcuts
         // reachable without taking focus from a document or diff.
-        if window.focused(cx).is_none() || self.files_panel_focus.contains_focused(window, cx) {
-            self.workspace_focus.focus(window, cx);
+        if window.focused(cx).is_none() || self.frame.files_panel_focus.contains_focused(window, cx)
+        {
+            self.frame.workspace_focus.focus(window, cx);
         }
         cx.notify();
     }
@@ -1248,9 +1255,9 @@ impl TerminalWindow {
     /// keep the width it was first drawn at. A fresh group takes the size the
     /// navigation holds instead, which is the size the file keeps.
     fn reset_panel_sizes(&mut self, cx: &mut Context<Self>) {
-        self.resize = cx.new(|_| ResizableState::default());
-        self.merged_resize = cx.new(|_| ResizableState::default());
-        self.column_resize = cx.new(|_| ResizableState::default());
+        self.frame.resize = cx.new(|_| ResizableState::default());
+        self.frame.merged_resize = cx.new(|_| ResizableState::default());
+        self.frame.column_resize = cx.new(|_| ResizableState::default());
     }
 
     /// Keep the widths the panels are drawn at in the navigation, and so in the
@@ -1266,16 +1273,16 @@ impl TerminalWindow {
     /// slots without regard for the limits the panels declare, so the size it
     /// holds can be one the panel may not take.
     fn record_panel_widths(&mut self, cx: &mut Context<Self>) {
-        if self.injected || !self.navigation.panels_visible {
+        if self.frame.injected || !self.navigation.panels_visible {
             return;
         }
         let (sidebar, panel) = match self.navigation.panel_layout {
             PanelLayout::Side => {
-                let sizes = self.resize.read(cx).sizes();
+                let sizes = self.frame.resize.read(cx).sizes();
                 (sizes.first().copied(), sizes.get(2).copied())
             }
             PanelLayout::Below => {
-                let sizes = self.merged_resize.read(cx).sizes();
+                let sizes = self.frame.merged_resize.read(cx).sizes();
                 (sizes.first().copied(), None)
             }
         };
@@ -1312,7 +1319,7 @@ impl TerminalWindow {
     /// kept, and a window that is left maximized comes back maximized and comes
     /// back to that size when it is un-maximized.
     fn record_window_geometry(&mut self, window: &Window) {
-        self.window_geometry = window_geometry(window, self.window_geometry);
+        self.frame.window_geometry = window_geometry(window, self.frame.window_geometry);
     }
 
     /// Keep the window's own size, so the next launch opens at it.
@@ -1320,10 +1327,10 @@ impl TerminalWindow {
     /// The file is the window's own and not the workspace's: the workdirs on
     /// the panel are the workspace's, and the window's frame is not.
     fn save_window_geometry(&self) {
-        let Some(path) = self.window_state_path.as_ref() else {
+        let Some(path) = self.frame.window_state_path.as_ref() else {
             return;
         };
-        if let Err(error) = muster_core::window::save(path, &self.window_geometry) {
+        if let Err(error) = muster_core::window::save(path, &self.frame.window_geometry) {
             log::error!("window state save failed: {error}");
         }
     }
@@ -1540,7 +1547,7 @@ impl TerminalWindow {
         if let Some(terminal) = self.terminal() {
             terminal.read(cx).focus_handle(cx).focus(window, cx);
         }
-        self.focus_pending = false;
+        self.frame.focus_pending = false;
     }
 
     /// Whether the centre pane is showing the pinned view.
@@ -1746,7 +1753,7 @@ impl TerminalWindow {
     /// finish counting.
     fn start_maintenance(&mut self, cx: &mut Context<Self>) {
         let background = cx.background_executor().clone();
-        self._maintenance = Some(cx.spawn(async move |view, cx| {
+        self.frame._maintenance = Some(cx.spawn(async move |view, cx| {
             let mut ticks: u64 = 0;
             loop {
                 background.timer(TICK).await;
@@ -1756,11 +1763,11 @@ impl TerminalWindow {
                         app.push_error(error, cx);
                         cx.notify();
                     }
-                    let cadence = cadence(app.visible);
+                    let cadence = cadence(app.frame.visible);
                     // A hidden window is not looked at, so it is not repainted
                     // on a timer either. It becomes visible again through the
                     // visibility observer, which repaints on the way back.
-                    if app.visible {
+                    if app.frame.visible {
                         // Status changes repaint inactive terminal rows too.
                         cx.notify();
                     }
@@ -3048,14 +3055,14 @@ impl TerminalWindow {
         let mut changed = drag.target != target;
         drag.target = target;
 
-        let viewport = self.scroll.bounds();
+        let viewport = self.frame.scroll.bounds();
         if x >= viewport.left().as_f32()
             && x <= viewport.right().as_f32()
             && y >= viewport.top().as_f32()
             && y <= viewport.bottom().as_f32()
         {
-            let offset = self.scroll.offset();
-            let max = self.scroll.max_offset().y.as_f32();
+            let offset = self.frame.scroll.offset();
+            let max = self.frame.scroll.max_offset().y.as_f32();
             let next = if y < viewport.top().as_f32() + SIDEBAR_SCROLL_EDGE {
                 (offset.y.as_f32()
                     + sidebar_scroll_step(viewport.top().as_f32() + SIDEBAR_SCROLL_EDGE - y))
@@ -3068,7 +3075,9 @@ impl TerminalWindow {
                 offset.y.as_f32()
             };
             if next != offset.y.as_f32() {
-                self.scroll.set_offset(gpui_kit::point(offset.x, px(next)));
+                self.frame
+                    .scroll
+                    .set_offset(gpui_kit::point(offset.x, px(next)));
                 changed = true;
             }
         }
@@ -3870,7 +3879,7 @@ impl TerminalWindow {
             }
             return;
         }
-        if self.interaction.opening || self.interaction.closing || self.injected {
+        if self.interaction.opening || self.interaction.closing || self.frame.injected {
             return;
         }
         cx.stop_propagation();
@@ -3963,7 +3972,7 @@ const TITLE_BAR_PX: f32 = 32.;
 impl Render for TerminalWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let roles = Roles::of(cx);
-        if self.focus_pending
+        if self.frame.focus_pending
             && self.document_pane.open_document.is_none()
             && self.document_pane.document_target.is_none()
             && self.diff_pane.open_diff.is_none()
@@ -4027,7 +4036,7 @@ impl Render for TerminalWindow {
             .min_h_0()
             .child(body)
             .into_any_element();
-        let content = if !self.injected && self.navigation.panels_visible {
+        let content = if !self.frame.injected && self.navigation.panels_visible {
             let sidebar = self.sidebar(window, cx);
             let inspector = self
                 .navigation
@@ -4047,7 +4056,7 @@ impl Render for TerminalWindow {
                     .min_h_0()
                     .child(
                         h_resizable("workspace-panels")
-                            .with_state(&self.resize)
+                            .with_state(&self.frame.resize)
                             .child(
                                 resizable_panel()
                                     .flex_none()
@@ -4095,7 +4104,7 @@ impl Render for TerminalWindow {
                         .min_h_0()
                         .child(
                             h_resizable("workspace-panels-below")
-                                .with_state(&self.merged_resize)
+                                .with_state(&self.frame.merged_resize)
                                 .child(
                                     resizable_panel()
                                         .flex_none()
@@ -4104,7 +4113,7 @@ impl Render for TerminalWindow {
                                         .child(match inspector {
                                             None => sidebar,
                                             Some(inspector) => v_resizable("workspace-column")
-                                                .with_state(&self.column_resize)
+                                                .with_state(&self.frame.column_resize)
                                                 .child(
                                                     resizable_panel()
                                                         .flex_none()
@@ -4169,8 +4178,8 @@ impl Render for TerminalWindow {
         // nothing answers a window. The reading is taken after the frame,
         // because the group lays its slots out after the frame is built.
         let viewport = window.viewport_size();
-        if viewport != self.viewport {
-            self.viewport = viewport;
+        if viewport != self.frame.viewport {
+            self.frame.viewport = viewport;
             let entity = cx.entity();
             window.defer(cx, move |_, cx| {
                 entity.update(cx, |app, cx| app.record_panel_widths(cx));
@@ -4210,7 +4219,7 @@ impl Render for TerminalWindow {
         // is a pass-through on the ones that do not.
         div()
             .id("workspace-root")
-            .track_focus(&self.workspace_focus)
+            .track_focus(&self.frame.workspace_focus)
             .relative()
             .size_full()
             .flex()
@@ -4221,7 +4230,7 @@ impl Render for TerminalWindow {
             .child(activation_listener())
             .child(self.titlebar(window, cx))
             .child(content)
-            .child(self.tooltips.clone())
+            .child(self.frame.tooltips.clone())
             .when_some(self.toast_element(cx), |root, toasts| root.child(toasts))
             .when_some(dialog, |root, dialog| root.child(dialog))
     }
@@ -4258,7 +4267,7 @@ fn activation_listener() -> impl IntoElement {
 
 impl Drop for TerminalWindow {
     fn drop(&mut self) {
-        if !self.injected {
+        if !self.frame.injected {
             self.terminals_state.owner.stop();
         }
     }
