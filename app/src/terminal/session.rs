@@ -2470,7 +2470,10 @@ mod tests {
             }
             session.paste("-inserted-").unwrap();
             session.send_key(&press(Key::Enter)).unwrap();
-            wait_for("edited command execution", || probe.exists());
+            wait_for("edited command execution", || {
+                std::fs::read_to_string(&probe)
+                    .is_ok_and(|content| content == "before-inserted-after")
+            });
             assert_eq!(
                 std::fs::read_to_string(&probe).unwrap(),
                 "before-inserted-after"
