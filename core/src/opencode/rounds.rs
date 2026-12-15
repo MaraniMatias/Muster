@@ -193,6 +193,69 @@ impl ReviewRound {
     }
 }
 
+/// What the rounds of a review say about delivery.
+///
+/// Two questions are asked of the same rounds: which notes a delivered round has already
+/// taken, and which notes an unresolved round still holds open. The view answers both over
+/// one slice, so the window cannot answer them differently.
+///
+/// It borrows the rounds and changes nothing: a delivered round is one the service has
+/// answered for ([`RoundStatus::is_settled`]), and an unresolved one is still a question a
+/// person settles — `unknown` is not a delivery, and its notes stay open.
+pub struct ReviewDelivery<'a> {
+    rounds: &'a [ReviewRound],
+    checkout: Option<&'a str>,
+}
+
+impl<'a> ReviewDelivery<'a> {
+    /// Every round in the slice counts.
+    pub fn new(rounds: &'a [ReviewRound]) -> Self {
+        Self {
+            rounds,
+            checkout: None,
+        }
+    }
+
+    /// Only the rounds registered to this checkout count.
+    pub fn for_checkout(rounds: &'a [ReviewRound], checkout_id: &'a str) -> Self {
+        Self {
+            rounds,
+            checkout: Some(checkout_id),
+        }
+    }
+
+    /// The keys of the notes a delivered round has already taken.
+    ///
+    /// A round that is not settled is not in here: an `unknown` round may still have gone
+    /// out, so its notes are not a delivery, and the snapshot it claimed stays blocked
+    /// rather than being sent again on this app's own.
+    pub fn delivered_keys(&self) -> HashSet<String> {
+        self.rounds
+            .iter()
+            .filter(|round| self.in_scope(round) && round.status.is_settled())
+            .flat_map(ReviewRound::claimed_keys)
+            .collect()
+    }
+
+    /// The notes an unresolved round still holds open, the latest round first.
+    ///
+    /// The order is the one the window shows them in: the newest round's notes come first,
+    /// and a note that was already delivered is left out by the caller, which judges it
+    /// against the delivered keys.
+    pub fn unresolved_notes(&self) -> impl Iterator<Item = &ReviewNote> + '_ {
+        self.rounds
+            .iter()
+            .rev()
+            .filter(|round| self.in_scope(round) && !round.status.is_settled())
+            .flat_map(|round| &round.notes)
+    }
+
+    fn in_scope(&self, round: &ReviewRound) -> bool {
+        self.checkout
+            .is_none_or(|checkout| round.checkout_id == checkout)
+    }
+}
+
 /// What the store holds. Every field is required and no field is unknown, and
 /// there is no version in the file: one shape, changed in place, so the shape
 /// itself is the whole contract and a file this build cannot read is refused by

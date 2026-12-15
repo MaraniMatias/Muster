@@ -63,7 +63,7 @@ pub use observe::{
     agent_color, agent_label, elapsed_seconds, is_hex_color, match_session_title, now_millis,
     terminal_session_title, AgentAgent, AgentSession, Attention, MatchedSession,
 };
-pub use rounds::{unsent_notes, Destination, ReviewRound, RoundStatus, RoundStore};
+pub use rounds::{unsent_notes, Destination, ReviewDelivery, ReviewRound, RoundStatus, RoundStore};
 
 /// Where the service registers itself, and the name it registers under.
 const STATE_DIR_ENV: &str = "XDG_STATE_HOME";

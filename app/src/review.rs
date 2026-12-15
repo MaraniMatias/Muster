@@ -333,19 +333,11 @@ impl ReviewState {
         checkout: &str,
         rounds: &[muster_core::opencode::ReviewRound],
     ) {
-        let delivered: HashSet<_> = rounds
-            .iter()
-            .filter(|round| round.status.is_settled())
-            .flat_map(|round| round.claimed_keys())
-            .collect();
+        let delivery = muster_core::opencode::ReviewDelivery::new(rounds);
+        let delivered = delivery.delivered_keys();
         let completed = self.completed_notes.get(checkout);
         let notes = self.notes.entry(checkout.to_owned()).or_default();
-        for note in rounds
-            .iter()
-            .rev()
-            .filter(|round| !round.status.is_settled())
-            .flat_map(|round| &round.notes)
-        {
+        for note in delivery.unresolved_notes() {
             let key = review::review_note_key(note);
             if !delivered.contains(&key)
                 && !completed.is_some_and(|completed| completed.contains(&key))
@@ -619,11 +611,8 @@ impl TerminalWindow {
         rounds: &[muster_core::opencode::ReviewRound],
         cx: &mut Context<Self>,
     ) {
-        let completed = rounds
-            .iter()
-            .filter(|round| round.checkout_id == checkout && round.status.is_settled())
-            .flat_map(|round| round.claimed_keys())
-            .collect();
+        let completed =
+            muster_core::opencode::ReviewDelivery::for_checkout(rounds, checkout).delivered_keys();
         self.complete_review_notes(checkout, &completed, cx);
     }
 

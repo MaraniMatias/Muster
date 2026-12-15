@@ -2118,3 +2118,75 @@ fn an_expired_client_refuses_the_send_before_it_claims_anything() {
     );
     assert!(fixture.service.prompt_posts().is_empty());
 }
+
+/// A round carrying the notes it claimed, as the store holds one.
+fn round_with_notes(
+    checkout_id: &str,
+    id: &str,
+    status: RoundStatus,
+    notes: Vec<ReviewNote>,
+) -> ReviewRound {
+    ReviewRound {
+        id: id.into(),
+        checkout_id: checkout_id.into(),
+        session_id: SESSION.into(),
+        status,
+        marker: format!("marker-{id}"),
+        prompt: "review".into(),
+        note_ids: notes.iter().map(|note| note.id.clone()).collect(),
+        claim: notes
+            .iter()
+            .map(review_note_key)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        notes,
+        created_at: "1".into(),
+        updated_at: "1".into(),
+    }
+}
+
+/// An `unknown` round is a question a person settles, not a delivery: its notes stay open
+/// and the snapshot it claimed is settled by nobody.
+#[test]
+fn an_unknown_round_is_not_a_delivery_and_keeps_its_notes_open() {
+    let delivered_note = note("checkout-1", "note-delivered");
+    let unknown_note = note("checkout-1", "note-unknown");
+    let later_note = note("checkout-1", "note-later");
+    let rounds = [
+        round_with_notes(
+            "checkout-1",
+            "round-delivered",
+            RoundStatus::Dispatched,
+            vec![delivered_note.clone()],
+        ),
+        round_with_notes(
+            "checkout-1",
+            "round-unknown",
+            RoundStatus::Unknown,
+            vec![unknown_note.clone()],
+        ),
+        round_with_notes(
+            "checkout-1",
+            "round-later",
+            RoundStatus::Queued,
+            vec![later_note.clone()],
+        ),
+    ];
+
+    let delivery = ReviewDelivery::new(&rounds);
+    assert_eq!(
+        delivery.delivered_keys(),
+        HashSet::from([review_note_key(&delivered_note)])
+    );
+    assert!(!delivery
+        .delivered_keys()
+        .contains(&review_note_key(&unknown_note)));
+    assert_eq!(
+        delivery.unresolved_notes().collect::<Vec<_>>(),
+        vec![&later_note, &unknown_note]
+    );
+
+    let elsewhere = ReviewDelivery::for_checkout(&rounds, "checkout-2");
+    assert!(elsewhere.delivered_keys().is_empty());
+    assert_eq!(elsewhere.unresolved_notes().count(), 0);
+}
