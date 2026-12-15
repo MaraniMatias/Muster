@@ -793,6 +793,41 @@ struct RemovalCheck {
 }
 
 impl RemovalCheck {
+    /// The authorization for one removal attempt, taken from what the workspace
+    /// says now.
+    ///
+    /// The worktree it names is the one the request was made for, and the
+    /// identities are the directories' own, so a later check can tell that
+    /// they are still the same directories.
+    fn authorize(
+        navigation: &Navigation,
+        draft: &WorktreeRemovalDraft,
+        request_id: u64,
+        id: &str,
+    ) -> Result<RemovalCheck, String> {
+        let repo = navigation
+            .repos
+            .iter()
+            .find(|repo| repo.id == draft.repo_id)
+            .ok_or("This repository is no longer open.")?;
+        let checkout = repo
+            .checkouts
+            .iter()
+            .find(|checkout| checkout.id == id)
+            .ok_or("This worktree is no longer open.")?
+            .clone();
+        let canonical_path = &navigation
+            .checkout(id)
+            .ok_or("The worktree is unavailable.")?
+            .canonical_path;
+        Ok(RemovalCheck {
+            request_id,
+            root: repo.root.clone(),
+            checkout,
+            identities: RemovalCheck::identities(&repo.root, canonical_path)?,
+        })
+    }
+
     fn identities(root: &str, checkout: &str) -> Result<Vec<(u64, u64)>, String> {
         use std::os::unix::fs::MetadataExt;
         [root, checkout]
@@ -1082,6 +1117,55 @@ impl TerminalsState {
         self.terminals
             .values()
             .any(LiveTerminal::needs_close_confirmation)
+    }
+
+    /// Whether a shell of this window is working in this checkout.
+    ///
+    /// The sidebar's list of rows cannot answer it: a session may be waiting
+    /// for its shell, and a checkout keeps the sessions it was opened with
+    /// whether their terminal is still open or not.
+    fn checkout_has_activity(&self, navigation: &Navigation, checkout_id: &str) -> bool {
+        navigation
+            .checkout(checkout_id)
+            .is_some_and(|checkout| !checkout.sessions.is_empty())
+            || navigation
+                .pending
+                .values()
+                .any(|pending| pending == checkout_id)
+            || self
+                .terminals
+                .values()
+                .any(|terminal| terminal.checkout_id == checkout_id)
+    }
+
+    /// Whether a live Pi process is working in this checkout.
+    ///
+    /// The operating system's own answer, asked of every PTY this window owns.
+    /// The sidebar's list of terminals cannot answer it: a terminal may be
+    /// closed, or moved to another worktree, while the program it started keeps
+    /// running in the directory it was started in. A worktree removed under a
+    /// running Pi is a worktree somebody loses work in.
+    fn checkout_has_running_pi(&self, checkout: &Path) -> bool {
+        let Ok(processes) = self.owner.backend().pi_process_locations() else {
+            // The operating system would not say at all. Fail closed: a
+            // worktree that stays is a nuisance, and a worktree that goes
+            // under a running process is a loss.
+            return true;
+        };
+        processes.iter().any(|(_, directory)| {
+            muster_core::pi::protects_checkout(directory.as_deref(), checkout)
+        })
+    }
+}
+
+impl AgentWatch {
+    /// Whether this app has already seen an OpenCode session working in this directory.
+    ///
+    /// The record of what the last read said, and what makes an unreadable service a
+    /// refusal rather than a stale "idle": a session that was working a moment ago may
+    /// still be working now, and nothing has said otherwise.
+    fn protects_checkout(&self, checkout: &Path) -> bool {
+        self.agent.protects_directory(checkout)
     }
 }
 
@@ -2845,20 +2929,10 @@ impl TerminalWindow {
         cx.notify();
     }
 
+    /// Whether a shell of this window is working in this checkout.
     pub(crate) fn checkout_has_terminal_activity(&self, checkout_id: &str) -> bool {
-        self.navigation
-            .checkout(checkout_id)
-            .is_some_and(|checkout| !checkout.sessions.is_empty())
-            || self
-                .navigation
-                .pending
-                .values()
-                .any(|pending| pending == checkout_id)
-            || self
-                .terminals_state
-                .terminals
-                .values()
-                .any(|terminal| terminal.checkout_id == checkout_id)
+        self.terminals_state
+            .checkout_has_activity(&self.navigation, checkout_id)
     }
 
     /// Whether a live Pi process is working in this checkout.
@@ -2872,16 +2946,8 @@ impl TerminalWindow {
         let Some(checkout) = self.navigation.checkout(checkout_id) else {
             return false;
         };
-        let Ok(processes) = self.terminals_state.owner.backend().pi_process_locations() else {
-            // The operating system would not say at all. Fail closed: a
-            // worktree that stays is a nuisance, and a worktree that goes
-            // under a running process is a loss.
-            return true;
-        };
-        let checkout = Path::new(&checkout.canonical_path);
-        processes.iter().any(|(_, directory)| {
-            muster_core::pi::protects_checkout(directory.as_deref(), checkout)
-        })
+        self.terminals_state
+            .checkout_has_running_pi(Path::new(&checkout.canonical_path))
     }
 
     /// Whether an OpenCode session is working in this checkout, as the service says.
@@ -2918,8 +2984,8 @@ impl TerminalWindow {
         let Some(checkout) = self.navigation.checkout(checkout_id) else {
             return false;
         };
-        let directory = std::path::PathBuf::from(&checkout.canonical_path);
-        self.agent_watch.agent.protects_directory(&directory)
+        self.agent_watch
+            .protects_checkout(Path::new(&checkout.canonical_path))
     }
 
     /// Follow the task name into the branch, until the person takes the branch
@@ -3406,31 +3472,7 @@ impl TerminalWindow {
                 .as_ref()
                 .filter(|draft| draft.request_id == request_id && draft.checkout_id == id)
                 .ok_or("The removal request is no longer current.")?;
-            let repo = self
-                .navigation
-                .repos
-                .iter()
-                .find(|repo| repo.id == draft.repo_id)
-                .ok_or("This repository is no longer open.")?;
-            let checkout = repo
-                .checkouts
-                .iter()
-                .find(|checkout| checkout.id == id)
-                .ok_or("This worktree is no longer open.")?
-                .clone();
-            let check = RemovalCheck {
-                request_id,
-                root: repo.root.clone(),
-                checkout,
-                identities: RemovalCheck::identities(
-                    &repo.root,
-                    &self
-                        .navigation
-                        .checkout(id)
-                        .ok_or("The worktree is unavailable.")?
-                        .canonical_path,
-                )?,
-            };
+            let check = RemovalCheck::authorize(&self.navigation, draft, request_id, id)?;
             Ok(check)
         })();
         match result {
