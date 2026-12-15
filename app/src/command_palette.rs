@@ -20,21 +20,33 @@ pub(crate) struct OpenPalette {
     scan: Option<files::Scan>,
 }
 
-#[derive(Clone, Copy)]
-enum PaletteAction {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PaletteAction {
     Settings,
     TogglePanels,
     NewTerminal,
     FocusTerminal,
     FindFiles,
+    OpenDirectory,
+    OpenChanges,
+    NewWorktree,
+    CloseTerminal,
+    ExportReview,
+    SendReview,
 }
 
-const ACTIONS: [(PaletteAction, &str); 5] = [
+const ACTIONS: &[(PaletteAction, &str)] = &[
     (PaletteAction::Settings, "Settings"),
     (PaletteAction::TogglePanels, "Toggle panels"),
     (PaletteAction::NewTerminal, "New terminal"),
     (PaletteAction::FocusTerminal, "Focus terminal"),
     (PaletteAction::FindFiles, "Find files…"),
+    (PaletteAction::OpenDirectory, "Open directory…"),
+    (PaletteAction::OpenChanges, "Open all changes"),
+    (PaletteAction::NewWorktree, "New worktree…"),
+    (PaletteAction::CloseTerminal, "Close terminal"),
+    (PaletteAction::ExportReview, "Export review as Markdown"),
+    (PaletteAction::SendReview, "Send review to OpenCode"),
 ];
 
 fn new_terminal_checkout(app: &TerminalWindow) -> Option<&str> {
@@ -83,17 +95,102 @@ fn terminal_is_visible(app: &TerminalWindow) -> bool {
     !diff_is_visible && !document_is_visible
 }
 
-fn available_actions(app: &TerminalWindow) -> Vec<(PaletteAction, &'static str)> {
-    ACTIONS
-        .iter()
-        .copied()
-        .filter(|(action, _)| match action {
-            PaletteAction::Settings | PaletteAction::TogglePanels => true,
-            PaletteAction::NewTerminal => new_terminal_checkout(app).is_some(),
-            PaletteAction::FocusTerminal => terminal_is_visible(app),
-            PaletteAction::FindFiles => files::active_source(app).is_some(),
-        })
-        .collect()
+impl PaletteAction {
+    // Bind contextual commands to the item shown when the palette opened.
+    // A terminal can exit or the active checkout can change while searching.
+    fn target(self, app: &TerminalWindow) -> Option<&str> {
+        if app.interaction.opening || app.interaction.closing {
+            return None;
+        }
+        let git_source = || {
+            files::active_source(app)
+                .filter(|(repo, _)| repo.kind == muster_core::workspace::RepoKind::Git)
+        };
+        match self {
+            Self::Settings | Self::TogglePanels => Some(""),
+            Self::OpenDirectory => (!app.frame.injected).then_some(""),
+            Self::NewTerminal => new_terminal_checkout(app),
+            Self::FocusTerminal | Self::CloseTerminal => {
+                let id = app.navigation.active_session.as_deref()?;
+                if self == Self::CloseTerminal
+                    && (app.frame.injected || app.interaction.closing_sessions.contains(id))
+                {
+                    return None;
+                }
+                terminal_is_visible(app).then_some(id)
+            }
+            Self::FindFiles => Some(&files::active_source(app)?.1.id),
+            Self::OpenChanges => Some(&git_source()?.1.id),
+            Self::NewWorktree => {
+                let (repo, _) = git_source()?;
+                repo.checkouts
+                    .iter()
+                    .any(|c| c.is_primary && !c.is_missing)
+                    .then_some(&repo.id)
+            }
+            Self::ExportReview | Self::SendReview => {
+                let (_, checkout) = git_source()?;
+                let review = &app.review;
+                if app.diff_pane.open_diff.as_ref()?.0 != checkout.id
+                    || review.notes_for(&checkout.id, None) == 0
+                    || review.exporting
+                    || review.destination_busy
+                    || review.opencode_loading
+                {
+                    return None;
+                }
+                if self == Self::SendReview
+                    && (!review.opencode_selected()
+                        || !crate::review::can_start_opencode_round(&review.opencode_rounds))
+                {
+                    return None;
+                }
+                Some(&checkout.id)
+            }
+        }
+    }
+
+    fn run(
+        self,
+        app: &mut TerminalWindow,
+        target: &str,
+        window: &mut Window,
+        cx: &mut Context<TerminalWindow>,
+    ) {
+        match self {
+            Self::Settings => app.open_settings(window, cx),
+            Self::TogglePanels => app.toggle_panels(window, cx),
+            Self::NewTerminal => app.request_terminal(target, window, cx),
+            Self::FocusTerminal => {
+                app.focus_terminal(window, cx);
+                cx.notify();
+            }
+            Self::FindFiles => {
+                if let Some((repo, checkout)) = files::active_source(app) {
+                    files::open(app, repo.clone(), checkout.clone(), window, cx);
+                }
+            }
+            Self::OpenDirectory => app.choose_directory(window, cx),
+            Self::OpenChanges => app.request_open_changes(target, None, window, cx),
+            Self::NewWorktree => app.open_worktree_dialog(target, window, cx),
+            Self::CloseTerminal => app.request_close_terminal(target, window, cx),
+            Self::ExportReview => app.export_review(window, cx),
+            Self::SendReview => app.send_review_to_opencode(window, cx),
+        }
+    }
+
+    pub(crate) fn run_shortcut(
+        self,
+        app: &mut TerminalWindow,
+        window: &mut Window,
+        cx: &mut Context<TerminalWindow>,
+    ) -> bool {
+        let Some(target) = self.target(app).map(str::to_owned) else {
+            return false;
+        };
+        self.run(app, &target, window, cx);
+        true
+    }
 }
 
 fn dismiss(
@@ -120,7 +217,12 @@ pub(crate) fn open(
     window: &mut Window,
     cx: &mut Context<TerminalWindow>,
 ) {
-    let actions = Rc::new(available_actions(app));
+    let actions = Rc::new(
+        ACTIONS
+            .iter()
+            .filter_map(|&(action, label)| Some((action, label, action.target(app)?.to_owned())))
+            .collect::<Vec<_>>(),
+    );
     let state = cx.new(|cx| CommandState::new(window, cx));
     let id = state.entity_id();
     let view = cx.weak_entity();
@@ -133,48 +235,15 @@ pub(crate) fn open(
             .items(
                 actions
                     .iter()
-                    .map(|&(_, label)| CommandItem::new().label(label)),
+                    .map(|&(_, label, _)| CommandItem::new().label(label)),
             )
             .on_confirm(move |index, window, cx| {
-                let Some(&(action, _)) = actions.get(index.row) else {
+                let Some((action, _, target)) = actions.get(index.row) else {
                     return;
                 };
                 let _ = view.update(cx, |app, cx| {
-                    if let PaletteAction::FindFiles = action {
-                        if let Some((repo, checkout)) = files::active_source(app) {
-                            let (repo, checkout) = (repo.clone(), checkout.clone());
-                            if dismiss(app, id, window, cx) {
-                                files::open(app, repo, checkout, window, cx);
-                            }
-                        }
-                        return;
-                    }
-                    let checkout = match action {
-                        PaletteAction::NewTerminal => {
-                            let Some(checkout) = new_terminal_checkout(app) else {
-                                return;
-                            };
-                            Some(checkout.to_owned())
-                        }
-                        PaletteAction::FocusTerminal if !terminal_is_visible(app) => return,
-                        _ => None,
-                    };
-                    if !dismiss(app, id, window, cx) {
-                        return;
-                    }
-                    match action {
-                        PaletteAction::Settings => app.open_settings(window, cx),
-                        PaletteAction::TogglePanels => app.toggle_panels(window, cx),
-                        PaletteAction::NewTerminal => {
-                            if let Some(checkout) = checkout {
-                                app.request_terminal(&checkout, window, cx);
-                            }
-                        }
-                        PaletteAction::FocusTerminal => {
-                            app.focus_terminal(window, cx);
-                            cx.notify();
-                        }
-                        PaletteAction::FindFiles => unreachable!("handled before dismissal"),
+                    if action.target(app) == Some(target.as_str()) && dismiss(app, id, window, cx) {
+                        action.run(app, target, window, cx);
                     }
                 });
             })

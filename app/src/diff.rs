@@ -2107,13 +2107,7 @@ impl TerminalWindow {
         let include_outdated = self.review.include_outdated;
         let destination_busy = self.review.destination_busy;
         let opencode_loading = self.review.opencode_loading;
-        let opencode_selected = matches!(
-            self.review.destination,
-            Some(
-                muster_core::opencode::Destination::Opencode { .. }
-                    | muster_core::opencode::Destination::OpencodeNew
-            )
-        );
+        let opencode_selected = self.review.opencode_selected();
         let destination_error = opencode_selected
             .then(|| self.review.destination_error.clone())
             .flatten();

@@ -5679,10 +5679,63 @@ fn shortcuts_respect_platform_and_keyboard_layout() {
         shortcut(&parse(&format!("{prefix}-n"))),
         Some(Shortcut::Terminal)
     );
+    use crate::command_palette::PaletteAction;
+    for (key, action) in [
+        ("o", PaletteAction::OpenDirectory),
+        ("g", PaletteAction::OpenChanges),
+        ("t", PaletteAction::NewWorktree),
+    ] {
+        assert_eq!(
+            shortcut(&parse(&format!("{prefix}-shift-{key}"))),
+            Some(Shortcut::Command(action))
+        );
+        assert_eq!(shortcut(&parse(&format!("{prefix}-{key}"))), None);
+    }
     for suffix in ["7", "t", "alt-n"] {
         assert_eq!(shortcut(&parse(&format!("{prefix}-{suffix}"))), None);
     }
     assert_eq!(shortcut(&parse("escape")), None);
+}
+
+#[gpui_kit::test]
+fn command_palette_opens_all_changes_and_blocks_shortcuts_while_searching(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    let prefix = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    cx.update_window(fixture.handle, |_, window, cx| {
+        let focus = fixture.view.read(cx).frame.workspace_focus.clone();
+        focus.focus(window, cx);
+        window.render_frame(cx);
+        window.press(&format!("{prefix}-shift-p"), cx);
+    })
+    .unwrap();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.has_active_dialog(cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.press(&format!("{prefix}-shift-t"), cx);
+        assert!(fixture.view.read(cx).dialogs.worktree.is_none());
+        assert!(window.has_active_dialog(cx));
+        window.input("open all changes", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    fixture.view.read_with(cx, |app, _| {
+        assert!(app.dialogs.command_palette.is_none());
+        assert_eq!(
+            app.diff_pane.open_diff,
+            Some((fixture.checkout.clone(), None))
+        );
+    });
 }
 
 #[gpui_kit::test]

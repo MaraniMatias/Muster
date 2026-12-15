@@ -3895,7 +3895,7 @@ impl TerminalWindow {
         let Some(shortcut) = shortcut(&event.keystroke) else {
             return;
         };
-        if shortcut == Shortcut::CommandPalette {
+        if let Shortcut::CommandPalette | Shortcut::Command(_) = shortcut {
             if !self.interaction.opening
                 && !self.interaction.closing
                 && !dialog_open
@@ -3915,7 +3915,13 @@ impl TerminalWindow {
                 && !window.has_active_dialog(cx)
                 && !window.has_active_sheet(cx)
             {
-                crate::command_palette::open(self, window, cx);
+                if let Shortcut::Command(action) = shortcut {
+                    if !action.run_shortcut(self, window, cx) {
+                        return;
+                    }
+                } else {
+                    crate::command_palette::open(self, window, cx);
+                }
                 cx.stop_propagation();
             }
             return;
@@ -3955,7 +3961,7 @@ impl TerminalWindow {
                     self.request_terminal(&id, window, cx);
                 }
             }
-            Shortcut::FocusTerminal | Shortcut::CommandPalette => {
+            Shortcut::FocusTerminal | Shortcut::CommandPalette | Shortcut::Command(_) => {
                 unreachable!("handled before the workspace shortcuts")
             }
         }
@@ -4336,6 +4342,7 @@ enum Shortcut {
     Terminal,
     FocusTerminal,
     CommandPalette,
+    Command(crate::command_palette::PaletteAction),
 }
 fn shortcut(key: &gpui_kit::Keystroke) -> Option<Shortcut> {
     let expected_modifiers = gpui_kit::Modifiers {
@@ -4344,8 +4351,15 @@ fn shortcut(key: &gpui_kit::Keystroke) -> Option<Shortcut> {
         platform: cfg!(target_os = "macos"),
         ..Default::default()
     };
-    if key.key.eq_ignore_ascii_case("p") && key.modifiers == expected_modifiers {
-        return Some(Shortcut::CommandPalette);
+    if key.modifiers == expected_modifiers {
+        use crate::command_palette::PaletteAction;
+        match key.key.to_ascii_lowercase().as_str() {
+            "p" => return Some(Shortcut::CommandPalette),
+            "o" => return Some(Shortcut::Command(PaletteAction::OpenDirectory)),
+            "g" => return Some(Shortcut::Command(PaletteAction::OpenChanges)),
+            "t" => return Some(Shortcut::Command(PaletteAction::NewWorktree)),
+            _ => {}
+        }
     }
     let app_modifier = if cfg!(target_os = "macos") {
         key.modifiers.platform && !key.modifiers.control

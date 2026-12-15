@@ -281,6 +281,14 @@ pub(crate) fn can_start_opencode_round(rounds: &[muster_core::opencode::ReviewRo
 }
 
 impl ReviewState {
+    pub(crate) fn opencode_selected(&self) -> bool {
+        use muster_core::opencode::Destination;
+        matches!(
+            self.destination,
+            Some(Destination::Opencode { .. } | Destination::OpencodeNew)
+        )
+    }
+
     /// Finish only the snapshots that actually left the window, not edits made
     /// while the export or send was in flight. Returns whether their mark went too.
     fn complete_notes(&mut self, checkout: &str, completed: &HashSet<String>) -> bool {

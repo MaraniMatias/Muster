@@ -71,6 +71,17 @@ Muster is a workspace and review companion, not a full IDE or a GitHub or GitLab
 
 Open **Settings** to adjust terminal and editor sizes, terminal behavior, and review export options. The app uses a dark appearance. Changes to terminal and editor sizes require a restart.
 
+### Keyboard shortcuts
+
+Use **Cmd+Shift** on macOS or **Ctrl+Shift** on Linux with these keys:
+
+- **P** opens the command palette. Search for an action and press Enter.
+- **O** opens the directory picker.
+- **G** shows all changes in the active Git checkout.
+- **T** opens the new worktree dialog for the active repository.
+
+The palette also lets you close the visible terminal, export a review as Markdown, or send it to OpenCode when selected as the destination. Only available commands appear.
+
 ## Your work and local data
 
 Muster keeps workspace settings, delivered OpenCode review rounds, and preferences locally under `~/.muster`. Review exports are saved to the location you choose. Muster has no telemetry.
