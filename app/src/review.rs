@@ -428,7 +428,7 @@ pub(crate) fn opencode_round_state(status: muster_core::opencode::RoundStatus) -
         RoundStatus::Queued => "queued",
         RoundStatus::Dispatching => "sending",
         // The one state that has to say itself: Muster will not resend it on its own.
-        RoundStatus::Unknown => "not delivered, and Muster will not send it again",
+        RoundStatus::Unknown => "delivery unconfirmed · no automatic retry",
         RoundStatus::Dispatched => "delivered",
         RoundStatus::Acked => "finished",
     }
@@ -1457,8 +1457,7 @@ impl TerminalWindow {
             .filter(|note| self.review.include_outdated || !note.outdated)
             .collect::<Vec<_>>();
         if notes.is_empty() {
-            self.review.destination_error =
-                Some("There are no review notes to send: every note here was already sent.".into());
+            self.review.destination_error = Some("No review notes are available to send.".into());
             cx.notify();
             return None;
         }
@@ -2710,7 +2709,8 @@ mod tests {
 
         assert_eq!(opencode_round_state(RoundStatus::Dispatching), "sending");
         let blocked = opencode_round_state(RoundStatus::Unknown);
-        assert!(blocked.contains("will not send it again"), "{blocked}");
+        assert!(blocked.contains("delivery unconfirmed"), "{blocked}");
+        assert!(blocked.contains("no automatic retry"), "{blocked}");
         assert_ne!(blocked, opencode_round_state(RoundStatus::Dispatched));
         assert_ne!(blocked, "sending");
     }
