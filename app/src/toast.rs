@@ -39,6 +39,7 @@ impl Level {
 struct Toast {
     id: u64,
     generation: u64,
+    occurrences: u64,
     level: Level,
     message: String,
 }
@@ -50,19 +51,30 @@ pub(crate) struct ToastStack {
 }
 
 impl ToastStack {
-    fn push(&mut self, message: String, level: Level) -> (u64, u64) {
+    /// Return a timer token only when a new expiration is needed.
+    fn push(&mut self, message: String, level: Level) -> Option<(u64, u64)> {
+        if level == Level::Error
+            && let Some(error) = self
+                .items
+                .iter_mut()
+                .find(|t| t.level == level && t.message == message)
+        {
+            error.occurrences += 1;
+            return None;
+        }
         if let Some(newest) = self.items.last_mut()
             && newest.message == message
             && newest.level == level
         {
             newest.generation += 1;
-            return (newest.id, newest.generation);
+            return Some((newest.id, newest.generation));
         }
 
         self.next_id += 1;
         let toast = Toast {
             id: self.next_id,
             generation: 0,
+            occurrences: 1,
             level,
             message,
         };
@@ -71,7 +83,7 @@ impl ToastStack {
         if self.items.len() > MAX_TOASTS {
             self.items.remove(0);
         }
-        (id, 0)
+        Some((id, 0))
     }
 
     #[cfg(test)]
@@ -126,7 +138,10 @@ impl TerminalWindow {
     }
 
     fn push_toast(&mut self, message: String, level: Level, cx: &mut Context<Self>) {
-        let (id, generation) = self.interaction.toasts.push(message, level);
+        let Some((id, generation)) = self.interaction.toasts.push(message, level) else {
+            cx.notify();
+            return;
+        };
         let lifetime = level.lifetime();
         let weak = cx.weak_entity();
         cx.spawn(async move |_, cx| {
@@ -167,7 +182,11 @@ impl TerminalWindow {
                 .gap(px(6.))
                 .children(self.interaction.toasts.items.iter().map(|toast| {
                     let id = toast.id;
-                    let message = toast.message.clone();
+                    let message = if toast.occurrences > 1 {
+                        format!("{} ×{}", toast.message, toast.occurrences)
+                    } else {
+                        toast.message.clone()
+                    };
                     let label = toast.level.label();
                     let ink = match toast.level {
                         Level::Error => roles.status.danger,
@@ -228,12 +247,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_stack_caps_at_three_and_only_restarts_the_newest_duplicate() {
+    fn repeated_errors_keep_the_original_expiration_even_with_an_intervening_message() {
         let mut stack = ToastStack::default();
-        let first = stack.push("one".into(), Level::Error);
+        let (id, generation) = stack.push("error".into(), Level::Error).unwrap();
+        assert_eq!(stack.push("error".into(), Level::Error), None);
+        stack.push("other".into(), Level::Info);
+        assert_eq!(stack.push("error".into(), Level::Error), None);
+        assert_eq!(stack.items[0].occurrences, 3);
+        assert!(stack.expire(id, generation));
+        assert_eq!(stack.latest_error(), None);
+        assert_eq!(stack.latest_info(), Some("other"));
+    }
+
+    #[test]
+    fn a_stack_caps_at_three_and_restarts_the_newest_info_duplicate() {
+        let mut stack = ToastStack::default();
+        let first = stack.push("one".into(), Level::Error).unwrap();
         stack.push("two".into(), Level::Info);
-        let third = stack.push("three".into(), Level::Info);
-        let restarted = stack.push("three".into(), Level::Info);
+        let third = stack.push("three".into(), Level::Info).unwrap();
+        let restarted = stack.push("three".into(), Level::Info).unwrap();
         assert_eq!(restarted, (third.0, third.1 + 1));
         assert_eq!(stack.items.len(), 3);
         stack.push("four".into(), Level::Error);
