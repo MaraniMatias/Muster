@@ -33,10 +33,11 @@ The original report below is unchanged. Its 39 finding IDs are tracked here agai
 - **R-1 / R-2 / R-4 — Verify performance.** Maintenance skips unchanged repaints (`065a2b1`); inactive worktrees are counted once a minute rather than every ten seconds (`58e36dc`). Measure CPU and disk use; performance checks are still missing from CI.
 - **T-2 — Partial.** Two session tests wait for readable output (`8008a88`, `f251328`). Other timing-sensitive tests have not been reassessed.
 - **S-2 — Manual remediation.** Startup rejects unsafe permissions and explains the fix (`87a622c`). It does not change permissions automatically.
-- **D-1 — Open.** Review vendor maintenance costs. See the shutdown findings above for E-2.
 - **S-4 / T-4 / U-3 / L-1 / L-2 — Product decisions.** Notarization, platform coverage, localization, distribution and updates, and the initial home workdir remain unchanged.
 
 ### Implemented or clarified
+
+- **D-1:** The [vendor maintenance guide](../vendor/README.md) lists all six dependencies, their patches, hash checks and criteria for returning to upstream. No dependency was replaced.
 
 - **S-3:** The Format tooltip names `prettierd` and `prettier` and explains that they come from PATH outside the checkout. Regression coverage includes directory and executable symlinks back into the checkout. The user still needs to trust their PATH.
 - **C-2:** The first-line drift anchor is intentional. Delivery keys cover the full captured range (`3f38f59`).
