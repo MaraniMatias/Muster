@@ -812,6 +812,52 @@ impl RemovalCheck {
     }
 }
 
+impl FilesPanel {
+    fn prune_checkout_caches(
+        &mut self,
+        navigation: &Navigation,
+        scope: CountScope,
+        work: &[CountWork],
+    ) {
+        if scope == CountScope::All {
+            self.diff_totals
+                .retain(|id, _| work.iter().any(|(checkout_id, ..)| checkout_id == id));
+        }
+        let present = |id: &String| navigation.checkout(id).is_some();
+        self.git_status.retain(|id, _| present(id));
+        self.status_index.retain(|id, _| present(id));
+        self.git_status_errors.retain(|id, _| present(id));
+        self.git_status_request.retain(|id, _| present(id));
+    }
+
+    fn update_diff_totals(
+        &mut self,
+        navigation: &Navigation,
+        totals: Vec<(String, String, Result<DiffTotals, String>)>,
+    ) -> bool {
+        let mut changed = false;
+        for (id, path, total) in totals {
+            let is_current = !navigation.archived.contains(&id)
+                && navigation
+                    .checkout(&id)
+                    .is_some_and(|checkout| !checkout.is_missing && checkout.path == path);
+            if !is_current {
+                continue;
+            }
+            match total {
+                Ok(total) => {
+                    changed |= self.diff_totals.insert(id, total) != Some(total);
+                }
+                Err(error) => {
+                    log::debug!("muster: {path}: {error}");
+                    changed |= self.diff_totals.remove(&id).is_some();
+                }
+            }
+        }
+        changed
+    }
+}
+
 impl LiveTerminal {
     fn needs_close_confirmation(&self) -> bool {
         let status = self.shell.session.status();
@@ -2074,20 +2120,8 @@ impl TerminalWindow {
             return;
         }
         let work = self.diff_checkout_work(scope);
-        if scope == CountScope::All {
-            self.files_panel
-                .diff_totals
-                .retain(|id, _| work.iter().any(|(checkout_id, ..)| checkout_id == id));
-        }
-        let present = |id: &String| self.navigation.checkout(id).is_some();
-        self.files_panel.git_status.retain(|id, _| present(id));
-        self.files_panel.status_index.retain(|id, _| present(id));
         self.files_panel
-            .git_status_errors
-            .retain(|id, _| present(id));
-        self.files_panel
-            .git_status_request
-            .retain(|id, _| present(id));
+            .prune_checkout_caches(&self.navigation, scope, &work);
         if self.files_panel.diff_refresh_running {
             self.files_panel.diff_refresh_again = true;
             return;
@@ -2181,26 +2215,9 @@ impl TerminalWindow {
         {
             return;
         }
-        let mut changed = false;
-        for (id, path, total) in totals {
-            let is_current = !self.navigation.archived.contains(&id)
-                && self
-                    .navigation
-                    .checkout(&id)
-                    .is_some_and(|checkout| !checkout.is_missing && checkout.path == path);
-            if !is_current {
-                continue;
-            }
-            match total {
-                Ok(total) => {
-                    changed |= self.files_panel.diff_totals.insert(id, total) != Some(total);
-                }
-                Err(error) => {
-                    log::debug!("muster: {path}: {error}");
-                    changed |= self.files_panel.diff_totals.remove(&id).is_some();
-                }
-            }
-        }
+        let changed = self
+            .files_panel
+            .update_diff_totals(&self.navigation, totals);
         if changed && self.frame.visible {
             cx.notify();
         }
