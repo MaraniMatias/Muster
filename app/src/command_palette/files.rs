@@ -34,11 +34,11 @@ impl Drop for Scan {
 }
 
 pub(super) fn active_source(app: &TerminalWindow) -> Option<(&Repo, &Checkout)> {
-    if app.opening || app.closing {
+    if app.interaction.opening || app.interaction.closing {
         return None;
     }
     let id = app.navigation.active_checkout.as_deref()?;
-    if app.navigation.archived.contains(id) || app.removing_checkouts.contains(id) {
+    if app.navigation.archived.contains(id) || app.interaction.removing_checkouts.contains(id) {
         return None;
     }
     app.navigation.repos.iter().find_map(|repo| {

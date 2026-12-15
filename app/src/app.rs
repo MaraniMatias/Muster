@@ -648,12 +648,27 @@ pub(crate) struct DiffPane {
     pub(crate) pending_row_choice: Option<crate::diff::RowChoice>,
 }
 
+pub(crate) struct Interaction {
+    pub(crate) toasts: crate::toast::ToastStack,
+    pub(crate) opening: bool,
+    pub(crate) open_repo_menu: Option<String>,
+    /// Which crumb's menu is open, so opening one crumb closes the others.
+    pub(crate) open_crumb: Option<Crumb>,
+    pub(crate) closing: bool,
+    pub(crate) closing_sessions: std::collections::HashSet<String>,
+    pub(crate) removing_checkouts: HashSet<String>,
+    pub(crate) editing: Option<Rename>,
+    pub(crate) sidebar_drag: Option<SidebarDrag>,
+    pub(crate) suppress_sidebar_click: bool,
+}
+
 pub struct TerminalWindow {
     pub(crate) navigation: Navigation,
     pub(crate) document_pane: DocumentPane,
     pub(crate) terminals_state: TerminalsState,
     pub(crate) files_panel: FilesPanel,
     pub(crate) diff_pane: DiffPane,
+    pub(crate) interaction: Interaction,
     /// The view the centre pane was last on, kept when the pane leaves it.
     ///
     /// The sidebar draws it as a row, so the panel says which file the pane
@@ -686,14 +701,6 @@ pub struct TerminalWindow {
     /// Why the panel has nowhere to write, when that is what stopped it opening.
     pub(crate) settings_error: Option<String>,
     pub(crate) command_palette: Option<crate::command_palette::OpenPalette>,
-    pub(crate) toasts: crate::toast::ToastStack,
-    pub(crate) opening: bool,
-    pub(crate) open_repo_menu: Option<String>,
-    /// Which crumb's menu is open, so opening one crumb closes the others.
-    pub(crate) open_crumb: Option<Crumb>,
-    pub(crate) closing: bool,
-    pub(crate) closing_sessions: std::collections::HashSet<String>,
-    pub(crate) removing_checkouts: HashSet<String>,
     pub(crate) membership_revision: u64,
     /// What the person last said this window should show.
     ///
@@ -703,9 +710,6 @@ pub struct TerminalWindow {
     /// where this moves, and a decision made from a late answer is dropped when
     /// this no longer carries it.
     pub(crate) view_intent: u64,
-    pub(crate) editing: Option<Rename>,
-    pub(crate) sidebar_drag: Option<SidebarDrag>,
-    pub(crate) suppress_sidebar_click: bool,
     pub(crate) resize: Entity<ResizableState>,
     /// The horizontal group of the one-column layout: the column that holds
     /// the sidebar and the Files panel, and the body beside it.
@@ -885,18 +889,20 @@ impl TerminalWindow {
             worktree: None,
             worktree_removal: None,
             open_directory: None,
-            toasts: crate::toast::ToastStack::default(),
-            opening: false,
-            open_repo_menu: None,
-            open_crumb: None,
-            closing: false,
-            closing_sessions: Default::default(),
-            removing_checkouts: Default::default(),
+            interaction: Interaction {
+                toasts: crate::toast::ToastStack::default(),
+                opening: false,
+                open_repo_menu: None,
+                open_crumb: None,
+                closing: false,
+                closing_sessions: Default::default(),
+                removing_checkouts: Default::default(),
+                editing: None,
+                sidebar_drag: None,
+                suppress_sidebar_click: false,
+            },
             membership_revision: 0,
             view_intent: 0,
-            editing: None,
-            sidebar_drag: None,
-            suppress_sidebar_click: false,
             resize: cx.new(|_| ResizableState::default()),
             merged_resize: cx.new(|_| ResizableState::default()),
             column_resize: cx.new(|_| ResizableState::default()),
@@ -961,7 +967,7 @@ impl TerminalWindow {
         });
         app.observe_visibility(window, cx);
         app.observe_window_geometry(window, cx);
-        app.opening = true;
+        app.interaction.opening = true;
         let cwd = working_directory();
         let worker = cx
             .background_executor()
@@ -969,7 +975,7 @@ impl TerminalWindow {
         cx.spawn_in(window, async move |view, cx| {
             let loaded = worker.await;
             let _ = view.update_in(cx, |app, window, cx| {
-                app.opening = false;
+                app.interaction.opening = false;
                 if let Some(error) = loaded.errors.first().cloned() {
                     app.push_error(error, cx);
                 }
@@ -1353,10 +1359,10 @@ impl TerminalWindow {
         checkout_id: &str,
         cx: &mut Context<Self>,
     ) -> Option<TerminalRequest> {
-        if self.closing {
+        if self.interaction.closing {
             return None;
         }
-        if self.removing_checkouts.contains(checkout_id) {
+        if self.interaction.removing_checkouts.contains(checkout_id) {
             self.push_error(
                 "This worktree is being removed. Wait before opening a terminal.",
                 cx,
@@ -1448,7 +1454,7 @@ impl TerminalWindow {
                 match result {
                     Ok(shell) => {
                         let terminal_checkout_id = checkout_id.clone();
-                        let accepted = !app.closing
+                        let accepted = !app.interaction.closing
                             && app.navigation.add_session(
                                 Session {
                                     id: id.clone(),
@@ -1573,10 +1579,10 @@ impl TerminalWindow {
     /// asked for instead, so that adding a directory is never a button that
     /// does nothing.
     pub(crate) fn choose_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.opening || self.closing {
+        if self.interaction.opening || self.interaction.closing {
             return;
         }
-        self.opening = true;
+        self.interaction.opening = true;
         let revision = self.navigation.revision;
         let prompt = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -1598,8 +1604,8 @@ impl TerminalWindow {
                 Err(error) => Err(error.to_string()),
             };
             let _ = view.update_in(cx, |app, window, cx| {
-                app.opening = false;
-                if !app.closing {
+                app.interaction.opening = false;
+                if !app.interaction.closing {
                     match result {
                         Ok(Some(opened)) => {
                             app.merge_opened_directory(opened, revision, window, cx)
@@ -1626,7 +1632,7 @@ impl TerminalWindow {
     /// portal, which is a service the desktop session may not run: without
     /// this, adding a directory would be a button that does nothing at all.
     pub(crate) fn open_directory_fallback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open_directory.is_some() || self.closing {
+        if self.open_directory.is_some() || self.interaction.closing {
             return;
         }
         let path = cx.new(|cx| {
@@ -1681,7 +1687,7 @@ impl TerminalWindow {
                 match result {
                     Ok(opened) => {
                         app.open_directory = None;
-                        if !app.closing {
+                        if !app.interaction.closing {
                             app.merge_opened_directory(opened, revision, window, cx);
                         }
                     }
@@ -1785,7 +1791,7 @@ impl TerminalWindow {
                         } else {
                             Vec::new()
                         },
-                        app.closing,
+                        app.interaction.closing,
                     )
                 }) else {
                     return;
@@ -1833,7 +1839,7 @@ impl TerminalWindow {
                 }
                 if view
                     .update(cx, |app, cx| {
-                        if app.closing || app.membership_revision != epoch {
+                        if app.interaction.closing || app.membership_revision != epoch {
                             return false;
                         }
                         let previous = app.diff_checkout_paths();
@@ -1902,7 +1908,7 @@ impl TerminalWindow {
     /// sweep, and a pass whose result would describe a membership this window
     /// has since left is dropped by [`Self::apply_diff_totals`].
     pub(crate) fn refresh_diff_totals(&mut self, cx: &mut Context<Self>) {
-        if self.closing {
+        if self.interaction.closing {
             return;
         }
         let work = self.diff_checkout_work();
@@ -1997,7 +2003,7 @@ impl TerminalWindow {
         totals: Vec<(String, String, Result<DiffTotals, String>)>,
         cx: &mut Context<Self>,
     ) {
-        if self.closing
+        if self.interaction.closing
             || self.membership_revision != revision
             || self.diff_pane.diff_origin != origin
         {
@@ -2031,7 +2037,7 @@ impl TerminalWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.closing_sessions.contains(id) || self.closing {
+        if self.interaction.closing_sessions.contains(id) || self.interaction.closing {
             return;
         }
         let Some(terminal) = self.terminals_state.terminals.get(id) else {
@@ -2071,7 +2077,7 @@ impl TerminalWindow {
     /// Asked from the window's tick, so a shell that exited while the window was
     /// behind something else is noticed without anybody looking for it.
     fn close_exited_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.closing {
+        if self.interaction.closing {
             return;
         }
         let exited: Vec<String> = self
@@ -2079,7 +2085,7 @@ impl TerminalWindow {
             .terminals
             .iter()
             .filter(|(id, terminal)| {
-                !self.closing_sessions.contains(*id)
+                !self.interaction.closing_sessions.contains(*id)
                     && matches!(
                         terminal.shell.session.status().shell,
                         ShellState::Exited { .. }
@@ -2093,7 +2099,7 @@ impl TerminalWindow {
     }
 
     fn close_terminal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.closing_sessions.insert(id.into()) {
+        if !self.interaction.closing_sessions.insert(id.into()) {
             return;
         }
         let owner = self.terminals_state.owner.clone();
@@ -2105,7 +2111,7 @@ impl TerminalWindow {
         cx.spawn_in(window, async move |view, cx| {
             let result = worker.await;
             let _ = view.update_in(cx, |app, window, cx| {
-                app.closing_sessions.remove(&id);
+                app.interaction.closing_sessions.remove(&id);
                 match result {
                     Ok(()) => {
                         app.terminals_state.terminals.remove(&id);
@@ -2150,7 +2156,7 @@ impl TerminalWindow {
             );
             return;
         }
-        if self.closing {
+        if self.interaction.closing {
             return;
         }
         let busy = self.terminals_state.terminals.values().any(|terminal| {
@@ -2204,10 +2210,10 @@ impl TerminalWindow {
     }
 
     fn finish_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.closing {
+        if self.interaction.closing {
             return;
         }
-        self.closing = true;
+        self.interaction.closing = true;
         self.persist();
         // The pictures this window was showing go with it: the application
         // keeps a decoded picture until it is told otherwise, and a window that
@@ -2244,7 +2250,7 @@ impl TerminalWindow {
                 app.commit_rename(window, cx);
             }
         });
-        self.editing = Some(Rename {
+        self.interaction.editing = Some(Rename {
             id,
             input,
             _subscription: subscription,
@@ -2253,7 +2259,7 @@ impl TerminalWindow {
     }
 
     fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(edit) = self.editing.take() else {
+        let Some(edit) = self.interaction.editing.take() else {
             return;
         };
         let name = edit.input.read(cx).value();
@@ -2278,7 +2284,7 @@ impl TerminalWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.closing || self.worktree.is_some() || self.worktree_removal.is_some() {
+        if self.interaction.closing || self.worktree.is_some() || self.worktree_removal.is_some() {
             return;
         }
         let Some(repo) = self
@@ -2433,7 +2439,7 @@ impl TerminalWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.closing || self.worktree.is_some() || self.worktree_removal.is_some() {
+        if self.interaction.closing || self.worktree.is_some() || self.worktree_removal.is_some() {
             return;
         }
         let Some(repo) = self
@@ -2685,7 +2691,7 @@ impl TerminalWindow {
             return false;
         };
         let source = session.checkout_id.as_str();
-        if self.removing_checkouts.contains(source) {
+        if self.interaction.removing_checkouts.contains(source) {
             return false;
         }
         let reorder = self
@@ -2701,7 +2707,7 @@ impl TerminalWindow {
                 checkout.id != source
                     && !checkout.is_missing
                     && !self.navigation.archived.contains(&checkout.id)
-                    && !self.removing_checkouts.contains(&checkout.id)
+                    && !self.interaction.removing_checkouts.contains(&checkout.id)
             });
         reorder || move_elsewhere
     }
@@ -2712,7 +2718,7 @@ impl TerminalWindow {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        self.suppress_sidebar_click = false;
+        self.interaction.suppress_sidebar_click = false;
         let Some(source_checkout) = self
             .navigation
             .session(id)
@@ -2720,16 +2726,20 @@ impl TerminalWindow {
         else {
             return;
         };
-        if self.closing
-            || self.closing_sessions.contains(id)
-            || self.editing.as_ref().is_some_and(|edit| edit.id == id)
+        if self.interaction.closing
+            || self.interaction.closing_sessions.contains(id)
+            || self
+                .interaction
+                .editing
+                .as_ref()
+                .is_some_and(|edit| edit.id == id)
             || !self.can_drag_terminal(id)
         {
-            self.sidebar_drag = None;
+            self.interaction.sidebar_drag = None;
             return;
         }
         let point = (position.x.as_f32(), position.y.as_f32());
-        self.sidebar_drag = Some(SidebarDrag {
+        self.interaction.sidebar_drag = Some(SidebarDrag {
             kind: SidebarDragKind::Terminal {
                 session_id: id.into(),
                 source_checkout,
@@ -2752,16 +2762,16 @@ impl TerminalWindow {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        self.suppress_sidebar_click = false;
+        self.interaction.suppress_sidebar_click = false;
         let Some(index) = self.navigation.repos.iter().position(|repo| repo.id == id) else {
             return;
         };
         if self.navigation.home_index() == Some(index) || self.navigation.repos.len() < 2 {
-            self.sidebar_drag = None;
+            self.interaction.sidebar_drag = None;
             return;
         }
         let point = (position.x.as_f32(), position.y.as_f32());
-        self.sidebar_drag = Some(SidebarDrag {
+        self.interaction.sidebar_drag = Some(SidebarDrag {
             kind: SidebarDragKind::Workdir { repo_id: id.into() },
             origin: point,
             position: point,
@@ -2787,14 +2797,15 @@ impl TerminalWindow {
     }
 
     pub(crate) fn cancel_sidebar_drag(&mut self) {
-        if self.sidebar_drag.take().is_some() {
-            self.suppress_sidebar_click = true;
+        if self.interaction.sidebar_drag.take().is_some() {
+            self.interaction.suppress_sidebar_click = true;
         }
     }
 
     /// All insertion indices exclude the dragged session, just like the final list.
     pub(crate) fn sidebar_drop_slot(&self, checkout_id: &str, index: usize) -> usize {
         let source_index = self
+            .interaction
             .sidebar_drag
             .as_ref()
             .filter(|drag| drag.started)
@@ -2824,7 +2835,7 @@ impl TerminalWindow {
         position: Point<Pixels>,
         rows: &Rc<RefCell<Vec<SidebarRowBounds>>>,
     ) -> Option<SidebarDropTarget> {
-        let drag = self.sidebar_drag.as_ref()?;
+        let drag = self.interaction.sidebar_drag.as_ref()?;
         let rows = rows.borrow();
         let row = rows.iter().find(|row| {
             position.x >= row.bounds.left()
@@ -2879,8 +2890,11 @@ impl TerminalWindow {
                 };
                 if checkout.is_missing
                     || self.navigation.archived.contains(checkout_id)
-                    || self.removing_checkouts.contains(checkout_id)
-                    || self.removing_checkouts.contains(source_checkout)
+                    || self.interaction.removing_checkouts.contains(checkout_id)
+                    || self
+                        .interaction
+                        .removing_checkouts
+                        .contains(source_checkout)
                     || (checkout_id == source_checkout
                         && !checkout
                             .sessions
@@ -2912,14 +2926,14 @@ impl TerminalWindow {
         cx: &mut Context<Self>,
     ) {
         if pressed_button != Some(MouseButton::Left) {
-            if self.sidebar_drag.is_some() {
+            if self.interaction.sidebar_drag.is_some() {
                 self.cancel_sidebar_drag();
                 cx.notify();
             }
             return;
         }
         let point = (position.x.as_f32(), position.y.as_f32());
-        let Some(drag) = self.sidebar_drag.as_mut() else {
+        let Some(drag) = self.interaction.sidebar_drag.as_mut() else {
             return;
         };
         let position_changed = drag.position != point;
@@ -2931,7 +2945,11 @@ impl TerminalWindow {
             return;
         }
         let target = self.sidebar_drop_target_at(position, rows);
-        let drag = self.sidebar_drag.as_mut().expect("active sidebar drag");
+        let drag = self
+            .interaction
+            .sidebar_drag
+            .as_mut()
+            .expect("active sidebar drag");
         let changed = drag.target != target;
         drag.target = target;
         if changed || started_now || position_changed {
@@ -2947,11 +2965,11 @@ impl TerminalWindow {
         cx: &mut Context<Self>,
     ) {
         self.update_sidebar_drag(position, Some(MouseButton::Left), rows, cx);
-        let Some(drag) = self.sidebar_drag.take() else {
+        let Some(drag) = self.interaction.sidebar_drag.take() else {
             return;
         };
         if drag.started {
-            self.suppress_sidebar_click = true;
+            self.interaction.suppress_sidebar_click = true;
             match (&drag.kind, drag.target.as_ref()) {
                 (
                     SidebarDragKind::Workdir { repo_id },
@@ -2998,6 +3016,7 @@ impl TerminalWindow {
         cx: &mut Context<Self>,
     ) {
         let Some((x, y)) = self
+            .interaction
             .sidebar_drag
             .as_ref()
             .filter(|drag| drag.started)
@@ -3007,7 +3026,11 @@ impl TerminalWindow {
         };
         let position = gpui_kit::point(px(x), px(y));
         let target = self.sidebar_drop_target_at(position, rows);
-        let drag = self.sidebar_drag.as_mut().expect("active sidebar drag");
+        let drag = self
+            .interaction
+            .sidebar_drag
+            .as_mut()
+            .expect("active sidebar drag");
         let mut changed = drag.target != target;
         drag.target = target;
 
@@ -3052,10 +3075,10 @@ impl TerminalWindow {
             .navigation
             .session(id)
             .map(|session| session.checkout_id.clone());
-        if self.removing_checkouts.contains(target)
+        if self.interaction.removing_checkouts.contains(target)
             || source
                 .as_deref()
-                .is_some_and(|source| self.removing_checkouts.contains(source))
+                .is_some_and(|source| self.interaction.removing_checkouts.contains(source))
         {
             self.push_error(
                 "A worktree being deleted cannot receive or move terminal sessions.",
@@ -3100,7 +3123,7 @@ impl TerminalWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.closing {
+        if self.interaction.closing {
             return;
         }
         let Some(checkout) = self.navigation.checkout(checkout_id).filter(|checkout| {
@@ -3129,7 +3152,7 @@ impl TerminalWindow {
     }
 
     fn dismiss_missing_checkout(&mut self, checkout_id: &str, cx: &mut Context<Self>) {
-        if self.closing {
+        if self.interaction.closing {
             return;
         }
         if self.checkout_has_terminal_activity(checkout_id) {
@@ -3164,7 +3187,7 @@ impl TerminalWindow {
         cx: &mut Context<Self>,
     ) -> Option<RemovalCheck> {
         let result = (|| {
-            if self.closing || self.removing_checkouts.contains(id) {
+            if self.interaction.closing || self.interaction.removing_checkouts.contains(id) {
                 return Err("This worktree is already being removed.".into());
             }
             let draft = self
@@ -3201,7 +3224,7 @@ impl TerminalWindow {
         })();
         match result {
             Ok(check) => {
-                self.removing_checkouts.insert(id.to_string());
+                self.interaction.removing_checkouts.insert(id.to_string());
                 if let Some(draft) = self.worktree_removal.as_mut() {
                     draft.busy = true;
                     draft.error = None;
@@ -3225,9 +3248,9 @@ impl TerminalWindow {
             .repos
             .iter()
             .find(|repo| repo.id == check.checkout.repo_id);
-        if self.closing
+        if self.interaction.closing
             || !current
-            || !self.removing_checkouts.contains(id)
+            || !self.interaction.removing_checkouts.contains(id)
             || self.navigation.home.as_ref() == Some(id)
             || self.navigation.archived.contains(id)
             || check.checkout.is_primary
@@ -3259,7 +3282,9 @@ impl TerminalWindow {
             .as_mut()
             .filter(|draft| draft.request_id == request_id)
         {
-            self.removing_checkouts.remove(&draft.checkout_id);
+            self.interaction
+                .removing_checkouts
+                .remove(&draft.checkout_id);
             draft.error = Some(error);
             draft.busy = false;
         }
@@ -3339,13 +3364,13 @@ impl TerminalWindow {
         let id = &check.checkout.id;
         let request_id = check.request_id;
         if let Err(error) = self.revalidate_worktree_removal(&check) {
-            self.removing_checkouts.remove(id);
+            self.interaction.removing_checkouts.remove(id);
             self.worktree_removal_error(request_id, error, cx);
             return;
         }
         match self.navigation.archive(id) {
             Ok(()) => {
-                self.removing_checkouts.remove(id);
+                self.interaction.removing_checkouts.remove(id);
                 self.worktree_removal = None;
                 self.membership_revision += 1;
                 self.persist();
@@ -3532,7 +3557,7 @@ impl TerminalWindow {
         let id = check.checkout.id.clone();
         let request_id = check.request_id;
         if let Err(error) = self.revalidate_worktree_removal(&check) {
-            self.removing_checkouts.remove(&id);
+            self.interaction.removing_checkouts.remove(&id);
             self.worktree_removal_error(request_id, error, cx);
             return;
         }
@@ -3569,7 +3594,7 @@ impl TerminalWindow {
                     },
                     Err(error) => app.worktree_removal_error(request_id, error, cx),
                 }
-                app.removing_checkouts.remove(&id);
+                app.interaction.removing_checkouts.remove(&id);
                 cx.notify();
             });
         })
@@ -3732,14 +3757,14 @@ impl TerminalWindow {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key == "escape" && self.sidebar_drag.is_some() {
+        if event.keystroke.key == "escape" && self.interaction.sidebar_drag.is_some() {
             self.cancel_sidebar_drag();
             cx.stop_propagation();
             cx.notify();
             return;
         }
         let dialog_open = self.worktree.is_some() || self.worktree_removal.is_some();
-        if event.keystroke.key == "escape" && (self.editing.is_some() || dialog_open) {
+        if event.keystroke.key == "escape" && (self.interaction.editing.is_some() || dialog_open) {
             if self.worktree.as_ref().is_some_and(|draft| draft.busy) {
                 self.push_error(
                     "This worktree is still being created. Wait for it to finish.",
@@ -3760,7 +3785,7 @@ impl TerminalWindow {
                 cx.notify();
                 return;
             }
-            self.editing = None;
+            self.interaction.editing = None;
             self.worktree = None;
             self.worktree_removal = None;
             cx.stop_propagation();
@@ -3780,17 +3805,17 @@ impl TerminalWindow {
             return;
         };
         if shortcut == Shortcut::CommandPalette {
-            if !self.opening
-                && !self.closing
+            if !self.interaction.opening
+                && !self.interaction.closing
                 && !dialog_open
                 && self.command_palette.is_none()
-                && self.sidebar_drag.is_none()
-                && self.editing.is_none()
+                && self.interaction.sidebar_drag.is_none()
+                && self.interaction.editing.is_none()
                 && self.settings.is_none()
                 && self.open_directory.is_none()
                 && !self.document_pane.document_grammar_open
-                && self.open_crumb.is_none()
-                && self.open_repo_menu.is_none()
+                && self.interaction.open_crumb.is_none()
+                && self.interaction.open_repo_menu.is_none()
                 && self.review.composer.is_none()
                 && self.review.delete_confirmation.is_none()
                 && !self.review.clear_confirmation
@@ -3805,7 +3830,7 @@ impl TerminalWindow {
             return;
         }
         if shortcut == Shortcut::FocusTerminal {
-            let overlay_open = self.editing.is_some()
+            let overlay_open = self.interaction.editing.is_some()
                 || self.worktree.is_some()
                 || self.worktree_removal.is_some()
                 || self.document_pane.document_grammar_open
@@ -3820,7 +3845,7 @@ impl TerminalWindow {
             }
             return;
         }
-        if self.opening || self.closing || self.injected {
+        if self.interaction.opening || self.interaction.closing || self.injected {
             return;
         }
         cx.stop_propagation();
@@ -3944,7 +3969,7 @@ impl Render for TerminalWindow {
                 .items_center()
                 .justify_center()
                 .gap_3()
-                .child(if self.opening {
+                .child(if self.interaction.opening {
                     "Opening workspace…"
                 } else if available {
                     "No terminal is open in this directory."
@@ -3958,7 +3983,7 @@ impl Render for TerminalWindow {
                         } else {
                             "Open directory"
                         })
-                        .disabled(self.opening || self.closing)
+                        .disabled(self.interaction.opening || self.interaction.closing)
                         .on_click(cx.listener(move |app, _, window, cx| {
                             if available {
                                 if let Some(id) = app.navigation.active_checkout.clone() {

@@ -419,7 +419,7 @@ impl TerminalWindow {
     /// The pass itself is off the window's thread: it reads the service for the work a
     /// session has done, and a service that takes its time must not hold the panel.
     pub(crate) fn run_follow_pass(&mut self, cx: &mut Context<Self>) {
-        if self.closing
+        if self.interaction.closing
             || self.terminals_state.follow_worktree == FollowWorktree::Off
             || self.terminals_state.follow_task.is_some()
         {
@@ -513,7 +513,7 @@ impl TerminalWindow {
             .filter(|checkout| {
                 !checkout.is_missing
                     && !self.navigation.archived.contains(&checkout.id)
-                    && !self.removing_checkouts.contains(&checkout.id)
+                    && !self.interaction.removing_checkouts.contains(&checkout.id)
             })
             .map(|checkout| (checkout.id.clone(), PathBuf::from(&checkout.canonical_path)))
             .collect();
@@ -550,7 +550,7 @@ impl TerminalWindow {
                 app.terminals_state.follow_task = None;
                 let mut current = app.follow_input();
                 current.now = input.now;
-                if app.closing
+                if app.interaction.closing
                     || app.terminals_state.follow_revision != revision
                     || app.navigation.revision != navigation_revision
                     || checkout_identities(&current.checkouts) != identities
@@ -593,8 +593,11 @@ impl TerminalWindow {
         };
         if session.checkout_id == checkout
             || !self.terminals_state.terminals.contains_key(terminal)
-            || self.removing_checkouts.contains(checkout)
-            || self.removing_checkouts.contains(&session.checkout_id)
+            || self.interaction.removing_checkouts.contains(checkout)
+            || self
+                .interaction
+                .removing_checkouts
+                .contains(&session.checkout_id)
         {
             return;
         }
@@ -1319,7 +1322,9 @@ mod tests {
         let fixture = open_window(cx);
         delayed_move(&fixture, cx);
         fixture.view.update(cx, |app, _| {
-            app.removing_checkouts.insert(fixture.target.clone());
+            app.interaction
+                .removing_checkouts
+                .insert(fixture.target.clone());
         });
         finish_delay(cx);
         fixture.view.read_with(cx, |app, _| {
@@ -1521,13 +1526,15 @@ mod tests {
     ) {
         let fixture = open_window(cx);
         fixture.view.update(cx, |app, cx| {
-            app.removing_checkouts.insert(fixture.target.clone());
+            app.interaction
+                .removing_checkouts
+                .insert(fixture.target.clone());
             app.apply_follow_move(fixture.shell.id(), &fixture.target, cx);
             assert_eq!(
                 app.terminals_state.terminals[fixture.shell.id()].checkout_id,
                 fixture.source
             );
-            app.removing_checkouts.clear();
+            app.interaction.removing_checkouts.clear();
             app.apply_follow_move(fixture.shell.id(), &fixture.target, cx);
             assert_eq!(
                 app.navigation.active_checkout.as_deref(),

@@ -1605,7 +1605,9 @@ fn the_titlebar_can_choose_the_diff_origin(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     assert_eq!(
-        fixture.view.read_with(cx, |app, _| app.open_crumb),
+        fixture
+            .view
+            .read_with(cx, |app, _| app.interaction.open_crumb),
         Some(crate::titlebar::Crumb::Origin),
         "the base is a crumb, so it holds the line's one open name"
     );
@@ -1622,7 +1624,10 @@ fn the_titlebar_can_choose_the_diff_origin(cx: &mut TestAppContext) {
     fixture.view.read_with(cx, |app, _| {
         let target = DiffOrigin::Branch("comparison-target".to_owned());
         assert_eq!(app.diff_pane.diff_origin, target);
-        assert_eq!(app.open_crumb, None, "confirming a row closes its menu");
+        assert_eq!(
+            app.interaction.open_crumb, None,
+            "confirming a row closes its menu"
+        );
     });
     close(&fixture, cx);
 }
@@ -5523,9 +5528,11 @@ async fn dirty_document_save_conflict_keeps_draft_and_pending_destination(cx: &m
     // The refusal is the window's toast rather than a line in the action bar: the bar
     // is Legacy's, and it says what the draft needs rather than what went wrong.
     assert_eq!(
-        fixture
-            .view
-            .read_with(cx, |app, _| app.toasts.latest_error().map(str::to_owned)),
+        fixture.view.read_with(cx, |app, _| app
+            .interaction
+            .toasts
+            .latest_error()
+            .map(str::to_owned)),
         Some("file changed on disk; reload it before saving".to_owned())
     );
     fixture.view.read_with(cx, |app, cx| {
@@ -5629,7 +5636,7 @@ async fn a_clean_document_with_uncertain_durability_keeps_window_close_pending(
     assert!(confirmation_open(fixture.handle, cx));
     answer_confirmation(fixture.handle, "Cancel", cx);
     fixture.view.read_with(cx, |app, _| {
-        assert!(!app.closing);
+        assert!(!app.interaction.closing);
         assert!(app.document_pane.open_document.is_some());
     });
     close(&fixture, cx);
@@ -5667,7 +5674,7 @@ async fn app_quit_asks_before_stopping_pending_terminals_and_cancel_keeps_them(
     super::answer_confirmation(fixture.handle, "Cancel", cx);
     fixture.view.read_with(cx, |app, _| {
         assert!(app.navigation.pending.contains_key("pending-terminal"));
-        assert!(!app.closing);
+        assert!(!app.interaction.closing);
     });
     close(&fixture, cx);
 }
@@ -5836,7 +5843,10 @@ fn the_close_and_the_quit_ask_about_a_program_that_is_working(cx: &mut TestAppCo
         "the answer that says no leaves the program working"
     );
     fixture.view.read_with(cx, |app, _| {
-        assert!(!app.closing, "the window the person did not close is open");
+        assert!(
+            !app.interaction.closing,
+            "the window the person did not close is open"
+        );
     });
 
     // The quit asks the same question and keeps its own final action.
@@ -5857,7 +5867,10 @@ fn the_close_and_the_quit_ask_about_a_program_that_is_working(cx: &mut TestAppCo
         "the answer that says no leaves the program working"
     );
     fixture.view.read_with(cx, |app, _| {
-        assert!(!app.closing, "the app the person did not quit is running");
+        assert!(
+            !app.interaction.closing,
+            "the app the person did not quit is running"
+        );
     });
     close(&fixture, cx);
     let _ = session.close().wait();
@@ -5923,7 +5936,10 @@ async fn app_quit_asks_about_the_document_before_the_terminals(cx: &mut TestAppC
         "the answer that says no leaves the program working"
     );
     fixture.view.read_with(cx, |app, _| {
-        assert!(!app.closing, "the app the person did not quit is running");
+        assert!(
+            !app.interaction.closing,
+            "the app the person did not quit is running"
+        );
     });
     close(&fixture, cx);
     let _ = session.close().wait();
@@ -6045,7 +6061,7 @@ async fn a_durability_retry_carries_the_queued_window_close(cx: &mut TestAppCont
             app.document_pane.pending_document_transition.is_some(),
             "the close waits for the durability instead of tearing down"
         );
-        assert!(!app.closing);
+        assert!(!app.interaction.closing);
     });
     // The retry is the real save, and its completion is what has to carry the
     // queued close on.
@@ -6058,7 +6074,9 @@ async fn a_durability_retry_carries_the_queued_window_close(cx: &mut TestAppCont
     // The save is a real write on a real thread, so the wait is the file
     // system's own: ten seconds, the bound the other saves use.
     assert!(
-        wait_for_state(&fixture, cx, Duration::from_secs(10), |app| app.closing),
+        wait_for_state(&fixture, cx, Duration::from_secs(10), |app| app
+            .interaction
+            .closing),
         "the queued close continues once the retry has answered"
     );
     fixture.view.read_with(cx, |app, _| {
@@ -6107,12 +6125,14 @@ async fn a_save_in_flight_carries_the_queued_window_close(cx: &mut TestAppContex
             app.document_pane.pending_document_transition.is_some(),
             "the close waits for the save instead of tearing down"
         );
-        assert!(!app.closing);
+        assert!(!app.interaction.closing);
     });
     // The save is a real write on a real thread, so the wait is the file
     // system's own: ten seconds, the bound the other saves use.
     assert!(
-        wait_for_state(&fixture, cx, Duration::from_secs(10), |app| app.closing),
+        wait_for_state(&fixture, cx, Duration::from_secs(10), |app| app
+            .interaction
+            .closing),
         "the queued close continues once the save has answered"
     );
     assert_eq!(
@@ -6167,7 +6187,9 @@ async fn the_closes_save_answer_writes_the_draft_and_closes_the_window(cx: &mut 
     // The save is a real write on a real thread, so the wait is the file
     // system's own: ten seconds, the bound the other saves use.
     assert!(
-        wait_for_state(&fixture, cx, Duration::from_secs(10), |app| app.closing),
+        wait_for_state(&fixture, cx, Duration::from_secs(10), |app| app
+            .interaction
+            .closing),
         "the window the person closed is closed"
     );
     assert_eq!(
@@ -6239,11 +6261,16 @@ async fn the_close_asks_before_stopping_a_terminal_and_the_approval_closes_it(
         confirmation_open(fixture.handle, cx),
         "the close asks about the terminal it would stop"
     );
-    fixture.view.read_with(cx, |app, _| assert!(!app.closing));
+    fixture
+        .view
+        .read_with(cx, |app, _| assert!(!app.interaction.closing));
     answer_confirmation(fixture.handle, "Stop and close", cx);
     cx.run_until_parked();
     fixture.view.read_with(cx, |app, _| {
-        assert!(app.closing, "the approved close ends the window");
+        assert!(
+            app.interaction.closing,
+            "the approved close ends the window"
+        );
     });
     fixture
         .view
@@ -6292,13 +6319,18 @@ async fn a_refused_save_keeps_the_draft_and_the_queued_close(cx: &mut TestAppCon
     answer_confirmation(fixture.handle, "Save", cx);
     cx.run_until_parked();
     assert_eq!(
-        fixture
-            .view
-            .read_with(cx, |app, _| app.toasts.latest_error().map(str::to_owned)),
+        fixture.view.read_with(cx, |app, _| app
+            .interaction
+            .toasts
+            .latest_error()
+            .map(str::to_owned)),
         Some("file changed on disk; reload it before saving".to_owned())
     );
     fixture.view.read_with(cx, |app, _| {
-        assert!(!app.closing, "a refused save does not close the window");
+        assert!(
+            !app.interaction.closing,
+            "a refused save does not close the window"
+        );
         assert!(
             app.document_pane.pending_document_transition.is_some(),
             "the queued close survives the refusal"
@@ -6321,7 +6353,10 @@ async fn a_refused_save_keeps_the_draft_and_the_queued_close(cx: &mut TestAppCon
     answer_confirmation(fixture.handle, "Discard", cx);
     cx.run_until_parked();
     fixture.view.read_with(cx, |app, _| {
-        assert!(app.closing, "the close is not deadlocked by the refusal");
+        assert!(
+            app.interaction.closing,
+            "the close is not deadlocked by the refusal"
+        );
     });
     fixture
         .view
@@ -6395,7 +6430,7 @@ async fn a_finished_format_carries_the_queued_window_close(cx: &mut TestAppConte
             app.document_pane.pending_document_transition.is_some(),
             "the close waits for the format instead of tearing down"
         );
-        assert!(!app.closing);
+        assert!(!app.interaction.closing);
     });
     // The formatter's own deadline is twenty seconds, so the wait is longer
     // than the work it waits for.
@@ -6423,7 +6458,7 @@ async fn a_finished_format_carries_the_queued_window_close(cx: &mut TestAppConte
             "the formatter wrote its answer into the editor"
         );
         assert_eq!(
-            app.toasts.latest_error().map(str::to_owned),
+            app.interaction.toasts.latest_error().map(str::to_owned),
             None,
             "the format succeeded rather than refusing"
         );
@@ -6435,7 +6470,10 @@ async fn a_finished_format_carries_the_queued_window_close(cx: &mut TestAppConte
     answer_confirmation(fixture.handle, "Discard", cx);
     cx.run_until_parked();
     fixture.view.read_with(cx, |app, _| {
-        assert!(app.closing, "the close the format asked about is answered");
+        assert!(
+            app.interaction.closing,
+            "the close the format asked about is answered"
+        );
     });
     fixture
         .view
@@ -6489,12 +6527,14 @@ async fn a_clean_format_carries_the_queued_window_close(cx: &mut TestAppContext)
             app.document_pane.pending_document_transition.is_some(),
             "the close waits for the format instead of tearing down"
         );
-        assert!(!app.closing);
+        assert!(!app.interaction.closing);
     });
     // The formatter's own deadline is twenty seconds, so the wait is longer
     // than the work it waits for.
     assert!(
-        wait_for_state(&fixture, cx, Duration::from_secs(30), |app| app.closing),
+        wait_for_state(&fixture, cx, Duration::from_secs(30), |app| app
+            .interaction
+            .closing),
         "the queued close continues once the format has answered"
     );
     // The window is gone by now — the close it asked for is what removed it —
@@ -6512,7 +6552,7 @@ async fn a_clean_format_carries_the_queued_window_close(cx: &mut TestAppContext)
             "the formatter answered, and its answer is what the editor holds"
         );
         assert_eq!(
-            app.toasts.latest_error().map(str::to_owned),
+            app.interaction.toasts.latest_error().map(str::to_owned),
             None,
             "the format succeeded rather than refusing"
         );
@@ -7477,13 +7517,13 @@ async fn until_the_failure_is_stated(
     view: &Entity<TerminalWindow>,
 ) -> bool {
     for _ in 0..200 {
-        if view.read_with(cx, |app, _| app.toasts.latest_error().is_some()) {
+        if view.read_with(cx, |app, _| app.interaction.toasts.latest_error().is_some()) {
             return true;
         }
         cx.background_executor.timer(Duration::from_millis(5)).await;
         cx.run_until_parked();
     }
-    view.read_with(cx, |app, _| app.toasts.latest_error().is_some())
+    view.read_with(cx, |app, _| app.interaction.toasts.latest_error().is_some())
 }
 
 /// A rendered link the opener refuses is said in the window, and dismissed.
@@ -7539,7 +7579,7 @@ async fn a_refused_link_is_said_in_the_window_and_dismissed(cx: &mut TestAppCont
         );
         fixture.view.read_with(cx, |app, _| {
             assert_eq!(
-                app.toasts.latest_error(),
+                app.interaction.toasts.latest_error(),
                 Some("only an http or https link can be opened in the browser"),
                 "the refusal is the opener's own words"
             );
@@ -7568,7 +7608,7 @@ async fn a_refused_link_is_said_in_the_window_and_dismissed(cx: &mut TestAppCont
     // And it goes away with its own dismiss button.
     let toast_id = fixture
         .view
-        .read_with(cx, |app, _| app.toasts.newest_id())
+        .read_with(cx, |app, _| app.interaction.toasts.newest_id())
         .expect("the toast has an id");
     cx.update_window(fixture.handle, |_, window, cx| {
         window.click(format!("dismiss-toast-{toast_id}"), cx);
@@ -7580,7 +7620,7 @@ async fn a_refused_link_is_said_in_the_window_and_dismissed(cx: &mut TestAppCont
     })
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
-        assert!(app.toasts.latest_error().is_none());
+        assert!(app.interaction.toasts.latest_error().is_none());
         assert!(
             app.document_pane.open_document.is_some(),
             "and the document is still open"
@@ -7641,7 +7681,7 @@ async fn a_refused_link_is_said_whatever_the_inspector_is_showing(cx: &mut TestA
         .unwrap();
         let toast_id = fixture
             .view
-            .read_with(cx, |app, _| app.toasts.newest_id())
+            .read_with(cx, |app, _| app.interaction.toasts.newest_id())
             .expect("the toast has an id");
         cx.update_window(fixture.handle, |_, window, cx| {
             window.click(format!("dismiss-toast-{toast_id}"), cx);
@@ -8244,7 +8284,10 @@ async fn a_saved_review_names_the_file_it_wrote_and_copies_that_path(cx: &mut Te
     })
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
-        assert_eq!(app.toasts.latest_info(), Some("Path copied to clipboard"))
+        assert_eq!(
+            app.interaction.toasts.latest_info(),
+            Some("Path copied to clipboard")
+        )
     });
     // File navigation hides the receipt without forgetting it; All changes still
     // answers for the whole checkout, even with an unexported file in the diff.
@@ -8352,7 +8395,7 @@ async fn the_document_header_copies_the_files_path(cx: &mut TestAppContext) {
             "the icon beside the name is what puts the file's path on the clipboard"
         );
         assert_eq!(
-            fixture.view.read(cx).toasts.latest_info(),
+            fixture.view.read(cx).interaction.toasts.latest_info(),
             Some("Path copied to clipboard")
         );
     })
@@ -8493,7 +8536,10 @@ async fn the_diff_title_copies_the_path_it_names(cx: &mut TestAppContext) {
     })
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
-        assert_eq!(app.toasts.latest_info(), Some("Path copied to clipboard"))
+        assert_eq!(
+            app.interaction.toasts.latest_info(),
+            Some("Path copied to clipboard")
+        )
     });
     // A whole change set names no file, so there is no path to copy.
     fixture

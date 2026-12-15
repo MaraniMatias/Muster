@@ -795,7 +795,7 @@ impl TerminalWindow {
                 drop(guard);
                 let guard = ObservationGuard(ReadBudget::new(OBSERVATION_TIMEOUT));
                 let Ok(maintenance) = view.update(cx, |app, cx| {
-                    if app.closing || app.membership_revision != revision {
+                    if app.interaction.closing || app.membership_revision != revision {
                         return None;
                     }
                     let settled = app.agent.apply(snapshot);
@@ -909,7 +909,7 @@ impl TerminalWindow {
             .filter(|checkout| {
                 !checkout.is_missing
                     && !self.navigation.archived.contains(&checkout.id)
-                    && !self.removing_checkouts.contains(&checkout.id)
+                    && !self.interaction.removing_checkouts.contains(&checkout.id)
             })
             .map(|checkout| (checkout.id.clone(), PathBuf::from(&checkout.canonical_path)))
             .collect();

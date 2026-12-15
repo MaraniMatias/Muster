@@ -38,7 +38,7 @@ const ACTIONS: [(PaletteAction, &str); 5] = [
 ];
 
 fn new_terminal_checkout(app: &TerminalWindow) -> Option<&str> {
-    if app.opening || app.closing || app.injected {
+    if app.interaction.opening || app.interaction.closing || app.injected {
         return None;
     }
     let checkout_id = app
@@ -49,7 +49,7 @@ fn new_terminal_checkout(app: &TerminalWindow) -> Option<&str> {
     let checkout = app.navigation.checkout(checkout_id)?;
     if checkout.is_missing
         || app.navigation.archived.contains(checkout_id)
-        || app.removing_checkouts.contains(checkout_id)
+        || app.interaction.removing_checkouts.contains(checkout_id)
     {
         return None;
     }

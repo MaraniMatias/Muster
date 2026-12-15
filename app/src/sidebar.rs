@@ -795,14 +795,20 @@ impl TerminalWindow {
     pub(crate) fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let roles = Roles::of(cx);
         let weak = cx.weak_entity();
-        let dragging = self.sidebar_drag.as_ref().is_some_and(|drag| drag.started);
+        let dragging = self
+            .interaction
+            .sidebar_drag
+            .as_ref()
+            .is_some_and(|drag| drag.started);
         // The two gestures share one drag surface, so each of them asks what
         // the panel is carrying.
         let dragging_terminal = self
+            .interaction
             .sidebar_drag
             .as_ref()
             .is_some_and(|drag| drag.is_terminal());
         let dragging_workdir = self
+            .interaction
             .sidebar_drag
             .as_ref()
             .is_some_and(|drag| !drag.is_terminal());
@@ -821,6 +827,7 @@ impl TerminalWindow {
         // The boundary the carried workdir lands on: the number of workdirs
         // that stay above it, in the panel's order as it is drawn.
         let insertion = match self
+            .interaction
             .sidebar_drag
             .as_ref()
             .and_then(|drag| drag.target.as_ref())
@@ -851,7 +858,7 @@ impl TerminalWindow {
                 let folded = self.navigation.folded_checkouts.contains(&id);
                 let row = self.workdir_row(window, cx, repo, checkout, drag_rows.clone(), drag);
                 let folded_append_marker = folded
-                    && self.sidebar_drag.as_ref().is_some_and(|drag| {
+                    && self.interaction.sidebar_drag.as_ref().is_some_and(|drag| {
                         drag.started
                             && drag.target.as_ref().is_some_and(|target| {
                                 matches!(target, SidebarDropTarget::Terminal { checkout_id, index }
@@ -867,6 +874,7 @@ impl TerminalWindow {
                     rows.push(row);
                     if folded_append_marker
                         && let Some(SidebarDropTarget::Terminal { checkout_id, index }) = self
+                            .interaction
                             .sidebar_drag
                             .as_ref()
                             .and_then(|drag| drag.target.clone())
@@ -905,8 +913,9 @@ impl TerminalWindow {
                         checkout_children.push(session_row);
                         continue;
                     }
-                    let marker_before = self.sidebar_drag.as_ref().is_some_and(|drag| {
-                        drag.started
+                    let marker_before =
+                        self.interaction.sidebar_drag.as_ref().is_some_and(|drag| {
+                            drag.started
                             && !drag.carries_terminal(&session.id)
                             && drag.target.as_ref().is_some_and(|target| {
                                 matches!(target, SidebarDropTarget::Terminal { checkout_id, index }
@@ -914,9 +923,10 @@ impl TerminalWindow {
                                         && *index
                                             == self.sidebar_drop_slot(&checkout.id, session_index))
                             })
-                    });
+                        });
                     if marker_before
                         && let Some(SidebarDropTarget::Terminal { checkout_id, index }) = self
+                            .interaction
                             .sidebar_drag
                             .as_ref()
                             .and_then(|drag| drag.target.clone())
@@ -969,7 +979,7 @@ impl TerminalWindow {
                 {
                     checkout_children.push(Self::pending_row(cx, &id, &title));
                 }
-                let append_marker = self.sidebar_drag.as_ref().is_some_and(|drag| {
+                let append_marker = self.interaction.sidebar_drag.as_ref().is_some_and(|drag| {
                     drag.started
                         && drag.target.as_ref().is_some_and(|target| {
                             matches!(target, SidebarDropTarget::Terminal { checkout_id, index }
@@ -983,6 +993,7 @@ impl TerminalWindow {
                 });
                 if append_marker
                     && let Some(SidebarDropTarget::Terminal { checkout_id, index }) = self
+                        .interaction
                         .sidebar_drag
                         .as_ref()
                         .and_then(|drag| drag.target.clone())
@@ -1039,13 +1050,13 @@ impl TerminalWindow {
         weak: gpui_kit::WeakEntity<Self>,
         drag_rows: Rc<RefCell<Vec<SidebarRowBounds>>>,
     ) -> Option<AnyElement> {
-        self.sidebar_drag.is_some().then(|| {
+        self.interaction.sidebar_drag.is_some().then(|| {
             let move_view = weak.clone();
             let move_rows = drag_rows.clone();
             let up_view = weak.clone();
             let up_rows = drag_rows.clone();
             let exit_view = weak.clone();
-            let auto_scroll = self.sidebar_drag.as_ref().is_some_and(|drag| {
+            let auto_scroll = self.interaction.sidebar_drag.as_ref().is_some_and(|drag| {
                 if !drag.started {
                     return false;
                 }
@@ -1083,7 +1094,7 @@ impl TerminalWindow {
                 window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
                     if phase == gpui_kit::DispatchPhase::Capture {
                         let _ = exit_view.update(cx, |app, cx| {
-                            if app.sidebar_drag.is_some() {
+                            if app.interaction.sidebar_drag.is_some() {
                                 app.cancel_sidebar_drag();
                                 cx.notify();
                             }
@@ -1129,7 +1140,7 @@ impl TerminalWindow {
                 .any(|checkout| self.navigation.home.as_deref() == Some(&checkout.id));
         // The workdir the gesture is carrying: it is still on the panel
         // while it is held, and it is dimmed until it is put down.
-        let carried = self.sidebar_drag.as_ref().is_some_and(|drag| {
+        let carried = self.interaction.sidebar_drag.as_ref().is_some_and(|drag| {
             drag.started
                 && matches!(&drag.kind, SidebarDragKind::Workdir { repo_id } if repo_id == &id)
         });
@@ -1202,8 +1213,8 @@ impl TerminalWindow {
                     .on_click(cx.listener(move |app, _, _, cx| {
                         // A row that was picked up and put down is not a
                         // row that was folded.
-                        if app.suppress_sidebar_click {
-                            app.suppress_sidebar_click = false;
+                        if app.interaction.suppress_sidebar_click {
+                            app.interaction.suppress_sidebar_click = false;
                             return;
                         }
                         toggle(&mut app.navigation.folded_repos, &toggle_id);
@@ -1280,19 +1291,22 @@ impl TerminalWindow {
                         // button: a hover refines after the rest style and
                         // would paint the trigger's own transparent hover
                         // back over it.
-                        .when(self.open_repo_menu.as_deref() == Some(&id), |trigger| {
-                            trigger.bg(roles.hover)
-                        })
+                        .when(
+                            self.interaction.open_repo_menu.as_deref() == Some(&id),
+                            |trigger| trigger.bg(roles.hover),
+                        )
                         .child(
                             Button::new(SharedString::from(format!("actions-{id}")))
                                 .text()
                                 .cursor_default()
                                 .text_color(sidebar_faint_ink(cx))
-                                .opacity(if self.open_repo_menu.as_deref() == Some(&id) {
-                                    1.
-                                } else {
-                                    0.
-                                })
+                                .opacity(
+                                    if self.interaction.open_repo_menu.as_deref() == Some(&id) {
+                                        1.
+                                    } else {
+                                        0.
+                                    },
+                                )
                                 .group_hover(
                                     SharedString::from(format!("repo-heading-{id}")),
                                     |style| style.opacity(1.),
@@ -1310,9 +1324,11 @@ impl TerminalWindow {
                                 .on_open_change(move |open, _, cx| {
                                     let _ = menu_view.update(cx, |app, cx| {
                                         if *open {
-                                            app.open_repo_menu = Some(menu_id.clone());
-                                        } else if app.open_repo_menu.as_deref() == Some(&menu_id) {
-                                            app.open_repo_menu = None;
+                                            app.interaction.open_repo_menu = Some(menu_id.clone());
+                                        } else if app.interaction.open_repo_menu.as_deref()
+                                            == Some(&menu_id)
+                                        {
+                                            app.interaction.open_repo_menu = None;
                                         }
                                         cx.notify();
                                     });
@@ -1642,7 +1658,7 @@ impl TerminalWindow {
                 },
             );
         row = row.when(
-            self.sidebar_drag.as_ref().is_some_and(|drag| {
+            self.interaction.sidebar_drag.as_ref().is_some_and(|drag| {
                 drag.started
                     && drag.target.as_ref().is_some_and(|target| {
                         matches!(target, SidebarDropTarget::Terminal { checkout_id, .. }
@@ -1712,8 +1728,13 @@ impl TerminalWindow {
         let (open_is_shown, view_is_shown) = shown;
         let roles = Roles::of(cx);
         let weak = cx.weak_entity();
-        let dragging = self.sidebar_drag.as_ref().is_some_and(|drag| drag.started);
+        let dragging = self
+            .interaction
+            .sidebar_drag
+            .as_ref()
+            .is_some_and(|drag| drag.started);
         let dragging_terminal = self
+            .interaction
             .sidebar_drag
             .as_ref()
             .is_some_and(|drag| drag.is_terminal());
@@ -1812,11 +1833,20 @@ impl TerminalWindow {
             "idle"
         };
         let state_label = session_row_label(&title, agent_suffix.as_deref(), state_note);
-        let closing = self.closing_sessions.contains(&id);
-        let renaming = self.editing.as_ref().is_some_and(|edit| edit.id == id);
+        let closing = self.interaction.closing_sessions.contains(&id);
+        let renaming = self
+            .interaction
+            .editing
+            .as_ref()
+            .is_some_and(|edit| edit.id == id);
         let row_clickable = !closing && !renaming;
         let directory_available = !checkout.is_missing;
-        let content = if let Some(editing) = self.editing.as_ref().filter(|edit| edit.id == id) {
+        let content = if let Some(editing) = self
+            .interaction
+            .editing
+            .as_ref()
+            .filter(|edit| edit.id == id)
+        {
             div()
                 .flex()
                 .items_center()
@@ -1919,7 +1949,8 @@ impl TerminalWindow {
             .pl(px(12.))
             .pr(px(8.))
             .when(
-                self.sidebar_drag
+                self.interaction
+                    .sidebar_drag
                     .as_ref()
                     .is_some_and(|drag| drag.started && drag.carries_terminal(&id)),
                 |row| row.opacity(0.42),
@@ -1933,8 +1964,8 @@ impl TerminalWindow {
             .when(row_clickable, |row| {
                 row.on_click(
                     cx.listener(move |app, event: &gpui_kit::ClickEvent, window, cx| {
-                        if app.suppress_sidebar_click {
-                            app.suppress_sidebar_click = false;
+                        if app.interaction.suppress_sidebar_click {
+                            app.interaction.suppress_sidebar_click = false;
                             return;
                         }
                         if directory_available && event.click_count() == 2 {
@@ -1976,15 +2007,15 @@ impl TerminalWindow {
                                 if directory_available {
                                     app.begin_sidebar_drag(&drag_id, event.position, cx);
                                 } else {
-                                    app.suppress_sidebar_click = false;
+                                    app.interaction.suppress_sidebar_click = false;
                                 }
                             }),
                         )
                         .on_click(cx.listener(
                             move |app, event: &gpui_kit::ClickEvent, window, cx| {
                                 cx.stop_propagation();
-                                if app.suppress_sidebar_click {
-                                    app.suppress_sidebar_click = false;
+                                if app.interaction.suppress_sidebar_click {
+                                    app.interaction.suppress_sidebar_click = false;
                                     return;
                                 }
                                 if directory_available && event.click_count() == 2 {
@@ -2035,7 +2066,8 @@ impl TerminalWindow {
         }
         Some(
             row.when(
-                self.sidebar_drag
+                self.interaction
+                    .sidebar_drag
                     .as_ref()
                     .is_some_and(|drag| dragging_terminal && !drag.carries_terminal(&session.id)),
                 |row| {
@@ -2389,7 +2421,8 @@ impl TerminalWindow {
     }
 
     fn sidebar_drag_ghost(&self) -> Option<((f32, f32), String, bool)> {
-        self.sidebar_drag
+        self.interaction
+            .sidebar_drag
             .as_ref()
             .filter(|drag| drag.started)
             .and_then(|drag| {
@@ -2441,10 +2474,11 @@ impl TerminalWindow {
                     .label("Open directory")
                     .accessibility_label("Open directory")
                     .resting_tooltip("Open directory")
-                    .disabled(self.opening || self.closing)
-                    .when(dragging && !self.opening && !self.closing, |button| {
-                        button.cursor(gpui_kit::CursorStyle::ClosedHand)
-                    })
+                    .disabled(self.interaction.opening || self.interaction.closing)
+                    .when(
+                        dragging && !self.interaction.opening && !self.interaction.closing,
+                        |button| button.cursor(gpui_kit::CursorStyle::ClosedHand),
+                    )
                     .on_click(cx.listener(|app, _, window, cx| app.choose_directory(window, cx))),
             )
             .into_any_element()

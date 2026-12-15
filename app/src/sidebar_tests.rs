@@ -429,7 +429,9 @@ fn rename_limits_typed_names_and_preserves_unicode(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.try_find(format!("select-session-{id}")).is_none());
         window.click(format!("rename-session-{id}"), cx);
-        assert!(fixture.view.read_with(cx, |app, _| app.editing.is_some()));
+        assert!(fixture
+            .view
+            .read_with(cx, |app, _| app.interaction.editing.is_some()));
         window.press(
             if cfg!(target_os = "macos") {
                 "cmd-a"
@@ -441,7 +443,8 @@ fn rename_limits_typed_names_and_preserves_unicode(cx: &mut TestAppContext) {
         window.input(&"a".repeat(61), cx);
         fixture.view.read_with(cx, |app, cx| {
             assert_eq!(
-                app.editing
+                app.interaction
+                    .editing
                     .as_ref()
                     .unwrap()
                     .input
@@ -501,7 +504,7 @@ fn repo_menu_trigger_stays_visible_until_escape_dismisses_its_menu(cx: &mut Test
         window.click(actions.clone(), cx);
         fixture.view.read_with(cx, |app, _| {
             assert_eq!(
-                app.open_repo_menu.as_deref(),
+                app.interaction.open_repo_menu.as_deref(),
                 Some(fixture.repo_id.as_str())
             );
             assert!(!app.navigation.folded_repos.contains(&fixture.repo_id));
@@ -514,7 +517,7 @@ fn repo_menu_trigger_stays_visible_until_escape_dismisses_its_menu(cx: &mut Test
     .unwrap();
     assert!(fixture
         .view
-        .read_with(cx, |app, _| app.open_repo_menu.is_none()));
+        .read_with(cx, |app, _| app.interaction.open_repo_menu.is_none()));
     close(&fixture, cx);
 }
 
@@ -1342,7 +1345,8 @@ fn insertion_row_does_not_change_a_stationary_drag_target(cx: &mut TestAppContex
             window.render_frame(cx);
             fixture.view.read_with(cx, |app, _| {
                 assert_eq!(
-                    app.sidebar_drag
+                    app.interaction
+                        .sidebar_drag
                         .as_ref()
                         .unwrap()
                         .target
@@ -2584,7 +2588,13 @@ async fn a_failed_change_read_is_said_rather_than_called_clean(cx: &mut TestAppC
     })
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-        fixture.view.read(cx).toasts.latest_error().is_some()
+        fixture
+            .view
+            .read(cx)
+            .interaction
+            .toasts
+            .latest_error()
+            .is_some()
     })
     .await;
     fixture.view.read_with(cx, |app, _| {
@@ -2677,7 +2687,13 @@ async fn a_clean_list_cached_before_a_failed_read_is_not_a_clean_checkout(cx: &m
     })
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-        fixture.view.read(cx).toasts.latest_error().is_some()
+        fixture
+            .view
+            .read(cx)
+            .interaction
+            .toasts
+            .latest_error()
+            .is_some()
     })
     .await;
     fixture.view.read_with(cx, |app, _| {
@@ -2740,7 +2756,13 @@ async fn a_cached_change_list_is_not_opened_after_the_read_behind_it_failed(
     })
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-        fixture.view.read(cx).toasts.latest_error().is_some()
+        fixture
+            .view
+            .read(cx)
+            .interaction
+            .toasts
+            .latest_error()
+            .is_some()
     })
     .await;
     fixture.view.read_with(cx, |app, _| {
@@ -3097,7 +3119,7 @@ fn double_click_rename_accepts_enter_and_escape_discards_edit(cx: &mut TestAppCo
     })
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
-        assert!(app.editing.is_none());
+        assert!(app.interaction.editing.is_none());
         assert_eq!(app.navigation.session(&id).unwrap().name, "renamed");
     });
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -3145,7 +3167,12 @@ fn moving_a_row_preserves_pty_and_view_identity(cx: &mut TestAppContext) {
         assert_eq!(app.terminals_state.terminals[&id].view.entity_id(), entity);
         assert_eq!(app.navigation.session(&id).unwrap().checkout_id, target);
         assert_eq!(app.navigation.active_session.as_deref(), Some(id.as_str()));
-        assert!(app.toasts.latest_info().unwrap().contains("no cd was sent"));
+        assert!(app
+            .interaction
+            .toasts
+            .latest_info()
+            .unwrap()
+            .contains("no cd was sent"));
     });
     assert!(fixture.backend.status(&id).is_ok());
     dispose(&fixture, cx);
@@ -3228,6 +3255,7 @@ fn sidebar_drag_moves_a_terminal_to_another_checkout_without_restarting_it(
             fixture
                 .view
                 .read(cx)
+                .interaction
                 .sidebar_drag
                 .as_ref()
                 .and_then(|drag| drag.target.as_ref())
@@ -3272,9 +3300,18 @@ fn sidebar_click_stays_a_click_below_the_five_pixel_drag_threshold(cx: &mut Test
         pointer_move(window, from, None, cx);
         pointer_down(window, from, cx);
         pointer_move(window, near, Some(MouseButton::Left), cx);
-        assert!(!fixture.view.read(cx).sidebar_drag.as_ref().unwrap().started);
+        assert!(
+            !fixture
+                .view
+                .read(cx)
+                .interaction
+                .sidebar_drag
+                .as_ref()
+                .unwrap()
+                .started
+        );
         pointer_up(window, near, cx);
-        assert!(fixture.view.read(cx).sidebar_drag.is_none());
+        assert!(fixture.view.read(cx).interaction.sidebar_drag.is_none());
         assert_eq!(
             fixture.view.read(cx).navigation.active_session.as_deref(),
             Some(id.as_str())
@@ -3288,9 +3325,18 @@ fn sidebar_click_stays_a_click_below_the_five_pixel_drag_threshold(cx: &mut Test
         pointer_move(window, from, None, cx);
         pointer_down(window, from, cx);
         pointer_move(window, threshold, Some(MouseButton::Left), cx);
-        assert!(fixture.view.read(cx).sidebar_drag.as_ref().unwrap().started);
+        assert!(
+            fixture
+                .view
+                .read(cx)
+                .interaction
+                .sidebar_drag
+                .as_ref()
+                .unwrap()
+                .started
+        );
         window.press("escape", cx);
-        assert!(fixture.view.read(cx).sidebar_drag.is_none());
+        assert!(fixture.view.read(cx).interaction.sidebar_drag.is_none());
         pointer_up(window, threshold, cx);
     })
     .unwrap();
@@ -3372,9 +3418,18 @@ fn escape_cancels_a_sidebar_drag_without_reordering_or_selecting_the_drop_row(
         pointer_move(window, from, None, cx);
         pointer_down(window, from, cx);
         pointer_move(window, to, Some(MouseButton::Left), cx);
-        assert!(fixture.view.read(cx).sidebar_drag.as_ref().unwrap().started);
+        assert!(
+            fixture
+                .view
+                .read(cx)
+                .interaction
+                .sidebar_drag
+                .as_ref()
+                .unwrap()
+                .started
+        );
         window.press("escape", cx);
-        assert!(fixture.view.read(cx).sidebar_drag.is_none());
+        assert!(fixture.view.read(cx).interaction.sidebar_drag.is_none());
         pointer_up(window, to, cx);
 
         let from = window
@@ -3388,9 +3443,18 @@ fn escape_cancels_a_sidebar_drag_without_reordering_or_selecting_the_drop_row(
         pointer_move(window, from, None, cx);
         pointer_down(window, from, cx);
         pointer_move(window, to, Some(MouseButton::Left), cx);
-        assert!(fixture.view.read(cx).sidebar_drag.as_ref().unwrap().started);
+        assert!(
+            fixture
+                .view
+                .read(cx)
+                .interaction
+                .sidebar_drag
+                .as_ref()
+                .unwrap()
+                .started
+        );
         pointer_exit(window, to, cx);
-        assert!(fixture.view.read(cx).sidebar_drag.is_none());
+        assert!(fixture.view.read(cx).interaction.sidebar_drag.is_none());
     })
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
@@ -3713,7 +3777,7 @@ fn the_home_workdir_stays_where_the_panel_starts(cx: &mut TestAppContext) {
         pointer_move(window, home, None, cx);
         pointer_down(window, home, cx);
         pointer_move(window, home, Some(MouseButton::Left), cx);
-        assert!(fixture.view.read(cx).sidebar_drag.is_none());
+        assert!(fixture.view.read(cx).interaction.sidebar_drag.is_none());
         pointer_up(window, home, cx);
         // And the other workdir is not put above it.
         let other = window
@@ -4476,7 +4540,7 @@ fn removal_reserves_before_waiting_and_rechecks_pending_navigation_pi_and_identi
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
             let check = removal_attempt(app, &fixture.repo_id, &id, cx);
-            assert!(app.removing_checkouts.contains(&id));
+            assert!(app.interaction.removing_checkouts.contains(&id));
             app.request_terminal(&id, window, cx);
             assert!(!app
                 .navigation
@@ -4489,7 +4553,7 @@ fn removal_reserves_before_waiting_and_rechecks_pending_navigation_pi_and_identi
                 .insert("earlier-shell".into(), id.clone());
             app.archive_worktree(check, cx);
             assert!(!app.navigation.archived.contains(&id));
-            assert!(!app.removing_checkouts.contains(&id));
+            assert!(!app.interaction.removing_checkouts.contains(&id));
             assert!(app
                 .worktree_removal
                 .as_ref()
@@ -4544,7 +4608,7 @@ fn removal_reserves_before_waiting_and_rechecks_pending_navigation_pi_and_identi
             std::fs::create_dir(&path).unwrap();
             app.archive_worktree(check, cx);
             assert!(!app.navigation.archived.contains(&id));
-            assert!(!app.removing_checkouts.contains(&id));
+            assert!(!app.interaction.removing_checkouts.contains(&id));
             std::fs::remove_dir(&path).unwrap();
             std::fs::rename(&displaced, &path).unwrap();
         });
@@ -4588,7 +4652,7 @@ fn delete_completion_rechecks_activity_that_arrived_during_network_wait(cx: &mut
                 .insert("started-before-reservation".into(), id.clone());
             app.remove_worktree_now(repo, checkout, confirmation, check, window, cx);
             assert!(app.navigation.checkout(&id).is_some());
-            assert!(!app.removing_checkouts.contains(&id));
+            assert!(!app.interaction.removing_checkouts.contains(&id));
             assert!(app.worktree_removal.as_ref().unwrap().error.is_some());
             app.navigation.pending.clear();
         });
@@ -4727,7 +4791,7 @@ async fn pending_terminal_creation_blocks_archive_and_delete(cx: &mut TestAppCon
                 });
             app.submit_worktree_delete(window, cx);
             app.submit_worktree_archive(cx);
-            assert!(app.removing_checkouts.insert(id.clone()));
+            assert!(app.interaction.removing_checkouts.insert(id.clone()));
             app.request_terminal(&id, window, cx);
             assert!(app
                 .navigation
@@ -5255,6 +5319,7 @@ async fn dismissed_missing_worktrees_stay_hidden_and_only_available_worktrees_re
     fixture.view.update(cx, |app, _| {
         assert!(!app.navigation.archived.contains(&missing_id));
         assert!(app
+            .interaction
             .toasts
             .latest_error()
             .unwrap()
@@ -5668,7 +5733,7 @@ async fn native_directory_picker_adds_a_checkout_without_spawning_a_shell(cx: &m
     .unwrap();
     cx.simulate_path_prompt_response(|_| None);
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
-        !fixture.view.read(cx).opening
+        !fixture.view.read(cx).interaction.opening
     })
     .await;
     assert_eq!(
@@ -5848,7 +5913,7 @@ async fn a_plain_folder_with_a_running_terminal_still_leaves_the_panel(cx: &mut 
         assert!(app.navigation.active_session.is_none());
         // The rest of the panel is untouched, and nothing complained.
         assert_eq!(app.navigation.repos.len(), 1);
-        assert!(app.toasts.latest_error().is_none());
+        assert!(app.interaction.toasts.latest_error().is_none());
     });
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);

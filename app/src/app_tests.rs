@@ -755,7 +755,9 @@ fn a_refused_input_reaches_the_window_toast(cx: &mut TestAppContext) {
     })
     .unwrap();
 
-    let message = view.read_with(cx, |app, _| app.toasts.latest_error().map(str::to_owned));
+    let message = view.read_with(cx, |app, _| {
+        app.interaction.toasts.latest_error().map(str::to_owned)
+    });
     assert!(
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -810,7 +812,7 @@ fn a_session_whose_shell_exited_is_closed(cx: &mut TestAppContext) {
         (
             app.terminals_state.terminals.len(),
             app.navigation.active_session.is_none(),
-            app.closing_sessions.len(),
+            app.interaction.closing_sessions.len(),
         )
     });
     let _ = session.close().wait();

@@ -126,13 +126,13 @@ impl TerminalWindow {
     }
 
     fn push_toast(&mut self, message: String, level: Level, cx: &mut Context<Self>) {
-        let (id, generation) = self.toasts.push(message, level);
+        let (id, generation) = self.interaction.toasts.push(message, level);
         let lifetime = level.lifetime();
         let weak = cx.weak_entity();
         cx.spawn(async move |_, cx| {
             cx.background_executor().timer(lifetime).await;
             let _ = weak.update(cx, |app, cx| {
-                if app.toasts.expire(id, generation) {
+                if app.interaction.toasts.expire(id, generation) {
                     cx.notify();
                 }
             });
@@ -142,13 +142,13 @@ impl TerminalWindow {
     }
 
     fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
-        if self.toasts.dismiss(id) {
+        if self.interaction.toasts.dismiss(id) {
             cx.notify();
         }
     }
 
     pub(crate) fn toast_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.toasts.items.is_empty() {
+        if self.interaction.toasts.items.is_empty() {
             return None;
         }
         let roles = Roles::of(cx);
@@ -165,7 +165,7 @@ impl TerminalWindow {
                 .flex_col()
                 .items_center()
                 .gap(px(6.))
-                .children(self.toasts.items.iter().map(|toast| {
+                .children(self.interaction.toasts.items.iter().map(|toast| {
                     let id = toast.id;
                     let message = toast.message.clone();
                     let label = toast.level.label();

@@ -237,9 +237,9 @@ fn crumb_opened(
     move |open, window, cx| {
         let _ = view.update(cx, |app, cx| {
             if *open {
-                app.open_crumb = Some(crumb);
-            } else if app.open_crumb == Some(crumb) {
-                app.open_crumb = None;
+                app.interaction.open_crumb = Some(crumb);
+            } else if app.interaction.open_crumb == Some(crumb) {
+                app.interaction.open_crumb = None;
             }
             cx.notify();
         });
@@ -512,7 +512,7 @@ impl TerminalWindow {
     /// The name of the open crumb goes back to nothing, so no menu is left
     /// standing over what was chosen.
     fn close_crumb_menu(&mut self, cx: &mut Context<Self>) {
-        self.open_crumb = None;
+        self.interaction.open_crumb = None;
         cx.notify();
     }
 
@@ -838,7 +838,7 @@ impl TerminalWindow {
         let workdir_state = titlebar_command_state(window, cx, "workdir");
         let workdir_focus = workdir_state.focus_handle(cx);
         titlebar_menu_popover(cx, "popover:repo-crumb")
-            .open(self.open_crumb == Some(Crumb::Workdir))
+            .open(self.interaction.open_crumb == Some(Crumb::Workdir))
             .on_open_change(crumb_opened(
                 Crumb::Workdir,
                 view.clone(),
@@ -933,7 +933,7 @@ impl TerminalWindow {
         let worktree_state = titlebar_command_state(window, cx, "worktree");
         let worktree_focus = worktree_state.focus_handle(cx);
         titlebar_menu_popover(cx, "popover:worktree-crumb")
-            .open(self.open_crumb == Some(Crumb::Worktree))
+            .open(self.interaction.open_crumb == Some(Crumb::Worktree))
             .on_open_change(crumb_opened(
                 Crumb::Worktree,
                 view.clone(),
@@ -1024,7 +1024,7 @@ impl TerminalWindow {
         let origin_state = titlebar_command_state(window, cx, "origin");
         let origin_focus = origin_state.focus_handle(cx);
         titlebar_menu_popover(cx, "popover:origin-crumb")
-            .open(self.open_crumb == Some(Crumb::Origin))
+            .open(self.interaction.open_crumb == Some(Crumb::Origin))
             .on_open_change(crumb_opened(
                 Crumb::Origin,
                 view.clone(),
@@ -1082,7 +1082,7 @@ impl TerminalWindow {
         let add = view.clone();
         let checkout_id = checkout_id.to_owned();
         titlebar_menu_popover(cx, "popover:item-crumb")
-            .open(self.open_crumb == Some(Crumb::Item))
+            .open(self.interaction.open_crumb == Some(Crumb::Item))
             .on_open_change(crumb_opened(
                 Crumb::Item,
                 view.clone(),

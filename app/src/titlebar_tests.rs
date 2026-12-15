@@ -120,7 +120,9 @@ fn opening_one_crumb_closes_the_previous_one(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     assert_eq!(
-        fixture.view.read_with(cx, |app, _| app.open_crumb),
+        fixture
+            .view
+            .read_with(cx, |app, _| app.interaction.open_crumb),
         Some(Crumb::Workdir)
     );
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -144,7 +146,9 @@ fn opening_one_crumb_closes_the_previous_one(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     assert_eq!(
-        fixture.view.read_with(cx, |app, _| app.open_crumb),
+        fixture
+            .view
+            .read_with(cx, |app, _| app.interaction.open_crumb),
         Some(Crumb::Worktree)
     );
     cx.update_window(fixture.handle, |_, window, _| {
@@ -178,7 +182,9 @@ fn opening_the_session_menu_closes_the_previous_crumb(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     assert_eq!(
-        fixture.view.read_with(cx, |app, _| app.open_crumb),
+        fixture
+            .view
+            .read_with(cx, |app, _| app.interaction.open_crumb),
         Some(Crumb::Item)
     );
 
@@ -189,7 +195,9 @@ fn opening_the_session_menu_closes_the_previous_crumb(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     assert_eq!(
-        fixture.view.read_with(cx, |app, _| app.open_crumb),
+        fixture
+            .view
+            .read_with(cx, |app, _| app.interaction.open_crumb),
         Some(Crumb::Workdir)
     );
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -199,7 +207,9 @@ fn opening_the_session_menu_closes_the_previous_crumb(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     assert_eq!(
-        fixture.view.read_with(cx, |app, _| app.open_crumb),
+        fixture
+            .view
+            .read_with(cx, |app, _| app.interaction.open_crumb),
         Some(Crumb::Item)
     );
     cx.update_window(fixture.handle, |_, window, _| {
@@ -324,7 +334,9 @@ fn a_filtered_worktree_selection_targets_the_matching_checkout(cx: &mut TestAppC
         Some(target)
     );
     assert_eq!(
-        fixture.view.read_with(cx, |app, _| app.open_crumb),
+        fixture
+            .view
+            .read_with(cx, |app, _| app.interaction.open_crumb),
         None,
         "confirming a row closes its menu"
     );
@@ -381,7 +393,9 @@ fn archived_and_missing_worktrees_cannot_be_selected(cx: &mut TestAppContext) {
         Some(fixture.checkout.clone())
     );
     assert_eq!(
-        fixture.view.read_with(cx, |app, _| app.open_crumb),
+        fixture
+            .view
+            .read_with(cx, |app, _| app.interaction.open_crumb),
         Some(Crumb::Worktree),
         "an unavailable row did not dismiss the picker"
     );
@@ -516,7 +530,12 @@ fn starting_a_worktree_closes_the_picker_before_opening_the_dialog(cx: &mut Test
     .unwrap();
     cx.run_until_parked();
     assert!(fixture.view.read_with(cx, |app, _| app.worktree.is_some()));
-    assert_eq!(fixture.view.read_with(cx, |app, _| app.open_crumb), None);
+    assert_eq!(
+        fixture
+            .view
+            .read_with(cx, |app, _| app.interaction.open_crumb),
+        None
+    );
     close(&fixture, cx);
 }
 
@@ -540,7 +559,9 @@ fn a_press_that_starts_on_a_crumb_does_not_move_the_window(cx: &mut TestAppConte
     cx.run_until_parked();
     // The press was the crumb's: it opened its menu rather than moving anything.
     assert_eq!(
-        fixture.view.read_with(cx, |app, _| app.open_crumb),
+        fixture
+            .view
+            .read_with(cx, |app, _| app.interaction.open_crumb),
         Some(Crumb::Item)
     );
     assert_eq!(

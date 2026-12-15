@@ -1381,7 +1381,7 @@ impl TerminalWindow {
         self.sync_opencode_sessions(cx);
         self.prune_diff_cache();
         self.focus_pending = false;
-        self.open_crumb = None;
+        self.interaction.open_crumb = None;
         if let Some(path) = path {
             self.request_file_diff(checkout, &path, cx);
         } else {
