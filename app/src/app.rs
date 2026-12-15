@@ -1167,18 +1167,32 @@ impl TerminalWindow {
     fn offer_workspace_recovery(
         &self,
         path: PathBuf,
-        error: String,
+        error: WorkspaceLoadError,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !error.can_back_up {
+            crate::confirmation::ask(
+                window, cx, "Couldn’t load the workspace",
+                format!("{}\n{}\n\nMuster can’t safely back up this file. Workspace changes won’t be saved this session. Check the file and reopen Muster.", path.display(), error.message),
+                &[("Don’t save", ButtonVariant::Default), ("Open folder", ButtonVariant::Primary)],
+                move |choice, _, cx| {
+                    if choice == 1 {
+                        cx.reveal_path(&path);
+                    }
+                },
+            );
+            return;
+        }
         let view = cx.weak_entity();
         crate::confirmation::ask(
             window,
             cx,
             "Couldn’t load the workspace",
             format!(
-                "{}\n{error}\n\nWorkspace changes won’t be saved unless you start fresh.",
-                path.display()
+                "{}\n{}\n\nWorkspace changes won’t be saved unless you start fresh.",
+                path.display(),
+                error.message
             ),
             &[
                 ("Don’t save", ButtonVariant::Default),
@@ -4487,10 +4501,24 @@ pub(crate) fn toggle(set: &mut std::collections::HashSet<String>, id: &str) {
     }
 }
 
+struct WorkspaceLoadError {
+    message: String,
+    can_back_up: bool,
+}
+
+impl WorkspaceLoadError {
+    fn new(path: &Path, message: String) -> Self {
+        Self {
+            message,
+            can_back_up: muster_core::navigation::workspace_backup_eligible(path),
+        }
+    }
+}
+
 struct RestoredNavigation {
     navigation: Navigation,
     state_path: Option<PathBuf>,
-    workspace_error: Option<String>,
+    workspace_error: Option<WorkspaceLoadError>,
     errors: Vec<String>,
 }
 fn restore_navigation(cwd: &Path) -> RestoredNavigation {
@@ -4498,9 +4526,15 @@ fn restore_navigation(cwd: &Path) -> RestoredNavigation {
     let state_path = navigation::state_path()
         .map_err(|error| errors.push(error))
         .ok();
-    let (state, workspace_error) = match state_path.as_deref().map(navigation::load).transpose() {
-        Ok(state) => (state.unwrap_or_default(), None),
-        Err(error) => (Default::default(), Some(error)),
+    let (state, workspace_error) = match state_path.as_deref() {
+        Some(path) => match navigation::load(path) {
+            Ok(state) => (state, None),
+            Err(error) => (
+                Default::default(),
+                Some(WorkspaceLoadError::new(path, error)),
+            ),
+        },
+        None => (Default::default(), None),
     };
     let mut nav = Navigation::new();
     let active_checkout_id = state.active_checkout_id.clone();

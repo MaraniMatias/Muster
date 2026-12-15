@@ -3655,6 +3655,40 @@ const TEST_CONFIRMATION_CHOICES: &[(&str, gpui_kit::component::button::ButtonVar
 ];
 
 #[gpui_kit::test]
+fn workspace_recovery_hides_start_fresh_for_unsafe_paths(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("original");
+    std::fs::write(&target, "broken").unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let hard_link = dir.path().join("hard-link");
+    std::fs::hard_link(&target, &hard_link).unwrap();
+    for path in [link, hard_link, dir.path().to_owned()] {
+        let error = WorkspaceLoadError::new(&path, navigation::load(&path).unwrap_err());
+        cx.update_window(fixture.handle, |_, window, cx| {
+            fixture.view.update(cx, |app, cx| {
+                app.offer_workspace_recovery(path, error, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(confirmation_open(fixture.handle, cx));
+        cx.update_window(fixture.handle, |_, window, _| {
+            assert_eq!(
+                window.find(("confirmation-choice", 1usize)).label(),
+                Some("Open folder")
+            );
+            assert!(window.try_find(("confirmation-choice", 2usize)).is_none());
+        })
+        .unwrap();
+        answer_confirmation(fixture.handle, "Don’t save", cx);
+        cx.run_until_parked();
+    }
+    assert_eq!(std::fs::read(target).unwrap(), b"broken");
+}
+
+#[gpui_kit::test]
 fn workspace_recovery_requires_confirmation_before_moving_the_original(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
     let dir = tempfile::tempdir().unwrap();
@@ -3663,7 +3697,8 @@ fn workspace_recovery_requires_confirmation_before_moving_the_original(cx: &mut 
     let offer = |cx: &mut TestAppContext| {
         cx.update_window(fixture.handle, |_, window, cx| {
             fixture.view.update(cx, |app, cx| {
-                app.offer_workspace_recovery(path.clone(), "Invalid workspace".into(), window, cx);
+                let error = WorkspaceLoadError::new(&path, "Invalid workspace".into());
+                app.offer_workspace_recovery(path.clone(), error, window, cx);
             });
         })
         .unwrap();

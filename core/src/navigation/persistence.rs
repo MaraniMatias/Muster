@@ -194,22 +194,33 @@ pub fn load(path: &Path) -> Result<NavigationState, String> {
     Ok(state)
 }
 
+fn workspace_backup_metadata(path: &Path) -> Result<fs::Metadata, String> {
+    use std::os::unix::fs::MetadataExt;
+
+    let meta = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Err("Only a regular workspace file without links can be backed up.".into());
+    }
+    Ok(meta)
+}
+
+/// Preflight for the recovery dialog, not authorization to move the file.
+pub fn workspace_backup_eligible(path: &Path) -> bool {
+    workspace_backup_metadata(path).is_ok()
+}
+
 /// Move an unreadable workspace aside after explicit confirmation. The caller
 /// must hold the workspace lock and must not start the writer before this returns.
 pub fn back_up_invalid_workspace(path: &Path) -> Result<PathBuf, String> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 
-    let metadata = || fs::symlink_metadata(path).map_err(|error| error.to_string());
-    let before = metadata()?;
-    if !before.is_file() || before.nlink() != 1 {
-        return Err("Only a regular workspace file without links can be backed up.".into());
-    }
+    let before = workspace_backup_metadata(path)?;
     if load(path).is_ok() {
         return Err("The workspace is readable again. Reopen Muster to load it.".into());
     }
     let parent = path.parent().ok_or("Missing workspace folder")?;
     let name = path.file_name().ok_or("Missing workspace filename")?;
-    let current = metadata()?;
+    let current = workspace_backup_metadata(path)?;
     if (
         current.dev(),
         current.ino(),
