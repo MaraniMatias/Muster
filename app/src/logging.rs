@@ -7,18 +7,128 @@
 //! shows in its banner is still worth a record, because the banner is gone
 //! after the person dismisses it and the log is not.
 //!
-//! The level is `MUSTER_LOG`, defaulting to `info`. There is no module
-//! filtering here on purpose: this is a debugging aid for a desktop app that
-//! writes to stderr, not a service with a dozen subsystems to sort apart.
+//! `MUSTER_LOG` defaults to `info`. Only the instance holding the workspace
+//! lock also writes to disk. Logging failures must never prevent startup.
 
-use std::io::Write;
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Write},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
-/// The sink every record goes to.
-struct Stderr;
+const MAX_BYTES: u64 = 1024 * 1024;
+static FILE_LOG: OnceLock<Mutex<FileLog>> = OnceLock::new();
 
-impl Log for Stderr {
+struct FileLog {
+    path: PathBuf,
+    file: File,
+}
+
+fn private_directory(path: &Path) -> io::Result<()> {
+    let dir = File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)?;
+    require_private(&dir.metadata()?)
+}
+
+fn require_private(meta: &fs::Metadata) -> io::Result<()> {
+    // SAFETY: geteuid has no arguments or preconditions.
+    if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
+impl FileLog {
+    fn open(root: &Path) -> io::Result<Self> {
+        private_directory(root)?;
+        let logs = root.join("logs");
+        match fs::DirBuilder::new().mode(0o700).create(&logs) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            result => result?,
+        }
+        private_directory(&logs)?;
+        let path = logs.join("muster.log");
+        let file = Self::open_file(&path)?;
+        Ok(Self { path, file })
+    }
+
+    fn open_file(path: &Path) -> io::Result<File> {
+        let file = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        let meta = file.metadata()?;
+        require_private(&meta)?;
+        if !meta.is_file() || meta.nlink() != 1 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(file)
+    }
+
+    fn append(&mut self, line: &str) -> io::Result<()> {
+        let seconds = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let prefix = format!("{seconds} {} ", env!("CARGO_PKG_VERSION"));
+        let limit = MAX_BYTES as usize - prefix.len();
+        let line = if line.len() > limit {
+            "[oversized log record omitted]\n"
+        } else {
+            line
+        };
+        if self.file.metadata()?.len() > (limit - line.len()) as u64 {
+            fs::rename(&self.path, self.path.with_extension("log.1"))?;
+            self.file = Self::open_file(&self.path)?;
+        }
+        self.file.write_all(prefix.as_bytes())?;
+        self.file.write_all(line.as_bytes())
+    }
+}
+
+/// Enable private diagnostics after acquiring the single-instance lock.
+pub fn enable_file_log(_instance: &muster_core::navigation::NativeInstanceLock) {
+    if log::max_level() == LevelFilter::Off {
+        return;
+    }
+    let Ok(state) = muster_core::navigation::state_path() else {
+        return;
+    };
+    let Some(root) = state.parent() else { return };
+    let log = match FileLog::open(root) {
+        Ok(log) => log,
+        Err(error) => {
+            eprintln!("muster: cannot open the diagnostic log: {error}");
+            return;
+        }
+    };
+    if FILE_LOG.set(Mutex::new(log)).is_err() {
+        return;
+    }
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        // A panic inside the logger must not wait on its own lock.
+        if let Some(log) = FILE_LOG.get()
+            && let Ok(mut log) = log.try_lock()
+        {
+            let _ = log.append(&format!("[PANIC] {info}\n"));
+        }
+        previous(info);
+    }));
+}
+
+struct Diagnostics;
+
+impl Log for Diagnostics {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
         metadata.level() <= log::max_level()
     }
@@ -36,6 +146,11 @@ impl Log for Stderr {
         // One write, so two records cannot interleave mid-line, and a failed
         // write is not worth a second warning about the warning channel.
         let _ = std::io::stderr().write_all(line.as_bytes());
+        if let Some(log) = FILE_LOG.get()
+            && let Ok(mut log) = log.lock()
+        {
+            let _ = log.append(&line);
+        }
     }
 
     fn flush(&self) {
@@ -64,7 +179,7 @@ pub fn install() -> LevelFilter {
         .as_deref()
         .and_then(parse_level)
         .unwrap_or(LevelFilter::Info);
-    if log::set_boxed_logger(Box::new(Stderr)).is_ok() {
+    if log::set_boxed_logger(Box::new(Diagnostics)).is_ok() {
         log::set_max_level(level);
     }
     level
@@ -89,6 +204,75 @@ fn parse_level(text: &str) -> Option<LevelFilter> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn workspace() -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        root
+    }
+
+    #[test]
+    fn diagnostics_capture_panics_and_preserve_stderr() {
+        // Isolate the process-wide logger and panic hook from other tests.
+        const CHILD: &str = "MUSTER_TEST_PANIC_LOG";
+        if std::env::var_os(CHILD).is_some() {
+            install();
+            let instance = muster_core::navigation::NativeInstanceLock::acquire().unwrap();
+            enable_file_log(&instance);
+            log::warn!("diagnostic test warning");
+            panic!("diagnostic test panic");
+        }
+        let home = workspace();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "logging::tests::diagnostics_capture_panics_and_preserve_stderr",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("HOME", home.path())
+            .env("MUSTER_LOG", "warn")
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let file = fs::read_to_string(home.path().join(".muster/logs/muster.log")).unwrap();
+        assert!(file.contains("[PANIC]"));
+        for output in [file.as_str(), &String::from_utf8_lossy(&output.stderr)] {
+            assert!(output.contains("diagnostic test warning"));
+            assert!(output.contains("diagnostic test panic"));
+            assert!(output.contains("logging.rs:"));
+        }
+    }
+
+    #[test]
+    fn diagnostics_rotate_and_keep_only_the_last_backup() {
+        let root = workspace();
+        let mut log = FileLog::open(root.path()).unwrap();
+        let backup = log.path.with_extension("log.1");
+        log.append("first\n").unwrap();
+        for next in ["second\n", "third\n"] {
+            log.file.set_len(MAX_BYTES).unwrap();
+            log.append(next).unwrap();
+            assert!(fs::read_to_string(&log.path).unwrap().ends_with(next));
+        }
+        assert!(fs::read_to_string(backup).unwrap().contains("second\n"));
+        assert_eq!(log.file.metadata().unwrap().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn diagnostics_refuse_linked_files_and_directories() {
+        use std::os::unix::fs::symlink;
+        let root = workspace();
+        let other = workspace();
+        symlink(other.path(), root.path().join("logs")).unwrap();
+        assert!(FileLog::open(root.path()).is_err());
+        let logs = other.path().join("logs");
+        fs::DirBuilder::new().mode(0o700).create(&logs).unwrap();
+        symlink(root.path().join("target"), logs.join("muster.log")).unwrap();
+        assert!(FileLog::open(other.path()).is_err());
+        assert!(!root.path().join("target").exists());
+    }
 
     #[test]
     fn a_level_is_named_by_the_word_a_person_would_type() {

@@ -107,7 +107,7 @@ If it still does not start, check the [startup log](#muster-wont-start).
 
 ### Muster won't start
 
-Quit any running instance, then start Muster from a terminal to see its log:
+If Muster cannot acquire its workspace lock, it reports the error on stderr and tries to show a dialog (on Linux this requires Zenity or KDialog). Quit any running instance, then start Muster from a terminal to see its log:
 
 ```sh
 # Linux
@@ -115,6 +115,8 @@ MUSTER_LOG=debug Muster
 # macOS, when installed in Applications
 MUSTER_LOG=debug /Applications/Muster.app/Contents/MacOS/Muster
 ```
+
+After acquiring the lock, Muster also writes diagnostics and Rust panic reports to `~/.muster/logs/muster.log`. It keeps one previous file (`muster.log.1`), rotating at 1 MiB. Check for private paths and other sensitive details before sharing a log. Set `MUSTER_LOG=off` to disable file logging.
 
 If the error names a workspace or review state file, back it up before removing it. Deleting it starts that store empty; it does not remove your repository files.
 
