@@ -812,6 +812,57 @@ impl RemovalCheck {
     }
 }
 
+impl LiveTerminal {
+    fn needs_close_confirmation(&self) -> bool {
+        let status = self.shell.session.status();
+        status.foreground.running
+            || status.poll_error.is_some()
+            || matches!(status.shell, ShellState::Unknown)
+    }
+}
+
+impl TerminalsState {
+    /// Inactive shells can change their title or exit status without waking the window.
+    fn rows_changed(&self, previous: &mut HashMap<String, TerminalRowStatus>) -> bool {
+        let terminals = &self.terminals;
+        let mut changed = previous.len() != terminals.len();
+        previous.retain(|id, _| terminals.contains_key(id));
+        for (id, terminal) in terminals {
+            let session = &terminal.shell.session;
+            let current = TerminalRowStatus {
+                status: session.status(),
+                title: session.title(),
+                last_exit: session.last_command_exit(),
+            };
+            if previous.get(id) != Some(&current) {
+                previous.insert(id.clone(), current);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn exited_ids(&self, closing: &HashSet<String>) -> Vec<String> {
+        self.terminals
+            .iter()
+            .filter(|(id, terminal)| {
+                !closing.contains(*id)
+                    && matches!(
+                        terminal.shell.session.status().shell,
+                        ShellState::Exited { .. }
+                    )
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    fn needs_close_confirmation(&self) -> bool {
+        self.terminals
+            .values()
+            .any(LiveTerminal::needs_close_confirmation)
+    }
+}
+
 impl WindowFrame {
     /// Watch whether the platform is presenting this window, and repaint on the
     /// way back in.
@@ -1833,26 +1884,6 @@ impl TerminalWindow {
         }
     }
 
-    /// Inactive shells can change their title or exit status without waking the window.
-    fn terminal_rows_changed(&self, previous: &mut HashMap<String, TerminalRowStatus>) -> bool {
-        let terminals = &self.terminals_state.terminals;
-        let mut changed = previous.len() != terminals.len();
-        previous.retain(|id, _| terminals.contains_key(id));
-        for (id, terminal) in terminals {
-            let session = &terminal.shell.session;
-            let current = TerminalRowStatus {
-                status: session.status(),
-                title: session.title(),
-                last_exit: session.last_command_exit(),
-            };
-            if previous.get(id) != Some(&current) {
-                previous.insert(id.clone(), current);
-                changed = true;
-            }
-        }
-        changed
-    }
-
     /// The window's background loop: one wake every [`TICK`], and on each wake
     /// whatever the window's current visibility says is due.
     ///
@@ -1873,7 +1904,7 @@ impl TerminalWindow {
                         app.push_error(error, cx);
                     }
                     let cadence = cadence(app.frame.visible);
-                    if app.frame.visible && app.terminal_rows_changed(&mut terminal_rows) {
+                    if app.frame.visible && app.terminals_state.rows_changed(&mut terminal_rows) {
                         cx.notify();
                     }
                     // Counted far less often than membership is refreshed: a
@@ -2187,11 +2218,7 @@ impl TerminalWindow {
         let Some(terminal) = self.terminals_state.terminals.get(id) else {
             return;
         };
-        let status = terminal.shell.session.status();
-        if status.foreground.running
-            || status.poll_error.is_some()
-            || matches!(status.shell, ShellState::Unknown)
-        {
+        if terminal.needs_close_confirmation() {
             let id = id.to_owned();
             let view = cx.entity().downgrade();
             crate::confirmation::ask(window, cx, "Close this terminal?",
@@ -2224,19 +2251,9 @@ impl TerminalWindow {
         if self.interaction.closing {
             return;
         }
-        let exited: Vec<String> = self
+        let exited = self
             .terminals_state
-            .terminals
-            .iter()
-            .filter(|(id, terminal)| {
-                !self.interaction.closing_sessions.contains(*id)
-                    && matches!(
-                        terminal.shell.session.status().shell,
-                        ShellState::Exited { .. }
-                    )
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
+            .exited_ids(&self.interaction.closing_sessions);
         for id in exited {
             self.request_close_terminal(&id, window, cx);
         }
@@ -2303,12 +2320,8 @@ impl TerminalWindow {
         if self.interaction.closing {
             return;
         }
-        let busy = self.terminals_state.terminals.values().any(|terminal| {
-            let status = terminal.shell.session.status();
-            status.foreground.running
-                || status.poll_error.is_some()
-                || matches!(status.shell, ShellState::Unknown)
-        }) || !self.navigation.pending.is_empty();
+        let busy =
+            self.terminals_state.needs_close_confirmation() || !self.navigation.pending.is_empty();
         // The window's own size is kept as it is left, so the next launch
         // opens the window the way it was left.
         self.frame.save_window_geometry();
