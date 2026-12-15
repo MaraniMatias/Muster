@@ -416,6 +416,13 @@ impl ButtonA11y for Button {
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct TerminalRowStatus {
+    status: crate::terminal::SessionStatus,
+    title: Option<String>,
+    last_exit: Option<i32>,
+}
+
 pub(crate) struct LiveTerminal {
     pub(crate) checkout_id: String,
     pub(crate) view: Entity<TerminalView>,
@@ -1750,6 +1757,26 @@ impl TerminalWindow {
         }
     }
 
+    /// Inactive shells can change their title or exit status without waking the window.
+    fn terminal_rows_changed(&self, previous: &mut HashMap<String, TerminalRowStatus>) -> bool {
+        let terminals = &self.terminals_state.terminals;
+        let mut changed = previous.len() != terminals.len();
+        previous.retain(|id, _| terminals.contains_key(id));
+        for (id, terminal) in terminals {
+            let session = &terminal.shell.session;
+            let current = TerminalRowStatus {
+                status: session.status(),
+                title: session.title(),
+                last_exit: session.last_command_exit(),
+            };
+            if previous.get(id) != Some(&current) {
+                previous.insert(id.clone(), current);
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// The window's background loop: one wake every [`TICK`], and on each wake
     /// whatever the window's current visibility says is due.
     ///
@@ -1761,20 +1788,16 @@ impl TerminalWindow {
         let background = cx.background_executor().clone();
         self.frame._maintenance = Some(cx.spawn(async move |view, cx| {
             let mut ticks: u64 = 0;
+            let mut terminal_rows = HashMap::new();
             loop {
                 background.timer(TICK).await;
                 ticks += 1;
                 let Ok((epoch, roots, closing)) = view.update(cx, |app, cx| {
                     if let Some(error) = app.terminals_state.owner.writer_failure() {
                         app.push_error(error, cx);
-                        cx.notify();
                     }
                     let cadence = cadence(app.frame.visible);
-                    // A hidden window is not looked at, so it is not repainted
-                    // on a timer either. It becomes visible again through the
-                    // visibility observer, which repaints on the way back.
-                    if app.frame.visible {
-                        // Status changes repaint inactive terminal rows too.
+                    if app.frame.visible && app.terminal_rows_changed(&mut terminal_rows) {
                         cx.notify();
                     }
                     // Counted far less often than membership is refreshed: a
@@ -1862,6 +1885,7 @@ impl TerminalWindow {
                             return false;
                         }
                         let previous = app.diff_checkout_paths();
+                        let mut changed = false;
                         for (id, result) in results {
                             if !app.navigation.repos.iter().any(|repo| repo.id == id) {
                                 continue;
@@ -1874,7 +1898,7 @@ impl TerminalWindow {
                                     if opened.repo.id != id {
                                         continue;
                                     }
-                                    app.navigation.merge(opened, false)
+                                    changed |= app.navigation.merge_repo(opened.repo);
                                 }
                                 Err(error) => {
                                     if let Some(repo) =
@@ -1892,7 +1916,10 @@ impl TerminalWindow {
                         if previous != app.diff_checkout_paths() {
                             app.refresh_diff_totals(cx);
                         }
-                        cx.notify();
+                        // Discovery errors already notify through push_error.
+                        if changed && app.frame.visible {
+                            cx.notify();
+                        }
                         true
                     })
                     .is_err()
@@ -2028,6 +2055,7 @@ impl TerminalWindow {
         {
             return;
         }
+        let mut changed = false;
         for (id, path, total) in totals {
             let is_current = !self.navigation.archived.contains(&id)
                 && self
@@ -2039,15 +2067,17 @@ impl TerminalWindow {
             }
             match total {
                 Ok(total) => {
-                    self.files_panel.diff_totals.insert(id, total);
+                    changed |= self.files_panel.diff_totals.insert(id, total) != Some(total);
                 }
                 Err(error) => {
                     log::debug!("muster: {path}: {error}");
-                    self.files_panel.diff_totals.remove(&id);
+                    changed |= self.files_panel.diff_totals.remove(&id).is_some();
                 }
             }
         }
-        cx.notify();
+        if changed && self.frame.visible {
+            cx.notify();
+        }
     }
 
     pub(crate) fn request_close_terminal(

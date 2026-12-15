@@ -83,28 +83,39 @@ impl Navigation {
 
     /// Background refresh only changes membership, never navigation. Keep a vanished
     /// checkout with its live sessions, reporting it missing instead of losing ownership.
-    pub fn merge(&mut self, mut opened: OpenedDirectory, select: bool) {
-        if let Some(previous) = self.repos.iter_mut().find(|repo| repo.id == opened.repo.id) {
-            opened.repo.created_at.clone_from(&previous.created_at);
-            for checkout in &mut opened.repo.checkouts {
+    pub fn merge(&mut self, opened: OpenedDirectory, select: bool) {
+        self.merge_repo(opened.repo);
+        if select && !self.archived.contains(&opened.checkout_id) {
+            self.select_checkout(&opened.checkout_id);
+        }
+    }
+
+    /// Returns whether discovery changed anything visible, including branch and HEAD changes.
+    pub(crate) fn merge_repo(&mut self, mut repo: Repo) -> bool {
+        if let Some(previous) = self.repos.iter_mut().find(|old| old.id == repo.id) {
+            repo.created_at.clone_from(&previous.created_at);
+            for checkout in &mut repo.checkouts {
                 if let Some(old) = previous.checkouts.iter().find(|old| old.id == checkout.id) {
                     checkout.sessions.clone_from(&old.sessions);
                 }
             }
             for old in &previous.checkouts {
-                if !opened.repo.checkouts.iter().any(|item| item.id == old.id) {
+                if !repo.checkouts.iter().any(|item| item.id == old.id) {
                     let mut missing = old.clone();
                     missing.is_missing = true;
-                    opened.repo.checkouts.push(missing);
+                    repo.checkouts.push(missing);
                 }
             }
-            *previous = opened.repo;
+            // Discovery stamps each read. Keep the stamp without repainting for it.
+            previous.last_opened_at.clone_from(&repo.last_opened_at);
+            if *previous == repo {
+                return false;
+            }
+            *previous = repo;
         } else {
-            self.repos.push(opened.repo);
+            self.repos.push(repo);
         }
-        if select && !self.archived.contains(&opened.checkout_id) {
-            self.select_checkout(&opened.checkout_id);
-        }
+        true
     }
 
     pub fn restore_active_checkout(&mut self, checkout_id: Option<&str>) -> bool {
@@ -571,6 +582,25 @@ mod tests {
 
     fn panel_order(nav: &Navigation) -> Vec<String> {
         nav.repos.iter().map(|repo| repo.id.clone()).collect()
+    }
+
+    #[test]
+    fn discovery_reports_visible_changes_but_not_a_fresh_timestamp() {
+        let (_dir, mut nav, id) = fixture();
+        let mut repo = nav.repos[0].clone();
+        nav.repos[0].checkouts[0]
+            .sessions
+            .push(session("shell", &id));
+        repo.last_opened_at = "later".into();
+        assert!(!nav.merge_repo(repo.clone()));
+        assert_eq!(nav.repos[0].last_opened_at, "later");
+        assert_eq!(nav.repos[0].checkouts[0].sessions.len(), 1);
+        repo.checkouts[0].branch = Some("topic".into());
+        assert!(nav.merge_repo(repo.clone()));
+        assert!(!nav.merge_repo(repo.clone()));
+        repo.checkouts.clear();
+        assert!(nav.merge_repo(repo.clone()));
+        assert!(!nav.merge_repo(repo));
     }
 
     #[test]
