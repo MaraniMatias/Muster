@@ -627,6 +627,24 @@ pub fn export_review_markdown(
     timestamp: &str,
     markdown: &str,
 ) -> Result<PathBuf, String> {
+    export_review_with_receipt(repo, checkout, storage, timestamp, markdown)
+        .map(|receipt| receipt.path)
+}
+
+/// An export succeeded even if Git could not hide the local file from status.
+#[derive(Debug)]
+pub struct ReviewExportReceipt {
+    pub path: PathBuf,
+    pub exclusion_error: Option<String>,
+}
+
+pub fn export_review_with_receipt(
+    repo: &Repo,
+    checkout: &Checkout,
+    storage: ReviewStorage,
+    timestamp: &str,
+    markdown: &str,
+) -> Result<ReviewExportReceipt, String> {
     if !valid_review_timestamp(timestamp) {
         return Err("review export timestamp is invalid".into());
     }
@@ -639,11 +657,15 @@ pub fn export_review_markdown(
     let (base, relative) = review_export_location(repo, checkout, storage)?;
     let parent = open_root(&base).map_err(|error| error.to_string())?;
     let directory = create_directories(&parent, &relative)?;
-    if storage == ReviewStorage::Workdir {
-        crate::navigation::ensure_reviews_ignored(repo, checkout)?;
-    }
+    let exclusion_error = match storage {
+        ReviewStorage::Workdir => crate::navigation::ensure_reviews_ignored(repo, checkout).err(),
+        _ => None,
+    };
     let filename = create_review_file(&directory, timestamp, markdown.as_bytes())?;
-    Ok(base.join(relative).join(filename))
+    Ok(ReviewExportReceipt {
+        path: base.join(relative).join(filename),
+        exclusion_error,
+    })
 }
 
 /// The same destination shown in Settings and used by the exporter.

@@ -151,6 +151,43 @@ fn the_filesystem_root_is_not_a_workdir() {
 }
 
 #[test]
+fn review_export_survives_an_unsafe_git_exclude_without_writing_through_it() {
+    use crate::{files::export_review_markdown, review::ReviewStorage};
+    let temp = tempdir().unwrap();
+    let root = repository(temp.path());
+    let opened = open_directory(&root).unwrap();
+    let checkout = &opened.repo.checkouts[0];
+    let target = temp.path().join("private-exclusions");
+    fs::write(&target, "existing-rule\n").unwrap();
+    let link = temp.path().join("exclude-link");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let exclude = root.join(".git/info/exclude");
+    fs::rename(link, &exclude).unwrap();
+    let markdown = "<!-- muster-review-export -->\nreview\n";
+    let export = export_review_markdown(
+        &opened.repo,
+        checkout,
+        ReviewStorage::Workdir,
+        "2026-06-02-1234",
+        markdown,
+    )
+    .unwrap();
+    assert_eq!(fs::read_to_string(export).unwrap(), markdown);
+    let receipt = crate::files::export_review_with_receipt(
+        &opened.repo,
+        checkout,
+        ReviewStorage::Workdir,
+        "2026-06-02-1235",
+        markdown,
+    )
+    .unwrap();
+    assert!(receipt.exclusion_error.is_some());
+    assert_eq!(fs::read_to_string(receipt.path).unwrap(), markdown);
+    assert!(exclude.is_symlink());
+    assert_eq!(fs::read_to_string(target).unwrap(), "existing-rule\n");
+}
+
+#[test]
 fn review_exports_are_ignored_locally_across_worktrees_without_hiding_other_files() {
     use crate::{files::export_review_markdown, review::ReviewStorage};
     let temp = tempdir().unwrap();

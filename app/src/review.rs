@@ -2299,13 +2299,20 @@ impl TerminalWindow {
                     language: crate::document::syntax_language,
                 },
             );
-            muster_core::files::export_review_markdown(
+            muster_core::files::export_review_with_receipt(
                 &repo, &checkout, storage, &timestamp, &markdown,
             )
         });
         cx.spawn_in(window, async move |view, cx| {
             let result = worker.await;
             let _ = view.update(cx, |app, cx| {
+                let result = result.map(|receipt| {
+                    if let Some(error) = receipt.exclusion_error {
+                        log::warn!("Review export: {error}");
+                        app.push_info("Review saved. Git couldn’t exclude it, so it may appear in git status.", cx);
+                    }
+                    receipt.path
+                });
                 app.finish_review_export(&checkout_id, &completed, note_paths, result, cx);
             });
         })
