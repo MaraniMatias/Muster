@@ -2332,7 +2332,7 @@ impl TerminalWindow {
     }
 
     fn request_close(&mut self, action: CloseAction, window: &mut Window, cx: &mut Context<Self>) {
-        self.refresh_document_draft(cx);
+        self.document_pane.refresh_document_draft(cx);
         if self
             .document_pane
             .document_view

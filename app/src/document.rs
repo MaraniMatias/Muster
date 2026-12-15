@@ -1354,6 +1354,40 @@ fn document_body(
         .into_any_element()
 }
 
+impl crate::app::DocumentPane {
+    /// Somebody typed in the open document: whether it is now a draft.
+    ///
+    /// Asked of the editor's text rather than of a change event, so an undo back
+    /// to what the file holds is the end of a draft rather than a state a draft
+    /// can be stuck in.
+    pub(crate) fn refresh_document_draft(&mut self, cx: &App) {
+        let Some(view) = self.document_view.as_mut() else {
+            return;
+        };
+        view.dirty = *view.state.read(cx).text() != view.loaded.as_str();
+    }
+
+    /// Put the keyboard back on the list's first row, and the list with it.
+    ///
+    /// The highlight and the scroll are one thing: a list left scrolled away
+    /// from the row the keyboard points at hides that row, and the first row
+    /// is at the top of the content, so the list goes back to the top with it.
+    fn highlight_first_grammar(&mut self, scroll: &ScrollHandle) {
+        self.document_grammar_highlight = 0;
+        scroll.set_offset(point(px(0.), px(0.)));
+    }
+
+    /// The language the formatter is asked about, which is the one the editor
+    /// was given.
+    fn document_format_language(&self, grammar_key: &str, path: &str) -> String {
+        self.document_language_overrides
+            .get(grammar_key)
+            .map(String::as_str)
+            .unwrap_or_else(|| syntax_language(path))
+            .to_owned()
+    }
+}
+
 impl TerminalWindow {
     /// The repository and checkout one document is read from and written to.
     ///
@@ -1369,18 +1403,6 @@ impl TerminalWindow {
             .find(|repo| repo.checkouts.iter().any(|one| one.id == checkout))?
             .clone();
         Some((repo, self.navigation.checkout(checkout)?.clone()))
-    }
-
-    /// Somebody typed in the open document: whether it is now a draft.
-    ///
-    /// Asked of the editor's text rather than of a change event, so an undo back
-    /// to what the file holds is the end of a draft rather than a state a draft
-    /// can be stuck in.
-    pub(crate) fn refresh_document_draft(&mut self, cx: &App) {
-        let Some(view) = self.document_pane.document_view.as_mut() else {
-            return;
-        };
-        view.dirty = *view.state.read(cx).text() != view.loaded.as_str();
     }
 
     /// Keep one destructive destination until its Save / Discard / Cancel decision resolves.
@@ -1411,7 +1433,7 @@ impl TerminalWindow {
         if self.document_pane.pending_document_transition.is_none() {
             return;
         }
-        self.refresh_document_draft(cx);
+        self.document_pane.refresh_document_draft(cx);
         let Some(document) = self.document_pane.document_view.as_ref() else {
             if let Some(transition) = self.document_pane.pending_document_transition.take() {
                 transition(self, window, cx);
@@ -1474,7 +1496,7 @@ impl TerminalWindow {
     /// off the UI thread, and lands on the document only
     /// if that document is still the one on screen.
     pub(crate) fn save_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.refresh_document_draft(cx);
+        self.document_pane.refresh_document_draft(cx);
         let Some((checkout_id, path)) = self.document_pane.document_target.clone() else {
             return;
         };
@@ -1620,7 +1642,7 @@ impl TerminalWindow {
     /// Format the editor's captured text off the UI thread, and accept the answer
     /// only if the same document, language and text are still on screen.
     pub(crate) fn format_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.refresh_document_draft(cx);
+        self.document_pane.refresh_document_draft(cx);
         let Some((checkout_id, path)) = self.document_pane.document_target.clone() else {
             return;
         };
@@ -1792,16 +1814,6 @@ impl TerminalWindow {
         cx.notify();
     }
 
-    /// Put the keyboard back on the list's first row, and the list with it.
-    ///
-    /// The highlight and the scroll are one thing: a list left scrolled away
-    /// from the row the keyboard points at hides that row, and the first row
-    /// is at the top of the content, so the list goes back to the top with it.
-    fn highlight_first_grammar(&mut self, scroll: &ScrollHandle) {
-        self.document_pane.document_grammar_highlight = 0;
-        scroll.set_offset(point(px(0.), px(0.)));
-    }
-
     /// Watch the grammar menu's search field for as long as the menu is open.
     ///
     /// A typed character re-filters the list, so the row the keyboard was on
@@ -1825,7 +1837,7 @@ impl TerminalWindow {
             window,
             move |app, _, event, window, cx| match event {
                 InputEvent::Change => {
-                    app.highlight_first_grammar(&scroll);
+                    app.document_pane.highlight_first_grammar(&scroll);
                     cx.notify();
                 }
                 InputEvent::PressEnter {
@@ -1904,7 +1916,7 @@ impl TerminalWindow {
     /// The editor, not the file: this is what a person means by Cancel, and the
     /// file has not been written yet, so there is nothing on disk to restore.
     pub(crate) fn cancel_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.refresh_document_draft(cx);
+        self.document_pane.refresh_document_draft(cx);
         let Some(view) = self
             .document_pane
             .document_view
@@ -1951,7 +1963,7 @@ impl TerminalWindow {
         {
             return false;
         }
-        self.refresh_document_draft(cx);
+        self.document_pane.refresh_document_draft(cx);
         if self
             .document_pane
             .document_view
@@ -2033,7 +2045,7 @@ impl TerminalWindow {
         let grammar_key = document_language_key(&checkout_id, &path);
         // What a frame draws is what the editor holds, so the draft is settled
         // before anything asks about it.
-        self.refresh_document_draft(cx);
+        self.document_pane.refresh_document_draft(cx);
         if let Some(view) = self
             .document_pane
             .document_view
@@ -2056,7 +2068,9 @@ impl TerminalWindow {
             self.document_pane.document_request
         );
         let code_footer = self.document_code_footer(&identity, rendered);
-        let format_language = self.document_format_language(&grammar_key, &path);
+        let format_language = self
+            .document_pane
+            .document_format_language(&grammar_key, &path);
         let format_supported = prettier_parser(&path, &format_language).is_some();
         let grammar_selector =
             self.document_grammar_selector(&grammar_key, &checkout_id, &path, roles, window, cx);
@@ -2381,17 +2395,6 @@ impl TerminalWindow {
             .map(|checkout| Path::new(&checkout.path).join(path).display().to_string())
     }
 
-    /// The language the formatter is asked about, which is the one the editor
-    /// was given.
-    fn document_format_language(&self, grammar_key: &str, path: &str) -> String {
-        self.document_pane
-            .document_language_overrides
-            .get(grammar_key)
-            .map(String::as_str)
-            .unwrap_or_else(|| syntax_language(path))
-            .to_owned()
-    }
-
     /// The control that chooses the syntax highlighting language, offered only
     /// while the source is what the pane draws.
     fn document_grammar_selector(
@@ -2441,7 +2444,7 @@ impl TerminalWindow {
                                 app.document_pane.document_grammar_open = *open;
                                 // The menu opens on the row the keyboard points
                                 // at, and that row is the first one.
-                                app.highlight_first_grammar(&scroll);
+                                app.document_pane.highlight_first_grammar(&scroll);
                                 if *open {
                                     query.update(cx, |query, cx| query.set_value("", window, cx));
                                     app.watch_document_grammar_query(&query, &scroll, window, cx);
