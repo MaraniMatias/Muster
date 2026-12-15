@@ -1149,6 +1149,31 @@ fn a_send_the_service_never_heard_is_a_retry_rather_than_a_question() {
 }
 
 #[test]
+fn rechecking_an_unknown_round_recognizes_a_late_marker_without_resending() {
+    let fixture = Fixture::start();
+    fixture.service.swallow_next(1);
+    fixture.send(&fixture.notes()).unwrap_err();
+    let round = fixture
+        .store
+        .rounds(&fixture.checkout.id)
+        .unwrap()
+        .remove(0);
+    assert_eq!(fixture.settle(&round.id).status, RoundStatus::Unknown);
+    assert_eq!(fixture.settle(&round.id).status, RoundStatus::Unknown);
+
+    // The transcript catches up after the first checks missed the original prompt.
+    fixture
+        .service
+        .transcript
+        .lock()
+        .unwrap()
+        .push(round.prompt);
+    assert_eq!(fixture.settle(&round.id).status, RoundStatus::Dispatched);
+    assert_eq!(fixture.status(&round.id), RoundStatus::Dispatched);
+    assert_eq!(fixture.service.prompt_posts().len(), 1);
+}
+
+#[test]
 fn a_send_that_leaves_no_trace_is_blocked_and_only_a_person_unblocks_it() {
     let fixture = Fixture::start();
     fixture.service.swallow_next(1);

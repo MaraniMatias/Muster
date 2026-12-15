@@ -18,8 +18,8 @@
 //! send whose `connect` failed. `dispatching` is an unanswered question, and `unknown`
 //! is the answer to the one question nobody can answer — the service may still take a
 //! prompt it accepted and answered late, so an absent marker is not proof it did not.
-//! A message that may have landed is never sent a second time on this app's own: the
-//! way out of `unknown` is a person reading the round and asking for it ([`RoundStore::resend_round`]).
+//! A later check can confirm delivery of an `unknown` round. Only an explicit request
+//! from a person can put it back in the queue ([`RoundStore::resend_round`]).
 //!
 //! A round also *claims* the notes it carries, by id and by what they said at the time.
 //! Two windows asking to send one review therefore get one round rather than two, and a
@@ -550,7 +550,7 @@ impl RoundStore {
 
     /// Puts a blocked round back in line to be offered, because a person asked for it.
     ///
-    /// The only way out of [`RoundStatus::Unknown`], and it is never automatic: Muster will
+    /// Requeuing an [`RoundStatus::Unknown`] round is never automatic: Muster will
     /// not re-offer a message it cannot prove was not taken, but the person reading the
     /// round can decide that it is worth the risk of landing twice.
     pub fn resend_round(
@@ -587,9 +587,8 @@ impl RoundStore {
     /// the round is settled. A marker that is absent proves nothing: the service may have
     /// accepted a prompt and appended it after this question was answered, or accepted it
     /// and been restarted before persisting it, so an absent marker is the answer "not
-    /// yet, or never" and not "not delivered". The round therefore becomes
-    /// [`RoundStatus::Unknown`] and stays there — Muster does not put a message it cannot
-    /// prove was not taken back in line to be offered.
+    /// yet, or never" and not "not delivered". The round remains [`RoundStatus::Unknown`]
+    /// until a later check finds the marker or a person explicitly requests a retry.
     ///
     /// A question the service did not answer leaves the round exactly where it was: this
     /// never sends anything. The lock is held across the question, so a window cannot
@@ -606,12 +605,15 @@ impl RoundStore {
         let mut state = self.read()?;
         let index = round_index(&state, checkout_id, round_id)?;
         let round = state.rounds[index].clone();
-        if !round.status.is_pending() {
+        if round.status.is_settled() {
             // Already settled: a round the service answered for is never re-opened,
             // however the transcript looks now.
             return Ok(round);
         }
         let landed = client.session_mentions(&round.session_id, &round.marker)?;
+        if !landed && round.status == RoundStatus::Unknown {
+            return Ok(round);
+        }
         set_status(
             &mut state,
             index,
