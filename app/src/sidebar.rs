@@ -1345,6 +1345,94 @@ impl TerminalWindow {
         }
     }
 
+    fn checkout_line_counts(
+        id: &str,
+        (added, removed): (u64, u64),
+        row_group: &SharedString,
+        row_focused: bool,
+        has_close: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let roles = Roles::of(cx);
+        div()
+            .id(SharedString::from(format!("diff-{id}")))
+            .on_mouse_down(
+                gpui_kit::MouseButton::Left,
+                cx.listener({
+                    let id = id.to_owned();
+                    move |app, _, window, cx| {
+                        cx.stop_propagation();
+                        app.select_checkout_row(&id, window, cx);
+                    }
+                }),
+            )
+            .flex_none()
+            .flex()
+            .items_center()
+            .text_size(px(11.))
+            .when(has_close && row_focused, |slot| slot.mr(px(28.)))
+            .when(has_close, |slot| {
+                slot.group_hover(row_group.clone(), |style| style.mr(px(28.)))
+            })
+            // At rest the slot holds a bare `+`/`−`, which says the row
+            // has changes in the width this panel has ever reserved for
+            // it. The figures are one pointer away.
+            .when(added > 0, |slot| {
+                slot.child(
+                    div()
+                        .id(SharedString::from(format!("diff-mark-add-{id}")))
+                        .test_support()
+                        .text_color(roles.status.added)
+                        .when(row_focused, |mark| mark.w(px(0.)))
+                        .overflow_hidden()
+                        .group_hover(row_group.clone(), |style| style.w(px(0.)))
+                        .child("+"),
+                )
+            })
+            .when(removed > 0, |slot| {
+                slot.child(
+                    div()
+                        .id(SharedString::from(format!("diff-mark-del-{id}")))
+                        .test_support()
+                        .text_color(roles.status.removed)
+                        .when(row_focused, |mark| mark.w(px(0.)))
+                        .overflow_hidden()
+                        .group_hover(row_group.clone(), |style| style.w(px(0.)))
+                        .child("\u{2212}"),
+                )
+            })
+            .child(
+                div()
+                    .id(SharedString::from(format!("diff-figures-{id}")))
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .w(if row_focused {
+                        Length::Auto
+                    } else {
+                        px(0.).into()
+                    })
+                    .group_hover(row_group.clone(), |style| style.w(Length::Auto).ml(px(5.)))
+                    .when(added > 0, |figures| {
+                        figures.child(
+                            div()
+                                .text_color(roles.status.added)
+                                .child(format!("+{added}")),
+                        )
+                    })
+                    .when(removed > 0, |figures| {
+                        figures.child(
+                            div()
+                                .text_color(roles.status.removed)
+                                .child(format!("\u{2212}{removed}")),
+                        )
+                    }),
+            )
+    }
+
     fn workdir_row(
         &self,
         window: &mut Window,
@@ -1508,77 +1596,8 @@ impl TerminalWindow {
                     .child(name),
             )
             .when(repo.kind == RepoKind::Git && !checkout.is_missing, |row| {
-                match Self::line_slot(self.files_panel.diff_totals.get(&id)) {
-                    Some((added, removed)) => row.child(
-                        div()
-                            .id(SharedString::from(format!("diff-{id}")))
-                            .on_mouse_down(gpui_kit::MouseButton::Left, cx.listener({ let id=id.clone(); move |app,_,window,cx| { cx.stop_propagation(); app.select_checkout_row(&id, window, cx); } }))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .text_size(px(11.))
-                            .when(has_close && row_focused, |slot| slot.mr(px(28.)))
-                            .when(has_close, |slot| slot.group_hover(row_group.clone(), |style| style.mr(px(28.))))
-                            // At rest the slot holds a bare `+`/`−`, which says the row
-                            // has changes in the width this panel has ever reserved for
-                            // it. The figures are one pointer away.
-                            .when(added > 0, |slot| {
-                                slot.child(
-                                    div()
-                                        .id(SharedString::from(format!("diff-mark-add-{id}")))
-                                        .test_support()
-                                        .text_color(roles.status.added)
-                                        .when(row_focused, |mark| mark.w(px(0.)))
-                                        .overflow_hidden()
-                                        .group_hover(row_group.clone(), |style| {
-                                        style.w(px(0.))
-                                    })
-                                        .child("+"),
-                                )
-                            })
-                            .when(removed > 0, |slot| {
-                                slot.child(
-                                    div()
-                                        .id(SharedString::from(format!("diff-mark-del-{id}")))
-                                        .test_support()
-                                        .text_color(roles.status.removed)
-                                        .when(row_focused, |mark| mark.w(px(0.)))
-                                        .overflow_hidden()
-                                        .group_hover(row_group.clone(), |style| {
-                                            style.w(px(0.))
-                                        })
-                                        .child("\u{2212}"),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("diff-figures-{id}")))
-                                    .test_support()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.))
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .w(if row_focused { Length::Auto } else { px(0.).into() })
-                                    .group_hover(row_group.clone(), |style| {
-                                        style.w(Length::Auto).ml(px(5.))
-                                    })
-                                    .when(added > 0, |figures| {
-                                        figures.child(
-                                            div()
-                                                .text_color(roles.status.added)
-                                                .child(format!("+{added}")),
-                                        )
-                                    })
-                                    .when(removed > 0, |figures| {
-                                        figures.child(
-                                            div()
-                                                .text_color(roles.status.removed)
-                                                .child(format!("\u{2212}{removed}")),
-                                        )
-                                    }),
-                            ),
-                    ),
+                match line_slot {
+                    Some(counts) => row.child(Self::checkout_line_counts(&id, counts, &row_group, row_focused, has_close, cx)),
                     None => row,
                 }
             })
@@ -1715,29 +1734,12 @@ impl TerminalWindow {
             .into_any_element()
     }
 
-    fn session_row(
+    fn session_content(
         &self,
+        session: &Session,
         window: &mut Window,
-        cx: &mut Context<Self>,
-        checkout: &Checkout,
-        session: (&Session, usize),
-        drag_rows: Rc<RefCell<Vec<SidebarRowBounds>>>,
-        shown: (bool, bool),
-    ) -> Option<AnyElement> {
-        let (session, session_index) = session;
-        let (open_is_shown, view_is_shown) = shown;
-        let roles = Roles::of(cx);
-        let weak = cx.weak_entity();
-        let dragging = self
-            .interaction
-            .sidebar_drag
-            .as_ref()
-            .is_some_and(|drag| drag.started);
-        let dragging_terminal = self
-            .interaction
-            .sidebar_drag
-            .as_ref()
-            .is_some_and(|drag| drag.is_terminal());
+        roles: Roles,
+    ) -> Option<(String, String, AnyElement)> {
         let terminal = self.terminals_state.terminals.get(&session.id)?;
         let status = terminal.shell.session.status();
         // The title alone: a full snapshot would build the whole
@@ -1747,13 +1749,6 @@ impl TerminalWindow {
             status.foreground.app.as_deref(),
             terminal.shell.session.title().as_deref(),
         );
-        // A file or a change set is what the pane is showing, so a
-        // terminal does not wear the selection with it: one open
-        // item leaves one row reading as open, and the session that
-        // still holds its shell is not what this window is looking at.
-        let selected = self.navigation.active_session.as_deref() == Some(&session.id)
-            && !open_is_shown
-            && !view_is_shown;
         let busy = status.foreground.running;
         let unknown = status.poll_error.is_some() || status.shell == ShellState::Unknown;
         let program = crate::navigation::foreground_program(status.foreground.app.as_deref());
@@ -1806,11 +1801,7 @@ impl TerminalWindow {
                 .session
                 .last_command_exit()
                 .is_some_and(|code| code != 0);
-        let id = session.id.clone();
-        let click_id = id.clone();
-        let drag_id = id.clone();
-        let close_id = id.clone();
-        let row_click_id = id.clone();
+        let id = &session.id;
         // The state, in the words the row is read out in. The colour
         // and the glyph say the same thing, and a colour is not
         // something a screen reader reads.
@@ -1833,19 +1824,11 @@ impl TerminalWindow {
             "idle"
         };
         let state_label = session_row_label(&title, agent_suffix.as_deref(), state_note);
-        let closing = self.interaction.closing_sessions.contains(&id);
-        let renaming = self
-            .interaction
-            .editing
-            .as_ref()
-            .is_some_and(|edit| edit.id == id);
-        let row_clickable = !closing && !renaming;
-        let directory_available = !checkout.is_missing;
         let content = if let Some(editing) = self
             .interaction
             .editing
             .as_ref()
-            .filter(|edit| edit.id == id)
+            .filter(|edit| &edit.id == id)
         {
             div()
                 .flex()
@@ -1937,6 +1920,53 @@ impl TerminalWindow {
                 })
                 .into_any_element()
         };
+        Some((title, state_label, content))
+    }
+
+    fn session_row(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        checkout: &Checkout,
+        session: (&Session, usize),
+        drag_rows: Rc<RefCell<Vec<SidebarRowBounds>>>,
+        shown: (bool, bool),
+    ) -> Option<AnyElement> {
+        let (session, session_index) = session;
+        let (open_is_shown, view_is_shown) = shown;
+        let roles = Roles::of(cx);
+        let weak = cx.weak_entity();
+        let dragging = self
+            .interaction
+            .sidebar_drag
+            .as_ref()
+            .is_some_and(|drag| drag.started);
+        let dragging_terminal = self
+            .interaction
+            .sidebar_drag
+            .as_ref()
+            .is_some_and(|drag| drag.is_terminal());
+        let (title, state_label, content) = self.session_content(session, window, roles)?;
+        // A file or a change set is what the pane is showing, so a
+        // terminal does not wear the selection with it: one open
+        // item leaves one row reading as open, and the session that
+        // still holds its shell is not what this window is looking at.
+        let selected = self.navigation.active_session.as_deref() == Some(&session.id)
+            && !open_is_shown
+            && !view_is_shown;
+        let id = session.id.clone();
+        let click_id = id.clone();
+        let drag_id = id.clone();
+        let close_id = id.clone();
+        let row_click_id = id.clone();
+        let closing = self.interaction.closing_sessions.contains(&id);
+        let renaming = self
+            .interaction
+            .editing
+            .as_ref()
+            .is_some_and(|edit| edit.id == id);
+        let row_clickable = !closing && !renaming;
+        let directory_available = !checkout.is_missing;
         let row_group = SharedString::from(format!("session-row-{id}"));
         let (row_focus, row_focused) = sidebar_row_focus(window, cx, &id);
         let row = div()
