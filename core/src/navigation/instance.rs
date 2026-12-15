@@ -40,10 +40,19 @@ impl NativeInstanceLock {
                 format!("could not safely open native workspace directory: {error}")
             })?;
         let meta = dir.metadata().map_err(|error| error.to_string())?;
-        if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
-            return Err(
-                "native workspace directory must be private and owned by the current user".into(),
-            );
+        if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } {
+            return Err(format!(
+                "The workspace folder {} must belong to your account.",
+                directory.display()
+            ));
+        }
+        let mode = meta.mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return Err(format!(
+                "The workspace folder {} allows access by other users (permissions {mode:04o}). \
+                 Set the folder permissions to 0700 so only you have access, then reopen Muster.",
+                directory.display()
+            ));
         }
         // Resolve relative to the validated directory descriptor, not a path
         // whose last directory component could be exchanged between checks.

@@ -134,8 +134,16 @@ fn unsafe_directories_and_lockfiles_fail_closed() {
     assert!(NativeInstanceLock::acquire_in(&directory).is_err());
     fs::remove_file(&lock).unwrap();
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(NativeInstanceLock::acquire_in(&directory).is_err());
+    let error = NativeInstanceLock::acquire_in(&directory).unwrap_err();
+    assert!(error.contains(&directory.display().to_string()), "{error}");
+    assert!(error.contains("0755") && error.contains("0700"), "{error}");
+    assert!(!lock.exists());
+    assert_eq!(
+        fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+    drop(NativeInstanceLock::acquire_in(&directory).unwrap());
     let alias = temp.path().join("alias");
     symlink(&directory, &alias).unwrap();
     assert!(NativeInstanceLock::acquire_in(&alias).is_err());

@@ -118,6 +118,8 @@ MUSTER_LOG=debug /Applications/Muster.app/Contents/MacOS/Muster
 
 After acquiring the lock, Muster also writes diagnostics and Rust panic reports to `~/.muster/logs/muster.log`. It keeps one previous file (`muster.log.1`), rotating at 1 MiB. Check for private paths and other sensitive details before sharing a log. Set `MUSTER_LOG=off` to disable file logging.
 
+If the error says other users have access to `~/.muster`, check that it is your own directory and not a symbolic link. Run `chmod 700 "$HOME/.muster"` and reopen Muster. This changes only the directory permissions, not the files inside.
+
 If the error names a workspace or review state file, back it up before removing it. Deleting it starts that store empty; it does not remove your repository files.
 
 ## Development
