@@ -247,11 +247,13 @@ impl OpenItem {
     /// what this window is looking at.
     fn shown_by(&self, app: &TerminalWindow) -> bool {
         let document = app
+            .document_pane
             .document_target
             .as_ref()
             .map(|(checkout, path)| (checkout, path.as_str()))
             .or_else(|| {
-                app.open_document
+                app.document_pane
+                    .open_document
                     .as_ref()
                     .map(|(checkout, preview)| (checkout, preview.path()))
             });
@@ -291,16 +293,19 @@ impl TerminalWindow {
         let active = self.navigation.active_checkout.as_deref() == Some(checkout);
         let mut items = Vec::new();
         let document = self
+            .document_pane
             .document_target
             .as_ref()
             .map(|(id, path)| (id, path.as_str()))
             .or_else(|| {
-                self.open_document
+                self.document_pane
+                    .open_document
                     .as_ref()
                     .map(|(id, preview)| (id, preview.path()))
             });
         if active
             && self
+                .document_pane
                 .document_view
                 .as_ref()
                 .is_some_and(|view| view.is_dirty())

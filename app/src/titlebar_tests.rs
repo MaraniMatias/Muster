@@ -221,7 +221,7 @@ fn explicit_terminal_selection_closes_file_document_and_keeps_terminal(cx: &mut 
     let fixture = open(cx);
     fixture.view.update(cx, |app, cx| {
         let other = format!("other-checkout:{}", fixture.checkout);
-        app.open_document = Some((
+        app.document_pane.open_document = Some((
             other,
             crate::document::DocumentPreview::Text(muster_core::files::FilePreview {
                 path: "source.rs".into(),
@@ -239,7 +239,7 @@ fn explicit_terminal_selection_closes_file_document_and_keeps_terminal(cx: &mut 
     .unwrap();
     assert!(fixture
         .view
-        .read_with(cx, |app, _| app.open_document.is_none()));
+        .read_with(cx, |app, _| app.document_pane.open_document.is_none()));
     assert!(fixture
         .view
         .read_with(cx, |app, _| app.terminals.contains_key(&session)));
@@ -251,7 +251,7 @@ fn closing_a_document_restores_the_retained_terminal(cx: &mut TestAppContext) {
     let fixture = open(cx);
     let session = fixture.sessions[0].clone();
     fixture.view.update(cx, |app, cx| {
-        app.open_document = Some((
+        app.document_pane.open_document = Some((
             fixture.checkout.clone(),
             crate::document::DocumentPreview::Text(muster_core::files::FilePreview {
                 path: "source.rs".into(),
@@ -281,7 +281,7 @@ fn checkout_change_hides_another_checkouts_document(cx: &mut TestAppContext) {
     let other_checkout = opened.checkout_id.clone();
     fixture.view.update(cx, |app, cx| {
         app.navigation.merge(opened, false);
-        app.open_document = Some((
+        app.document_pane.open_document = Some((
             other_checkout,
             crate::document::DocumentPreview::Text(muster_core::files::FilePreview {
                 path: "elsewhere.rs".into(),

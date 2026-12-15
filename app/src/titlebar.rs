@@ -720,11 +720,13 @@ impl TerminalWindow {
         comparison_checkout: Option<&str>,
     ) -> (bool, Option<String>, CrumbGlyph) {
         let document_path = self
+            .document_pane
             .document_target
             .as_ref()
             .map(|(id, path)| (id, path.as_str()))
             .or_else(|| {
-                self.open_document
+                self.document_pane
+                    .open_document
                     .as_ref()
                     .map(|(id, preview)| (id, preview.path()))
             });

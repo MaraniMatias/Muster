@@ -16,7 +16,8 @@ use std::sync::Arc;
 /// selection of the reading copies.
 fn reading(fixture: &GitFixture, cx: &mut TestAppContext) -> String {
     fixture.view.read_with(cx, |app, cx| {
-        app.document_view
+        app.document_pane
+            .document_view
             .as_ref()
             .and_then(|view| view.reading.clone())
             .and_then(|reading| match reading {
@@ -1386,7 +1387,7 @@ async fn changes_open_in_the_center_and_refresh_without_replacing_the_terminal(
             app.open_diff,
             Some((fixture.checkout.clone(), Some("change.txt".into())))
         );
-        assert!(app.open_document.is_none());
+        assert!(app.document_pane.open_document.is_none());
         assert!(
             app.git_diff[&(fixture.checkout.clone(), "change.txt".into())]
                 .patch
@@ -2029,6 +2030,7 @@ async fn retry_after_a_failed_read_reads_the_file_again(cx: &mut TestAppContext)
         fixture
             .view
             .read(cx)
+            .document_pane
             .document_errors
             .contains_key(&(fixture.checkout.clone(), "late.txt".into()))
     })
@@ -2039,9 +2041,12 @@ async fn retry_after_a_failed_read_reads_the_file_again(cx: &mut TestAppContext)
                 .contains_key(&(fixture.checkout.clone(), "late.txt".into())),
             "a failed read was filed as a failed listing"
         );
-        assert!(app.open_document.is_none());
+        assert!(app.document_pane.open_document.is_none());
         assert_eq!(
-            app.document_target.as_ref().map(|(_, path)| path.as_str()),
+            app.document_pane
+                .document_target
+                .as_ref()
+                .map(|(_, path)| path.as_str()),
             Some("late.txt")
         );
     });
@@ -2062,6 +2067,7 @@ async fn retry_after_a_failed_read_reads_the_file_again(cx: &mut TestAppContext)
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, preview)| preview.text() == Some("here now\n"))
@@ -2069,7 +2075,7 @@ async fn retry_after_a_failed_read_reads_the_file_again(cx: &mut TestAppContext)
     .await;
     fixture.view.read_with(cx, |app, _| {
         assert!(
-            app.document_errors.is_empty(),
+            app.document_pane.document_errors.is_empty(),
             "the failure outlived its retry"
         );
         assert!(app
@@ -2576,13 +2582,18 @@ async fn a_json_file_is_visible_in_the_actual_workspace_editor(cx: &mut TestAppC
     })
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
-        fixture.view.read(cx).open_document.is_some()
+        fixture.view.read(cx).document_pane.open_document.is_some()
     })
     .await;
     cx.update_window(fixture.handle, |_, window, cx| window.render_frame(cx))
         .unwrap();
     let state = fixture.view.read_with(cx, |app, _| {
-        app.document_view.as_ref().unwrap().state.clone()
+        app.document_pane
+            .document_view
+            .as_ref()
+            .unwrap()
+            .state
+            .clone()
     });
     cx.update_window(fixture.handle, |_, window, cx| {
         let input = ("input", state.entity_id());
@@ -2597,8 +2608,8 @@ async fn a_json_file_is_visible_in_the_actual_workspace_editor(cx: &mut TestAppC
     })
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
-        assert!(app.open_document.is_none());
-        assert!(app.document_target.is_none());
+        assert!(app.document_pane.open_document.is_none());
+        assert!(app.document_pane.document_target.is_none());
     });
     close(&fixture, cx);
 }
@@ -2623,7 +2634,7 @@ async fn the_open_document_draws_its_caret(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
-        fixture.view.read(cx).open_document.is_some()
+        fixture.view.read(cx).document_pane.open_document.is_some()
     })
     .await;
     // The caret wears the toolkit's own caret colour, and it is a narrow bar:
@@ -2679,6 +2690,7 @@ async fn the_grammar_menu_is_a_search_over_one_list(cx: &mut TestAppContext) {
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, preview)| preview.path() == path)
@@ -2766,7 +2778,8 @@ async fn the_grammar_menu_is_a_search_over_one_list(cx: &mut TestAppContext) {
     cx.run_until_parked();
     fixture.view.read_with(cx, |app, _| {
         assert_eq!(
-            app.document_language_overrides
+            app.document_pane
+                .document_language_overrides
                 .values()
                 .next()
                 .map(String::as_str),
@@ -2799,6 +2812,7 @@ async fn the_grammar_menu_opens_on_the_row_the_keyboard_points_at(cx: &mut TestA
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, preview)| preview.path() == path)
@@ -2827,7 +2841,10 @@ async fn the_grammar_menu_opens_on_the_row_the_keyboard_points_at(cx: &mut TestA
     .unwrap();
     cx.run_until_parked();
     fixture.view.read_with(cx, |app, _| {
-        assert!(!app.document_grammar_open, "the menu is closed");
+        assert!(
+            !app.document_pane.document_grammar_open,
+            "the menu is closed"
+        );
     });
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
@@ -2875,6 +2892,7 @@ async fn the_grammar_menu_search_puts_the_list_back_at_the_first_row(cx: &mut Te
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, preview)| preview.path() == path)
@@ -2941,6 +2959,7 @@ async fn a_reader_can_force_the_grammar_a_file_wears(cx: &mut TestAppContext) {
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, preview)| preview.path() == path)
@@ -2967,7 +2986,12 @@ async fn a_reader_can_force_the_grammar_a_file_wears(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     let state = fixture.view.read_with(cx, |app, _| {
-        app.document_view.as_ref().unwrap().state.clone()
+        app.document_pane
+            .document_view
+            .as_ref()
+            .unwrap()
+            .state
+            .clone()
     });
     assert_eq!(
         state.read_with(cx, |state, _| state.language_name().to_string()),
@@ -2982,14 +3006,15 @@ async fn a_reader_can_force_the_grammar_a_file_wears(cx: &mut TestAppContext) {
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
         assert_eq!(
-            app.document_language_overrides
+            app.document_pane
+                .document_language_overrides
                 .values()
                 .next()
                 .map(String::as_str),
             Some("yaml")
         );
         assert!(
-            !app.document_grammar_open,
+            !app.document_pane.document_grammar_open,
             "choosing a grammar closes its menu"
         );
     });
@@ -3032,6 +3057,7 @@ async fn a_reader_can_force_the_grammar_a_file_wears(cx: &mut TestAppContext) {
             fixture
                 .view
                 .read(cx)
+                .document_pane
                 .open_document
                 .as_ref()
                 .is_some_and(|(_, preview)| preview.path() == selected_path)
@@ -3039,7 +3065,12 @@ async fn a_reader_can_force_the_grammar_a_file_wears(cx: &mut TestAppContext) {
         .await;
     }
     let restored = fixture.view.read_with(cx, |app, _| {
-        app.document_view.as_ref().unwrap().state.clone()
+        app.document_pane
+            .document_view
+            .as_ref()
+            .unwrap()
+            .state
+            .clone()
     });
     assert_eq!(
         restored.read_with(cx, |state, _| state.language_name().to_string()),
@@ -3069,13 +3100,19 @@ async fn a_reader_can_force_the_grammar_a_file_wears(cx: &mut TestAppContext) {
     .unwrap();
     let plain_text = fixture.view.read_with(cx, |app, _| {
         assert_eq!(
-            app.document_language_overrides
+            app.document_pane
+                .document_language_overrides
                 .values()
                 .next()
                 .map(String::as_str),
             Some("plaintext")
         );
-        app.document_view.as_ref().unwrap().state.clone()
+        app.document_pane
+            .document_view
+            .as_ref()
+            .unwrap()
+            .state
+            .clone()
     });
     assert_eq!(
         plain_text.read_with(cx, |state, _| state.language_name().to_string()),
@@ -3092,8 +3129,13 @@ async fn a_reader_can_force_the_grammar_a_file_wears(cx: &mut TestAppContext) {
     })
     .unwrap();
     let restored = fixture.view.read_with(cx, |app, _| {
-        assert!(app.document_language_overrides.is_empty());
-        app.document_view.as_ref().unwrap().state.clone()
+        assert!(app.document_pane.document_language_overrides.is_empty());
+        app.document_pane
+            .document_view
+            .as_ref()
+            .unwrap()
+            .state
+            .clone()
     });
     assert_eq!(
         restored.read_with(cx, |state, _| state.language_name().to_string()),
@@ -3335,6 +3377,7 @@ async fn a_markdown_document_opens_rendered_and_reads_as_source_on_request(
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, preview)| preview.path() == "README.md")
@@ -3361,6 +3404,7 @@ async fn a_markdown_document_opens_rendered_and_reads_as_source_on_request(
         let state = fixture
             .view
             .read(cx)
+            .document_pane
             .document_view
             .as_ref()
             .expect("a view")
@@ -3420,7 +3464,7 @@ async fn a_png_file_opens_as_a_direct_image_preview(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-        fixture.view.read(cx).open_document.as_ref().is_some_and(|(_, preview)| {
+        fixture.view.read(cx).document_pane.open_document.as_ref().is_some_and(|(_, preview)| {
             matches!(preview, crate::document::DocumentPreview::Image { path, .. } if path == "diagram.data")
         })
     })
@@ -3432,7 +3476,7 @@ async fn a_png_file_opens_as_a_direct_image_preview(cx: &mut TestAppContext) {
         assert!(window.try_find("document-toggle-reading").is_none());
         assert!(window.try_find("document-grammar").is_none());
         assert!(window.try_find("format-document").is_none());
-        assert!(fixture.view.read(cx).document_view.is_none());
+        assert!(fixture.view.read(cx).document_pane.document_view.is_none());
         window.click("close-document", cx);
     })
     .unwrap();
@@ -3455,7 +3499,8 @@ async fn a_closed_document_gives_up_the_picture_it_was_showing(cx: &mut TestAppC
     open(cx, &fixture, "diagram.data").await;
 
     let picture = fixture.view.read_with(cx, |app, _| {
-        app.open_document
+        app.document_pane
+            .open_document
             .as_ref()
             .and_then(|(_, preview)| preview.image())
             .cloned()
@@ -3506,7 +3551,8 @@ async fn a_closed_document_gives_up_the_pictures_it_named(cx: &mut TestAppContex
     );
 
     let prepared = fixture.view.read_with(cx, |app, _| {
-        app.document_view
+        app.document_pane
+            .document_view
             .as_ref()
             .and_then(|view| view.media.image("diagram.png"))
             .expect("the worker read the picture into this document")
@@ -3552,7 +3598,8 @@ async fn a_closed_document_gives_up_the_drawing_it_was_showing(cx: &mut TestAppC
     open(cx, &fixture, "drawing.svg").await;
 
     let drawing = fixture.view.read_with(cx, |app, _| {
-        app.document_view
+        app.document_pane
+            .document_view
             .as_ref()
             .and_then(|view| view.reading.as_ref())
             .and_then(|reading| match reading {
@@ -3623,13 +3670,13 @@ async fn a_read_that_answers_after_its_document_is_gone_publishes_nothing(cx: &m
     assert!(
         fixture
             .view
-            .read_with(cx, |app, _| app.document_view.is_none()),
+            .read_with(cx, |app, _| app.document_pane.document_view.is_none()),
         "a read that arrives after its document is gone does not bring it back"
     );
     assert_eq!(
         fixture
             .view
-            .read_with(cx, |app, _| app.document_assets.claims()),
+            .read_with(cx, |app, _| app.document_pane.document_assets.claims()),
         0,
         "and it leaves no claim on a picture nobody is showing"
     );
@@ -3684,6 +3731,7 @@ async fn a_picture_another_window_is_showing_is_not_retired_with_the_first(
     cx.wait_for(other_handle, Duration::from_secs(20), |_, cx| {
         other_view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, preview)| preview.path() == "diagram.data")
@@ -3691,7 +3739,8 @@ async fn a_picture_another_window_is_showing_is_not_retired_with_the_first(
     .await;
 
     let picture = fixture.view.read_with(cx, |app, _| {
-        app.open_document
+        app.document_pane
+            .open_document
             .as_ref()
             .and_then(|(_, preview)| preview.image())
             .cloned()
@@ -3763,6 +3812,7 @@ async fn an_svg_file_opens_as_its_drawing_and_reads_as_source_on_request(cx: &mu
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, preview)| preview.path() == "drawing.svg")
@@ -3789,6 +3839,7 @@ async fn an_svg_file_opens_as_its_drawing_and_reads_as_source_on_request(cx: &mu
         let state = fixture
             .view
             .read(cx)
+            .document_pane
             .document_view
             .as_ref()
             .expect("a view")
@@ -3802,6 +3853,7 @@ async fn an_svg_file_opens_as_its_drawing_and_reads_as_source_on_request(cx: &mu
     // that holds it is what the keyboard talks to.
     let focus = fixture.view.read_with(cx, |app, _| {
         match app
+            .document_pane
             .document_view
             .as_ref()
             .expect("a view")
@@ -3881,6 +3933,7 @@ async fn a_delimited_file_opens_as_its_table_and_reads_as_source_on_request(
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, preview)| preview.path() == "data.csv")
@@ -3913,6 +3966,7 @@ async fn a_delimited_file_opens_as_its_table_and_reads_as_source_on_request(
         let state = fixture
             .view
             .read(cx)
+            .document_pane
             .document_view
             .as_ref()
             .expect("a view")
@@ -3926,6 +3980,7 @@ async fn a_delimited_file_opens_as_its_table_and_reads_as_source_on_request(
     // holds it is what the keyboard talks to.
     let focus = fixture.view.read_with(cx, |app, _| {
         match app
+            .document_pane
             .document_view
             .as_ref()
             .expect("a view")
@@ -4094,13 +4149,14 @@ async fn the_keyboard_follows_the_reading_that_is_on_screen(cx: &mut TestAppCont
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, preview)| preview.path() == "README.md")
     })
     .await;
     let (state, preview) = fixture.view.read_with(cx, |app, _| {
-        let view = app.document_view.as_ref().expect("a view");
+        let view = app.document_pane.document_view.as_ref().expect("a view");
         let preview = match view.reading.clone().expect("a reading") {
             crate::document::Reading::Markdown(preview) => preview,
             crate::document::Reading::Picture { .. } => unreachable!("a Markdown reading"),
@@ -4237,13 +4293,14 @@ async fn the_keyboard_follows_the_reading_that_is_on_screen(cx: &mut TestAppCont
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, preview)| preview.path() == "note.txt")
     })
     .await;
     let plain = fixture.view.read_with(cx, |app, _| {
-        let view = app.document_view.as_ref().expect("a view");
+        let view = app.document_pane.document_view.as_ref().expect("a view");
         assert!(
             view.reading.is_none(),
             "a file that is neither Markdown nor a drawing grew a second reading"
@@ -4346,7 +4403,8 @@ async fn a_rendered_document_draws_an_svg_beside_every_other_picture(cx: &mut Te
         );
         assert!(
             fixture.view.read_with(cx, |app, _| {
-                app.document_view
+                app.document_pane
+                    .document_view
                     .as_ref()
                     .is_some_and(|view| view.media.image(name).is_some())
             }),
@@ -4359,7 +4417,8 @@ async fn a_rendered_document_draws_an_svg_beside_every_other_picture(cx: &mut Te
     cx.run_until_parked();
     cx.update_window(fixture.handle, |_, window, cx| {
         let svg = fixture.view.read_with(cx, |app, _| {
-            app.document_view
+            app.document_pane
+                .document_view
                 .as_ref()
                 .and_then(|view| view.media.image("logo.svg"))
                 .expect("the worker read the SVG into this document")
@@ -4412,6 +4471,7 @@ async fn a_rendered_document_draws_its_picture_and_says_what_it_cannot(cx: &mut 
     cx.run_until_parked();
     assert!(
         fixture.view.read_with(cx, |app, _| app
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, preview)| preview.path() == "README.md")),
@@ -4433,6 +4493,7 @@ async fn a_rendered_document_draws_its_picture_and_says_what_it_cannot(cx: &mut 
     );
     assert!(
         fixture.view.read_with(cx, |app, _| app
+            .document_pane
             .document_view
             .as_ref()
             .is_some_and(|view| view.media.image("diagram.png").is_some())),
@@ -4444,6 +4505,7 @@ async fn a_rendered_document_draws_its_picture_and_says_what_it_cannot(cx: &mut 
     );
     assert_eq!(
         fixture.view.read_with(cx, |app, _| app
+            .document_pane
             .document_view
             .as_ref()
             .map_or(0, |view| view.media.reads())),
@@ -4455,7 +4517,8 @@ async fn a_rendered_document_draws_its_picture_and_says_what_it_cannot(cx: &mut 
     // cannot make on its own: one pixel came out, four bytes of BGRA.
     cx.run_until_parked();
     let prepared = fixture.view.read_with(cx, |app, _| {
-        app.document_view
+        app.document_pane
+            .document_view
             .as_ref()
             .and_then(|view| view.media.image("diagram.png"))
             .expect("the worker read the picture into this document")
@@ -4561,6 +4624,7 @@ async fn a_picture_the_checkout_will_not_hand_over_is_said_in_words(cx: &mut Tes
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, preview)| preview.path() == "README.md")
@@ -4585,7 +4649,8 @@ async fn a_picture_the_checkout_will_not_hand_over_is_said_in_words(cx: &mut Tes
             ]
             .iter()
             .all(|name| {
-                app.document_view
+                app.document_pane
+                    .document_view
                     .as_ref()
                     .is_none_or(|view| view.media.image(name).is_none())
             })
@@ -4728,7 +4793,8 @@ async fn an_edited_document_saves_or_throws_itself_away(cx: &mut TestAppContext)
         "a saved document is still a draft"
     );
     let saved = fixture.view.read_with(cx, |app, cx| {
-        app.document_view
+        app.document_pane
+            .document_view
             .as_ref()
             .expect("the document is still open")
             .state
@@ -4778,7 +4844,7 @@ async fn a_document_offers_the_changes_of_a_file_that_has_them(cx: &mut TestAppC
     assert!(
         fixture
             .view
-            .read_with(cx, |app, _| app.open_document.is_none()),
+            .read_with(cx, |app, _| app.document_pane.open_document.is_none()),
         "the document and its changes are one panel, and it shows the changes"
     );
     close(&fixture, cx);
@@ -4822,6 +4888,7 @@ async fn a_files_changes_offer_the_source_of_a_file_that_is_on_disk(cx: &mut Tes
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, preview)| preview.path() == "notes.md")
@@ -4875,6 +4942,7 @@ async fn a_change_set_header_opens_the_working_file_in_the_editor(cx: &mut TestA
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(checkout, preview)| {
@@ -4907,6 +4975,7 @@ async fn open(cx: &mut TestAppContext, fixture: &GitFixture, path: &str) {
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, preview)| preview.path() == path)
@@ -4934,6 +5003,7 @@ async fn dirty_document_navigation_waits_for_cancel_or_discard(cx: &mut TestAppC
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, file)| file.path() == "first.txt")
@@ -4950,6 +5020,7 @@ async fn dirty_document_navigation_waits_for_cancel_or_discard(cx: &mut TestAppC
     cx.run_until_parked();
     assert_eq!(
         fixture.view.read_with(cx, |app, cx| app
+            .document_pane
             .document_view
             .as_ref()
             .unwrap()
@@ -4960,9 +5031,13 @@ async fn dirty_document_navigation_waits_for_cancel_or_discard(cx: &mut TestAppC
         "original edited"
     );
     assert_eq!(
-        fixture
-            .view
-            .read_with(cx, |app, _| app.document_target.as_ref().unwrap().1.clone()),
+        fixture.view.read_with(cx, |app, _| app
+            .document_pane
+            .document_target
+            .as_ref()
+            .unwrap()
+            .1
+            .clone()),
         "first.txt"
     );
 
@@ -4973,6 +5048,7 @@ async fn dirty_document_navigation_waits_for_cancel_or_discard(cx: &mut TestAppC
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, file)| file.path() == "second.txt")
@@ -5001,6 +5077,7 @@ async fn app_quit_waits_for_dirty_document_decisions(cx: &mut TestAppContext) {
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, file)| file.path() == "first.txt")
@@ -5017,9 +5094,12 @@ async fn app_quit_waits_for_dirty_document_decisions(cx: &mut TestAppContext) {
     assert!(confirmation_open(fixture.handle, cx));
     answer_confirmation(fixture.handle, "Cancel", cx);
     cx.run_until_parked();
-    assert!(fixture
-        .view
-        .read_with(cx, |app, _| app.document_view.as_ref().unwrap().is_dirty()));
+    assert!(fixture.view.read_with(cx, |app, _| app
+        .document_pane
+        .document_view
+        .as_ref()
+        .unwrap()
+        .is_dirty()));
     close(&fixture, cx);
 }
 
@@ -5111,6 +5191,7 @@ async fn quick_find_searches_only_the_active_worktree(cx: &mut TestAppContext) {
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(checkout, file)| checkout == &worktree && file.path() == path)
@@ -5137,7 +5218,7 @@ async fn command_palette_new_terminal_respects_the_document_draft(cx: &mut TestA
     })
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
-        fixture.view.read(cx).document_view.is_some()
+        fixture.view.read(cx).document_pane.document_view.is_some()
     })
     .await;
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -5177,7 +5258,7 @@ async fn command_palette_new_terminal_respects_the_document_draft(cx: &mut TestA
     answer_confirmation(fixture.handle, "Cancel", cx);
     cx.run_until_parked();
     fixture.view.read_with(cx, |app, _| {
-        assert!(app.document_view.as_ref().unwrap().is_dirty());
+        assert!(app.document_pane.document_view.as_ref().unwrap().is_dirty());
         assert!(app.navigation.pending.is_empty());
         assert!(app.terminals.is_empty());
     });
@@ -5191,7 +5272,7 @@ async fn command_palette_new_terminal_respects_the_document_draft(cx: &mut TestA
     fixture.view.read_with(cx, |app, _| {
         let id = app.navigation.active_session.as_ref().unwrap();
         assert_eq!(app.terminals[id].checkout_id, fixture.checkout);
-        assert!(app.open_document.is_none());
+        assert!(app.document_pane.open_document.is_none());
     });
     assert_eq!(
         std::fs::read_to_string(fixture.root.join(path)).unwrap(),
@@ -5216,6 +5297,7 @@ async fn dirty_document_window_close_can_be_cancelled(cx: &mut TestAppContext) {
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, file)| file.path() == "first.txt")
@@ -5232,11 +5314,15 @@ async fn dirty_document_window_close_can_be_cancelled(cx: &mut TestAppContext) {
     assert!(confirmation_open(fixture.handle, cx));
     answer_confirmation(fixture.handle, "Cancel", cx);
     cx.run_until_parked();
-    assert!(fixture
-        .view
-        .read_with(cx, |app, _| app.document_view.as_ref().unwrap().is_dirty()));
+    assert!(fixture.view.read_with(cx, |app, _| app
+        .document_pane
+        .document_view
+        .as_ref()
+        .unwrap()
+        .is_dirty()));
     assert_eq!(
         fixture.view.read_with(cx, |app, cx| app
+            .document_pane
             .document_view
             .as_ref()
             .unwrap()
@@ -5266,6 +5352,7 @@ async fn dirty_document_save_conflict_keeps_draft_and_pending_destination(cx: &m
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, file)| file.path() == "first.txt")
@@ -5296,11 +5383,15 @@ async fn dirty_document_save_conflict_keeps_draft_and_pending_destination(cx: &m
         Some("file changed on disk; reload it before saving".to_owned())
     );
     fixture.view.read_with(cx, |app, cx| {
-        assert_eq!(app.document_target.as_ref().unwrap().1, "first.txt");
-        assert!(app.document_view.as_ref().unwrap().is_dirty());
-        assert!(app.pending_document_transition.is_some());
         assert_eq!(
-            app.document_view
+            app.document_pane.document_target.as_ref().unwrap().1,
+            "first.txt"
+        );
+        assert!(app.document_pane.document_view.as_ref().unwrap().is_dirty());
+        assert!(app.document_pane.pending_document_transition.is_some());
+        assert_eq!(
+            app.document_pane
+                .document_view
                 .as_ref()
                 .unwrap()
                 .state
@@ -5319,9 +5410,10 @@ async fn dirty_document_save_conflict_keeps_draft_and_pending_destination(cx: &m
         window.click(gpui_kit::ElementId::from("stay-in-document"), cx);
     })
     .unwrap();
-    assert!(fixture
-        .view
-        .read_with(cx, |app, _| app.pending_document_transition.is_none()));
+    assert!(fixture.view.read_with(cx, |app, _| app
+        .document_pane
+        .pending_document_transition
+        .is_none()));
     cx.update_window(fixture.handle, |_, _, cx| {
         assert_eq!(editor_text(&fixture, cx), "original draft");
     })
@@ -5347,13 +5439,14 @@ async fn a_clean_document_with_uncertain_durability_keeps_window_close_pending(
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, file)| file.path() == "first.txt")
     })
     .await;
     fixture.view.update(cx, |app, _| {
-        let document = app.document_view.as_mut().unwrap();
+        let document = app.document_pane.document_view.as_mut().unwrap();
         assert!(!document.is_dirty());
         document.durability_uncertain = true;
     });
@@ -5365,13 +5458,18 @@ async fn a_clean_document_with_uncertain_durability_keeps_window_close_pending(
     })
     .unwrap();
     assert!(
-        fixture
-            .view
-            .read_with(cx, |app, _| app.pending_document_transition.is_some()),
+        fixture.view.read_with(cx, |app, _| app
+            .document_pane
+            .pending_document_transition
+            .is_some()),
         "the close intent waits for durability retry instead of tearing down"
     );
     fixture.view.update(cx, |app, _| {
-        app.document_view.as_mut().unwrap().durability_uncertain = false;
+        app.document_pane
+            .document_view
+            .as_mut()
+            .unwrap()
+            .durability_uncertain = false;
         app.navigation
             .pending
             .insert("pending-terminal".into(), "starting".into());
@@ -5386,7 +5484,7 @@ async fn a_clean_document_with_uncertain_durability_keeps_window_close_pending(
     answer_confirmation(fixture.handle, "Cancel", cx);
     fixture.view.read_with(cx, |app, _| {
         assert!(!app.closing);
-        assert!(app.open_document.is_some());
+        assert!(app.document_pane.open_document.is_some());
     });
     close(&fixture, cx);
 }
@@ -5647,6 +5745,7 @@ async fn app_quit_asks_about_the_document_before_the_terminals(cx: &mut TestAppC
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, file)| file.path() == "first.txt")
@@ -5700,13 +5799,14 @@ async fn clean_in_flight_save_and_format_keep_close_pending_until_idle(cx: &mut 
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, file)| file.path() == "first.txt")
     })
     .await;
     fixture.view.update(cx, |app, _| {
-        app.document_view.as_mut().unwrap().saving = true
+        app.document_pane.document_view.as_mut().unwrap().saving = true
     });
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture
@@ -5714,12 +5814,13 @@ async fn clean_in_flight_save_and_format_keep_close_pending_until_idle(cx: &mut 
             .update(cx, |app, cx| app.request_window_close(window, cx));
     })
     .unwrap();
-    assert!(fixture
-        .view
-        .read_with(cx, |app, _| app.pending_document_transition.is_some()));
+    assert!(fixture.view.read_with(cx, |app, _| app
+        .document_pane
+        .pending_document_transition
+        .is_some()));
 
     fixture.view.update(cx, |app, _| {
-        let document = app.document_view.as_mut().unwrap();
+        let document = app.document_pane.document_view.as_mut().unwrap();
         document.saving = false;
         document.formatting = true;
     });
@@ -5729,12 +5830,13 @@ async fn clean_in_flight_save_and_format_keep_close_pending_until_idle(cx: &mut 
             .update(cx, |app, cx| app.continue_document_transition(window, cx));
     })
     .unwrap();
-    assert!(fixture
-        .view
-        .read_with(cx, |app, _| app.pending_document_transition.is_some()));
+    assert!(fixture.view.read_with(cx, |app, _| app
+        .document_pane
+        .pending_document_transition
+        .is_some()));
 
     fixture.view.update(cx, |app, _| {
-        app.document_view.as_mut().unwrap().formatting = false;
+        app.document_pane.document_view.as_mut().unwrap().formatting = false;
         app.navigation
             .pending
             .insert("pending-terminal".into(), "starting".into());
@@ -5773,6 +5875,7 @@ async fn a_durability_retry_carries_the_queued_window_close(cx: &mut TestAppCont
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, file)| file.path() == "first.txt")
@@ -5781,7 +5884,7 @@ async fn a_durability_retry_carries_the_queued_window_close(cx: &mut TestAppCont
     // The published-but-not-durable state: the bytes are visible, the
     // directory entry was not confirmed, and the text itself is clean.
     fixture.view.update(cx, |app, _| {
-        let document = app.document_view.as_mut().unwrap();
+        let document = app.document_pane.document_view.as_mut().unwrap();
         assert!(!document.is_dirty());
         document.durability_uncertain = true;
     });
@@ -5793,7 +5896,7 @@ async fn a_durability_retry_carries_the_queued_window_close(cx: &mut TestAppCont
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
         assert!(
-            app.pending_document_transition.is_some(),
+            app.document_pane.pending_document_transition.is_some(),
             "the close waits for the durability instead of tearing down"
         );
         assert!(!app.closing);
@@ -5813,7 +5916,7 @@ async fn a_durability_retry_carries_the_queued_window_close(cx: &mut TestAppCont
         "the queued close continues once the retry has answered"
     );
     fixture.view.read_with(cx, |app, _| {
-        assert!(app.pending_document_transition.is_none());
+        assert!(app.document_pane.pending_document_transition.is_none());
     });
     fixture.view.update(cx, |app, _| app.owner.stop());
 }
@@ -5836,6 +5939,7 @@ async fn a_save_in_flight_carries_the_queued_window_close(cx: &mut TestAppContex
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, file)| file.path() == "first.txt")
@@ -5852,7 +5956,7 @@ async fn a_save_in_flight_carries_the_queued_window_close(cx: &mut TestAppContex
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
         assert!(
-            app.pending_document_transition.is_some(),
+            app.document_pane.pending_document_transition.is_some(),
             "the close waits for the save instead of tearing down"
         );
         assert!(!app.closing);
@@ -5869,7 +5973,7 @@ async fn a_save_in_flight_carries_the_queued_window_close(cx: &mut TestAppContex
         "the draft was written before the window went"
     );
     fixture.view.read_with(cx, |app, _| {
-        assert!(app.pending_document_transition.is_none());
+        assert!(app.document_pane.pending_document_transition.is_none());
     });
     fixture.view.update(cx, |app, _| app.owner.stop());
 }
@@ -5894,6 +5998,7 @@ async fn the_closes_save_answer_writes_the_draft_and_closes_the_window(cx: &mut 
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, file)| file.path() == "first.txt")
@@ -5921,7 +6026,7 @@ async fn the_closes_save_answer_writes_the_draft_and_closes_the_window(cx: &mut 
         "the draft the person saved is on disk"
     );
     fixture.view.read_with(cx, |app, _| {
-        assert!(app.pending_document_transition.is_none());
+        assert!(app.document_pane.pending_document_transition.is_none());
     });
     fixture.view.update(cx, |app, _| app.owner.stop());
 }
@@ -5950,6 +6055,7 @@ async fn the_close_asks_before_stopping_a_terminal_and_the_approval_closes_it(
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, file)| file.path() == "first.txt")
@@ -6011,6 +6117,7 @@ async fn a_refused_save_keeps_the_draft_and_the_queued_close(cx: &mut TestAppCon
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, file)| file.path() == "first.txt")
@@ -6039,10 +6146,10 @@ async fn a_refused_save_keeps_the_draft_and_the_queued_close(cx: &mut TestAppCon
     fixture.view.read_with(cx, |app, _| {
         assert!(!app.closing, "a refused save does not close the window");
         assert!(
-            app.pending_document_transition.is_some(),
+            app.document_pane.pending_document_transition.is_some(),
             "the queued close survives the refusal"
         );
-        assert!(app.document_view.as_ref().unwrap().is_dirty());
+        assert!(app.document_pane.document_view.as_ref().unwrap().is_dirty());
     });
     cx.update_window(fixture.handle, |_, _, cx| {
         assert_eq!(editor_text(&fixture, cx), "original draft");
@@ -6096,9 +6203,9 @@ async fn a_finished_format_carries_the_queued_window_close(cx: &mut TestAppConte
     // The formatter is the test's own, so what the format answers is the same
     // answer everywhere and not the machine's answer to "is Prettier installed".
     let (_directory, formatter, formatted) = fixture_formatter();
-    fixture
-        .view
-        .update(cx, |app, _| app.formatter_command = Some(formatter));
+    fixture.view.update(cx, |app, _| {
+        app.document_pane.formatter_command = Some(formatter)
+    });
     std::fs::write(fixture.root.join("first.ts"), "const a = 1;\n").unwrap();
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
@@ -6112,6 +6219,7 @@ async fn a_finished_format_carries_the_queued_window_close(cx: &mut TestAppConte
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, file)| file.path() == "first.ts")
@@ -6128,7 +6236,7 @@ async fn a_finished_format_carries_the_queued_window_close(cx: &mut TestAppConte
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
         assert!(
-            app.pending_document_transition.is_some(),
+            app.document_pane.pending_document_transition.is_some(),
             "the close waits for the format instead of tearing down"
         );
         assert!(!app.closing);
@@ -6137,6 +6245,7 @@ async fn a_finished_format_carries_the_queued_window_close(cx: &mut TestAppConte
     // than the work it waits for.
     assert!(
         wait_for_state(&fixture, cx, Duration::from_secs(30), |app| !app
+            .document_pane
             .document_view
             .as_ref()
             .expect("a document is open")
@@ -6147,7 +6256,8 @@ async fn a_finished_format_carries_the_queued_window_close(cx: &mut TestAppConte
     // formatter wrote, and nothing was said against it.
     fixture.view.read_with(cx, |app, cx| {
         assert_eq!(
-            app.document_view
+            app.document_pane
+                .document_view
                 .as_ref()
                 .expect("a document is open")
                 .state
@@ -6184,9 +6294,9 @@ async fn a_clean_format_carries_the_queued_window_close(cx: &mut TestAppContext)
     // The test's own formatter, and a document already in the form it writes,
     // so the format leaves the text as it is and there is nothing to decide.
     let (_directory, formatter, formatted) = fixture_formatter();
-    fixture
-        .view
-        .update(cx, |app, _| app.formatter_command = Some(formatter));
+    fixture.view.update(cx, |app, _| {
+        app.document_pane.formatter_command = Some(formatter)
+    });
     std::fs::write(fixture.root.join("first.ts"), formatted).unwrap();
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
@@ -6200,13 +6310,14 @@ async fn a_clean_format_carries_the_queued_window_close(cx: &mut TestAppContext)
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, file)| file.path() == "first.ts")
     })
     .await;
     fixture.view.update(cx, |app, _| {
-        assert!(!app.document_view.as_ref().unwrap().is_dirty());
+        assert!(!app.document_pane.document_view.as_ref().unwrap().is_dirty());
     });
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
@@ -6217,7 +6328,7 @@ async fn a_clean_format_carries_the_queued_window_close(cx: &mut TestAppContext)
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
         assert!(
-            app.pending_document_transition.is_some(),
+            app.document_pane.pending_document_transition.is_some(),
             "the close waits for the format instead of tearing down"
         );
         assert!(!app.closing);
@@ -6232,7 +6343,8 @@ async fn a_clean_format_carries_the_queued_window_close(cx: &mut TestAppContext)
     // so what the format answered is read from the window's own state.
     fixture.view.read_with(cx, |app, cx| {
         assert_eq!(
-            app.document_view
+            app.document_pane
+                .document_view
                 .as_ref()
                 .expect("a document is open")
                 .state
@@ -6246,7 +6358,7 @@ async fn a_clean_format_carries_the_queued_window_close(cx: &mut TestAppContext)
             None,
             "the format succeeded rather than refusing"
         );
-        assert!(app.pending_document_transition.is_none());
+        assert!(app.document_pane.pending_document_transition.is_none());
     });
     fixture.view.update(cx, |app, _| app.owner.stop());
 }
@@ -6271,20 +6383,29 @@ async fn uncertain_publication_blocks_navigation_until_durability_retry(cx: &mut
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, file)| file.path() == "first.txt")
     })
     .await;
     fixture.view.update(cx, |app, _| {
-        app.document_view.as_mut().unwrap().durability_uncertain = true;
+        app.document_pane
+            .document_view
+            .as_mut()
+            .unwrap()
+            .durability_uncertain = true;
     });
     open("second.txt", cx);
     assert!(!confirmation_open(fixture.handle, cx));
     assert_eq!(
-        fixture
-            .view
-            .read_with(cx, |app, _| app.document_target.as_ref().unwrap().1.clone()),
+        fixture.view.read_with(cx, |app, _| app
+            .document_pane
+            .document_target
+            .as_ref()
+            .unwrap()
+            .1
+            .clone()),
         "first.txt"
     );
     assert!(draw_until(&fixture, cx, "save-document"));
@@ -6296,6 +6417,7 @@ async fn uncertain_publication_blocks_navigation_until_durability_retry(cx: &mut
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, file)| file.path() == "second.txt")
@@ -6328,6 +6450,7 @@ async fn dirty_document_navigation_applies_only_after_successful_save(cx: &mut T
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, file)| file.path() == "first.txt")
@@ -6345,6 +6468,7 @@ async fn dirty_document_navigation_applies_only_after_successful_save(cx: &mut T
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, file)| file.path() == "second.txt")
@@ -6376,6 +6500,7 @@ async fn navigation_requested_while_saving_keeps_newer_edits_until_decided(
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, file)| file.path() == "first.txt")
@@ -6385,7 +6510,7 @@ async fn navigation_requested_while_saving_keeps_newer_edits_until_decided(
         click_editor(&fixture, window, cx);
         window.input(" first edit", cx);
         fixture.view.update(cx, |app, _| {
-            app.document_view.as_mut().unwrap().saving = true
+            app.document_pane.document_view.as_mut().unwrap().saving = true
         });
         window.input(" newer edit", cx);
         fixture.view.update(cx, |app, cx| {
@@ -6397,7 +6522,7 @@ async fn navigation_requested_while_saving_keeps_newer_edits_until_decided(
     .unwrap();
     assert!(!confirmation_open(fixture.handle, cx));
     fixture.view.update(cx, |app, _| {
-        app.document_view.as_mut().unwrap().saving = false
+        app.document_pane.document_view.as_mut().unwrap().saving = false
     });
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture
@@ -6432,6 +6557,7 @@ async fn navigation_requested_during_formatting_is_deferred_until_idle(cx: &mut 
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, file)| file.path() == "first.txt")
@@ -6441,7 +6567,7 @@ async fn navigation_requested_during_formatting_is_deferred_until_idle(cx: &mut 
         click_editor(&fixture, window, cx);
         window.input(" draft", cx);
         fixture.view.update(cx, |app, _| {
-            app.document_view.as_mut().unwrap().formatting = true
+            app.document_pane.document_view.as_mut().unwrap().formatting = true
         });
         fixture.view.update(cx, |app, cx| {
             let repo = app.navigation.repos[0].clone();
@@ -6452,7 +6578,7 @@ async fn navigation_requested_during_formatting_is_deferred_until_idle(cx: &mut 
     .unwrap();
     assert!(!confirmation_open(fixture.handle, cx));
     fixture.view.update(cx, |app, _| {
-        app.document_view.as_mut().unwrap().formatting = false
+        app.document_pane.document_view.as_mut().unwrap().formatting = false
     });
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture
@@ -6462,9 +6588,13 @@ async fn navigation_requested_during_formatting_is_deferred_until_idle(cx: &mut 
     .unwrap();
     assert!(confirmation_open(fixture.handle, cx));
     assert_eq!(
-        fixture
-            .view
-            .read_with(cx, |app, _| app.document_target.as_ref().unwrap().1.clone()),
+        fixture.view.read_with(cx, |app, _| app
+            .document_pane
+            .document_target
+            .as_ref()
+            .unwrap()
+            .1
+            .clone()),
         "first.txt"
     );
     answer_confirmation(fixture.handle, "Cancel", cx);
@@ -6497,6 +6627,7 @@ async fn a_document_transition_with_no_destination_asks_nothing(cx: &mut TestApp
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, file)| file.path() == "first.txt")
@@ -6509,8 +6640,8 @@ async fn a_document_transition_with_no_destination_asks_nothing(cx: &mut TestApp
     })
     .unwrap();
     fixture.view.update(cx, |app, _| {
-        assert!(app.document_view.as_ref().unwrap().is_dirty());
-        assert!(app.pending_document_transition.is_none());
+        assert!(app.document_pane.document_view.as_ref().unwrap().is_dirty());
+        assert!(app.document_pane.pending_document_transition.is_none());
     });
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture
@@ -6521,9 +6652,12 @@ async fn a_document_transition_with_no_destination_asks_nothing(cx: &mut TestApp
     cx.run_until_parked();
     assert!(!confirmation_open(fixture.handle, cx));
     fixture.view.update(cx, |app, _| {
-        assert!(app.document_view.as_ref().unwrap().is_dirty());
-        assert!(app.pending_document_transition.is_none());
-        assert_eq!(app.document_target.as_ref().unwrap().1, "first.txt");
+        assert!(app.document_pane.document_view.as_ref().unwrap().is_dirty());
+        assert!(app.document_pane.pending_document_transition.is_none());
+        assert_eq!(
+            app.document_pane.document_target.as_ref().unwrap().1,
+            "first.txt"
+        );
     });
     cx.update_window(fixture.handle, |_, _, cx| {
         assert_eq!(editor_text(&fixture, cx), "original draft");
@@ -6555,6 +6689,7 @@ async fn a_finished_format_with_no_destination_asks_nothing(cx: &mut TestAppCont
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, file)| file.path() == "first.ts")
@@ -6576,6 +6711,7 @@ async fn a_finished_format_with_no_destination_asks_nothing(cx: &mut TestAppCont
         !fixture
             .view
             .read(cx)
+            .document_pane
             .document_view
             .as_ref()
             .expect("a document is open")
@@ -6584,9 +6720,12 @@ async fn a_finished_format_with_no_destination_asks_nothing(cx: &mut TestAppCont
     .await;
     assert!(!confirmation_open(fixture.handle, cx));
     fixture.view.update(cx, |app, _| {
-        assert!(app.document_view.as_ref().unwrap().is_dirty());
-        assert!(app.pending_document_transition.is_none());
-        assert_eq!(app.document_target.as_ref().unwrap().1, "first.ts");
+        assert!(app.document_pane.document_view.as_ref().unwrap().is_dirty());
+        assert!(app.document_pane.pending_document_transition.is_none());
+        assert_eq!(
+            app.document_pane.document_target.as_ref().unwrap().1,
+            "first.ts"
+        );
     });
     close(&fixture, cx);
 }
@@ -6594,7 +6733,8 @@ async fn a_finished_format_with_no_destination_asks_nothing(cx: &mut TestAppCont
 /// Put the caret in the open document's editor, which is where a person types.
 fn click_editor(fixture: &GitFixture, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     let state = fixture.view.read_with(cx, |app, _| {
-        app.document_view
+        app.document_pane
+            .document_view
             .as_ref()
             .expect("a document is open")
             .state
@@ -6606,7 +6746,8 @@ fn click_editor(fixture: &GitFixture, window: &mut gpui_kit::Window, cx: &mut gp
 /// The text the open document's editor holds.
 fn editor_text(fixture: &GitFixture, cx: &gpui_kit::App) -> String {
     fixture.view.read_with(cx, |app, cx| {
-        app.document_view
+        app.document_pane
+            .document_view
             .as_ref()
             .expect("a document is open")
             .state
@@ -6643,6 +6784,7 @@ async fn a_picture_read_after_its_document_is_closed_is_dropped(cx: &mut TestApp
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, preview)| preview.path() == "README.md")
@@ -6655,7 +6797,8 @@ async fn a_picture_read_after_its_document_is_closed_is_dropped(cx: &mut TestApp
         .update_window(fixture.handle, |_, window, cx| {
             window.render_frame(cx);
             fixture.view.read_with(cx, |app, _| {
-                app.document_view
+                app.document_pane
+                    .document_view
                     .as_ref()
                     .expect("a document")
                     .media
@@ -6689,7 +6832,7 @@ async fn a_picture_read_after_its_document_is_closed_is_dropped(cx: &mut TestApp
         assert!(
             fixture
                 .view
-                .read_with(cx, |app, _| app.document_view.is_none()),
+                .read_with(cx, |app, _| app.document_pane.document_view.is_none()),
             "and the document pane is closed rather than showing a late arrival"
         );
     })
@@ -6709,6 +6852,7 @@ async fn a_picture_read_after_its_document_is_closed_is_dropped(cx: &mut TestApp
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, preview)| preview.path() == "README.md")
@@ -6720,7 +6864,8 @@ async fn a_picture_read_after_its_document_is_closed_is_dropped(cx: &mut TestApp
     );
     assert!(
         fixture.view.read_with(cx, |app, _| {
-            app.document_view
+            app.document_pane
+                .document_view
                 .as_ref()
                 .is_some_and(|view| view.media.image("diagram.png").is_some())
         }),
@@ -6761,6 +6906,7 @@ async fn a_picture_that_does_not_decode_is_said_in_words(cx: &mut TestAppContext
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, preview)| preview.path() == "README.md")
@@ -6835,6 +6981,7 @@ async fn a_picture_drawn_is_the_bytes_that_were_read(cx: &mut TestAppContext) {
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(_, preview)| preview.path() == "docs/guide/README.md")
@@ -6843,7 +6990,8 @@ async fn a_picture_drawn_is_the_bytes_that_were_read(cx: &mut TestAppContext) {
     let picture = format!("document-media-{}", source.find("![The diagram]").unwrap());
     assert!(draw_until(&fixture, cx, &picture));
     let prepared = fixture.view.read_with(cx, |app, _| {
-        app.document_view
+        app.document_pane
+            .document_view
             .as_ref()
             .and_then(|view| view.media.image("docs/assets/diagram.png"))
             .expect("the worker read the picture this nested document names")
@@ -6863,7 +7011,8 @@ async fn a_picture_drawn_is_the_bytes_that_were_read(cx: &mut TestAppContext) {
     }
 
     let again = fixture.view.read_with(cx, |app, _| {
-        app.document_view
+        app.document_pane
+            .document_view
             .as_ref()
             .and_then(|view| view.media.image("docs/assets/diagram.png"))
     });
@@ -7197,7 +7346,7 @@ async fn a_refused_link_is_said_in_the_window_and_dismissed(cx: &mut TestAppCont
     })
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-        fixture.view.read(cx).open_document.is_some()
+        fixture.view.read(cx).document_pane.open_document.is_some()
     })
     .await;
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -7238,11 +7387,14 @@ async fn a_refused_link_is_said_in_the_window_and_dismissed(cx: &mut TestAppCont
     // A link is a document's, not the tree's: saying so opened nothing else.
     fixture.view.read_with(cx, |app, _| {
         assert_eq!(
-            app.document_target.as_ref().map(|(_, path)| path.as_str()),
+            app.document_pane
+                .document_target
+                .as_ref()
+                .map(|(_, path)| path.as_str()),
             Some("README.md"),
             "the document that was being read is still the one on screen"
         );
-        assert!(app.open_document.is_some());
+        assert!(app.document_pane.open_document.is_some());
         assert!(app.external_notices.is_empty());
         assert!(
             app.expanded_files.is_empty() && app.selected_file.is_empty(),
@@ -7267,7 +7419,7 @@ async fn a_refused_link_is_said_in_the_window_and_dismissed(cx: &mut TestAppCont
     fixture.view.read_with(cx, |app, _| {
         assert!(app.toasts.latest_error().is_none());
         assert!(
-            app.open_document.is_some(),
+            app.document_pane.open_document.is_some(),
             "and the document is still open"
         );
     });
@@ -7296,7 +7448,7 @@ async fn a_refused_link_is_said_whatever_the_inspector_is_showing(cx: &mut TestA
     })
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-        fixture.view.read(cx).open_document.is_some()
+        fixture.view.read(cx).document_pane.open_document.is_some()
     })
     .await;
 
@@ -7991,7 +8143,7 @@ async fn the_document_header_copies_the_files_path(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-        fixture.view.read(cx).open_document.is_some()
+        fixture.view.read(cx).document_pane.open_document.is_some()
     })
     .await;
     assert!(draw_until(&fixture, cx, "copy-document-path"));

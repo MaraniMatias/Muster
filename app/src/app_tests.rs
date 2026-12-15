@@ -683,6 +683,7 @@ async fn a_path_the_terminal_printed_opens_the_file_in_the_preview(cx: &mut Test
         fixture
             .view
             .read(cx)
+            .document_pane
             .open_document
             .as_ref()
             .is_some_and(|(id, preview)| id == &checkout && preview.path() == "code.rs")
@@ -709,7 +710,8 @@ async fn a_path_the_terminal_printed_opens_the_file_in_the_preview(cx: &mut Test
         cx.run_until_parked();
     }
     let shown = fixture.view.read_with(cx, |app, _| {
-        app.open_document
+        app.document_pane
+            .open_document
             .as_ref()
             .map(|(_, preview)| preview.path().to_owned())
     });

@@ -64,11 +64,13 @@ fn terminal_is_visible(app: &TerminalWindow) -> bool {
         app.navigation.active_checkout.as_ref() == Some(checkout_id)
     });
     let document_checkout = app
+        .document_pane
         .document_target
         .as_ref()
         .map(|(checkout_id, _)| checkout_id)
         .or_else(|| {
-            app.open_document
+            app.document_pane
+                .open_document
                 .as_ref()
                 .map(|(checkout_id, _)| checkout_id)
         });

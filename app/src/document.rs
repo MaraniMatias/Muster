@@ -1116,6 +1116,7 @@ fn grammar_menu(
                 let _ = view.update(cx, move |app, cx| {
                     let rows = matching_grammar_rows(&choices, &query.read(cx).value());
                     let mut position = app
+                        .document_pane
                         .document_grammar_highlight
                         .min(rows.len().saturating_sub(1));
                     match event.keystroke.key.as_ref() {
@@ -1123,7 +1124,7 @@ fn grammar_menu(
                         "up" => position = position.saturating_sub(1),
                         _ => {}
                     }
-                    app.document_grammar_highlight = position;
+                    app.document_pane.document_grammar_highlight = position;
                     scroll_grammar_row_into_view(&scroll, position);
                     cx.notify();
                 });
@@ -1376,7 +1377,7 @@ impl TerminalWindow {
     /// to what the file holds is the end of a draft rather than a state a draft
     /// can be stuck in.
     pub(crate) fn refresh_document_draft(&mut self, cx: &App) {
-        let Some(view) = self.document_view.as_mut() else {
+        let Some(view) = self.document_pane.document_view.as_mut() else {
             return;
         };
         view.dirty = *view.state.read(cx).text() != view.loaded.as_str();
@@ -1389,8 +1390,8 @@ impl TerminalWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.pending_document_transition.is_none() {
-            self.pending_document_transition = Some(transition);
+        if self.document_pane.pending_document_transition.is_none() {
+            self.document_pane.pending_document_transition = Some(transition);
         }
         self.continue_document_transition(window, cx);
     }
@@ -1407,12 +1408,12 @@ impl TerminalWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.pending_document_transition.is_none() {
+        if self.document_pane.pending_document_transition.is_none() {
             return;
         }
         self.refresh_document_draft(cx);
-        let Some(document) = self.document_view.as_ref() else {
-            if let Some(transition) = self.pending_document_transition.take() {
+        let Some(document) = self.document_pane.document_view.as_ref() else {
+            if let Some(transition) = self.document_pane.pending_document_transition.take() {
                 transition(self, window, cx);
             }
             return;
@@ -1420,18 +1421,18 @@ impl TerminalWindow {
         if document.saving
             || document.formatting
             || document.durability_uncertain
-            || self.document_transition_prompted
+            || self.document_pane.document_transition_prompted
         {
             return;
         }
         if !document.dirty {
-            let transition = self.pending_document_transition.take();
+            let transition = self.document_pane.pending_document_transition.take();
             if let Some(transition) = transition {
                 transition(self, window, cx);
             }
             return;
         }
-        self.document_transition_prompted = true;
+        self.document_pane.document_transition_prompted = true;
         use gpui_kit::component::button::ButtonVariant;
         let view = cx.entity().downgrade();
         crate::confirmation::ask(
@@ -1446,17 +1447,17 @@ impl TerminalWindow {
             ],
             move |choice, window, cx| {
                 let _ = view.update(cx, |app, cx| {
-                    app.document_transition_prompted = false;
+                    app.document_pane.document_transition_prompted = false;
                     match choice {
                         1 => app.save_document(window, cx),
                         2 => {
-                            let transition = app.pending_document_transition.take();
+                            let transition = app.document_pane.pending_document_transition.take();
                             app.clear_document(cx);
                             if let Some(transition) = transition {
                                 transition(app, window, cx);
                             }
                         }
-                        _ => app.pending_document_transition = None,
+                        _ => app.document_pane.pending_document_transition = None,
                     }
                 });
             },
@@ -1474,22 +1475,22 @@ impl TerminalWindow {
     /// if that document is still the one on screen.
     pub(crate) fn save_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_document_draft(cx);
-        let Some((checkout_id, path)) = self.document_target.clone() else {
+        let Some((checkout_id, path)) = self.document_pane.document_target.clone() else {
             return;
         };
         let Some((repo, checkout)) = self.document_source(&checkout_id) else {
             return;
         };
-        let (expected, content) = match self.document_view.as_ref().filter(|view| {
+        let (expected, content) = match self.document_pane.document_view.as_ref().filter(|view| {
             (view.dirty || view.durability_uncertain) && !view.saving && !view.formatting
         }) {
             Some(view) => (view.loaded.clone(), view.state.read(cx).text().to_string()),
             None => return,
         };
-        if let Some(view) = self.document_view.as_mut() {
+        if let Some(view) = self.document_pane.document_view.as_mut() {
             view.saving = true;
         }
-        let token = self.document_request;
+        let token = self.document_pane.document_request;
         let written = (checkout_id.clone(), path.clone(), content.clone());
         let worker = cx.background_executor().spawn(async move {
             muster_core::files::write_preview(&repo, &checkout, &path, &expected, &content)
@@ -1499,10 +1500,10 @@ impl TerminalWindow {
             let (checkout_id, path, content) = written;
             let _ = view.update_in(cx, |app, window, cx| {
                 // The document this save was for is not the one on screen.
-                if app.document_request != token {
+                if app.document_pane.document_request != token {
                     return;
                 }
-                let Some(document) = app.document_view.as_mut() else {
+                let Some(document) = app.document_pane.document_view.as_mut() else {
                     return;
                 };
                 document.saving = false;
@@ -1527,7 +1528,7 @@ impl TerminalWindow {
                         // one that replaces it takes its own.
                         let replaced = document.replace_reading(&path, &content, cx);
                         admit_reading_picture(
-                            &mut app.document_assets,
+                            &mut app.document_pane.document_assets,
                             replaced.as_ref(),
                             document.reading.as_ref(),
                             cx,
@@ -1535,6 +1536,7 @@ impl TerminalWindow {
                         // What was loaded is what the pane draws, so a document
                         // reopened from here is the one that was saved.
                         if let Some(preview) = app
+                            .document_pane
                             .open_document
                             .as_mut()
                             .filter(|(id, preview)| *id == checkout_id && preview.path() == path)
@@ -1549,9 +1551,10 @@ impl TerminalWindow {
                             .remove(&(checkout_id.clone(), path.clone()));
                         app.request_git_status(&checkout_id, cx);
                         if saved_cleanly {
-                            transition = app.pending_document_transition.take();
+                            transition = app.document_pane.pending_document_transition.take();
                         } else {
-                            reconsider_transition = app.pending_document_transition.is_some();
+                            reconsider_transition =
+                                app.document_pane.pending_document_transition.is_some();
                         }
                         cx.notify();
                     }
@@ -1564,12 +1567,13 @@ impl TerminalWindow {
                         document.dirty = *document.state.read(cx).text() != content.as_str();
                         let replaced = document.replace_reading(&path, &content, cx);
                         admit_reading_picture(
-                            &mut app.document_assets,
+                            &mut app.document_pane.document_assets,
                             replaced.as_ref(),
                             document.reading.as_ref(),
                             cx,
                         );
                         if let Some(preview) = app
+                            .document_pane
                             .open_document
                             .as_mut()
                             .filter(|(id, preview)| *id == checkout_id && preview.path() == path)
@@ -1611,7 +1615,7 @@ impl TerminalWindow {
     /// only if the same document, language and text are still on screen.
     pub(crate) fn format_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_document_draft(cx);
-        let Some((checkout_id, path)) = self.document_target.clone() else {
+        let Some((checkout_id, path)) = self.document_pane.document_target.clone() else {
             return;
         };
         let Some((_, checkout)) = self.document_source(&checkout_id) else {
@@ -1619,6 +1623,7 @@ impl TerminalWindow {
         };
         let language_key = document_language_key(&checkout_id, &path);
         let language = self
+            .document_pane
             .document_language_overrides
             .get(&language_key)
             .map(String::as_str)
@@ -1627,9 +1632,10 @@ impl TerminalWindow {
         let Some(parser) = prettier_parser(&path, &language) else {
             return;
         };
-        let request = self.document_request;
+        let request = self.document_pane.document_request;
         let identity = format!("{checkout_id}\0{path}\0{request}");
         let Some(document) = self
+            .document_pane
             .document_view
             .as_mut()
             .filter(|view| view.path == identity)
@@ -1650,7 +1656,7 @@ impl TerminalWindow {
         let source_for_format = source.clone();
         let source_for_check = source.clone();
         #[cfg(test)]
-        let formatter = self.formatter_command.clone();
+        let formatter = self.document_pane.formatter_command.clone();
         let worker = cx.background_executor().spawn(async move {
             #[cfg(test)]
             {
@@ -1673,16 +1679,18 @@ impl TerminalWindow {
             let mut install = None;
             let mut refusal = None;
             let _ = view.update_in(cx, |app, _, cx| {
-                if !formatter_navigation_is_current(app.document_request, request) {
+                if !formatter_navigation_is_current(app.document_pane.document_request, request) {
                     return;
                 }
                 let current_language = app
+                    .document_pane
                     .document_language_overrides
                     .get(&language_key)
                     .map(String::as_str)
                     .unwrap_or_else(|| syntax_language(&path))
                     .to_owned();
                 let Some(document) = app
+                    .document_pane
                     .document_view
                     .as_mut()
                     .filter(|document| document.path == identity)
@@ -1740,12 +1748,14 @@ impl TerminalWindow {
                     })
                     .unwrap_or(false);
                 let _ = view.update(cx, |app, cx| {
-                    if app.document_request != request {
+                    if app.document_pane.document_request != request {
                         return;
                     }
-                    let Some(document) = app.document_view.as_mut().filter(|document| {
-                        document.path == identity && document.format_generation == generation
-                    }) else {
+                    let Some(document) =
+                        app.document_pane.document_view.as_mut().filter(|document| {
+                            document.path == identity && document.format_generation == generation
+                        })
+                    else {
                         return;
                     };
                     document.formatting = false;
@@ -1767,7 +1777,7 @@ impl TerminalWindow {
                 });
             }
             let _ = view.update_in(cx, |app, window, cx| {
-                if app.document_request == request {
+                if app.document_pane.document_request == request {
                     app.continue_document_transition(window, cx);
                 }
             });
@@ -1782,7 +1792,7 @@ impl TerminalWindow {
     /// from the row the keyboard points at hides that row, and the first row
     /// is at the top of the content, so the list goes back to the top with it.
     fn highlight_first_grammar(&mut self, scroll: &ScrollHandle) {
-        self.document_grammar_highlight = 0;
+        self.document_pane.document_grammar_highlight = 0;
         scroll.set_offset(point(px(0.), px(0.)));
     }
 
@@ -1801,10 +1811,10 @@ impl TerminalWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.document_grammar_query = Some(query.clone());
-        self.document_grammar_query_seen = query.read(cx).value().to_string();
+        self.document_pane.document_grammar_query = Some(query.clone());
+        self.document_pane.document_grammar_query_seen = query.read(cx).value().to_string();
         let scroll = scroll.clone();
-        self.document_grammar_query_watch = Some(cx.subscribe_in(
+        self.document_pane.document_grammar_query_watch = Some(cx.subscribe_in(
             query,
             window,
             move |app, _, event, window, cx| match event {
@@ -1829,13 +1839,13 @@ impl TerminalWindow {
     pub(crate) fn confirm_document_grammar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A closed menu has no row to confirm, and the popover closes before
         // its own Return reaches here when the field is not the focused one.
-        if !self.document_grammar_open {
+        if !self.document_pane.document_grammar_open {
             return;
         }
-        let Some((checkout, path)) = self.document_target.clone() else {
+        let Some((checkout, path)) = self.document_pane.document_target.clone() else {
             return;
         };
-        let Some(query) = self.document_grammar_query.as_ref() else {
+        let Some(query) = self.document_pane.document_grammar_query.as_ref() else {
             return;
         };
         let query = query.read(cx).value().to_string();
@@ -1843,7 +1853,8 @@ impl TerminalWindow {
         let rows = matching_grammar_rows(&choices, &query);
         let Some(language) = rows
             .get(
-                self.document_grammar_highlight
+                self.document_pane
+                    .document_grammar_highlight
                     .min(rows.len().saturating_sub(1)),
             )
             .map(|row| choices[*row].1.clone())
@@ -1863,25 +1874,22 @@ impl TerminalWindow {
     ) {
         let key = document_language_key(checkout, path);
         if let Some(language) = language.as_ref() {
-            self.document_language_overrides
+            self.document_pane
+                .document_language_overrides
                 .insert(key, language.clone());
         } else {
-            self.document_language_overrides.remove(&key);
+            self.document_pane.document_language_overrides.remove(&key);
         }
-        if self
-            .document_target
-            .as_ref()
-            .is_some_and(|(active_checkout, active_path)| {
-                active_checkout == checkout && active_path == path
-            })
-            && let Some(view) = self.document_view.as_ref()
+        if self.document_pane.document_target.as_ref().is_some_and(
+            |(active_checkout, active_path)| active_checkout == checkout && active_path == path,
+        ) && let Some(view) = self.document_pane.document_view.as_ref()
         {
             let language = language.as_deref().unwrap_or_else(|| syntax_language(path));
             view.state
                 .update(cx, |state, cx| state.set_highlighter(language, cx));
             view.state.read(cx).focus_handle(cx).focus(window, cx);
         }
-        self.document_grammar_open = false;
+        self.document_pane.document_grammar_open = false;
         cx.notify();
     }
 
@@ -1892,6 +1900,7 @@ impl TerminalWindow {
     pub(crate) fn cancel_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_document_draft(cx);
         let Some(view) = self
+            .document_pane
             .document_view
             .as_ref()
             .filter(|view| view.dirty && !view.saving)
@@ -1899,7 +1908,7 @@ impl TerminalWindow {
             return;
         };
         let (state, loaded) = (view.state.clone(), view.loaded.clone());
-        let Some(document) = self.document_view.as_mut() else {
+        let Some(document) = self.document_pane.document_view.as_mut() else {
             return;
         };
         document.dirty = false;
@@ -1928,11 +1937,21 @@ impl TerminalWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.document_view.as_ref().is_none_or(|view| view.saving) {
+        if self
+            .document_pane
+            .document_view
+            .as_ref()
+            .is_none_or(|view| view.saving)
+        {
             return false;
         }
         self.refresh_document_draft(cx);
-        if self.document_view.as_ref().is_none_or(|view| !view.dirty) {
+        if self
+            .document_pane
+            .document_view
+            .as_ref()
+            .is_none_or(|view| !view.dirty)
+        {
             return false;
         }
         let app_modifier = if cfg!(target_os = "macos") {
@@ -1963,21 +1982,21 @@ impl TerminalWindow {
     /// when no other document is showing the same bytes.
     pub(crate) fn clear_document(&mut self, cx: &mut App) {
         self.view_intent = self.view_intent.wrapping_add(1);
-        if let Some(key) = self.document_target.take() {
+        if let Some(key) = self.document_pane.document_target.take() {
             self.file_loading.remove(&key);
-            self.document_errors.remove(&key);
+            self.document_pane.document_errors.remove(&key);
         }
-        self.document_assets.release_all(cx);
-        self.open_document = None;
-        self.document_view = None;
-        self.pending_document_transition = None;
-        self.document_transition_prompted = false;
-        self.document_grammar_open = false;
-        self.document_grammar_query = None;
-        self.document_grammar_query_watch = None;
-        self.document_grammar_query_seen.clear();
-        self.document_grammar_highlight = 0;
-        self.document_request = self.document_request.wrapping_add(1);
+        self.document_pane.document_assets.release_all(cx);
+        self.document_pane.open_document = None;
+        self.document_pane.document_view = None;
+        self.document_pane.pending_document_transition = None;
+        self.document_pane.document_transition_prompted = false;
+        self.document_pane.document_grammar_open = false;
+        self.document_pane.document_grammar_query = None;
+        self.document_pane.document_grammar_query_watch = None;
+        self.document_pane.document_grammar_query_seen.clear();
+        self.document_pane.document_grammar_highlight = 0;
+        self.document_pane.document_request = self.document_pane.document_request.wrapping_add(1);
     }
 
     pub(crate) fn document_element(
@@ -1985,8 +2004,9 @@ impl TerminalWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let target = self.document_target.clone().or_else(|| {
-            self.open_document
+        let target = self.document_pane.document_target.clone().or_else(|| {
+            self.document_pane
+                .open_document
                 .as_ref()
                 .map(|(id, preview)| (id.clone(), preview.path().to_owned()))
         });
@@ -1995,8 +2015,8 @@ impl TerminalWindow {
             // document that was dropped outside the funnel that replaces the
             // pane's content leaves its pictures behind, and this is where they
             // are noticed.
-            if self.document_view.take().is_some() {
-                self.document_assets.release_all(cx);
+            if self.document_pane.document_view.take().is_some() {
+                self.document_pane.document_assets.release_all(cx);
             }
             return None;
         };
@@ -2008,7 +2028,12 @@ impl TerminalWindow {
         // What a frame draws is what the editor holds, so the draft is settled
         // before anything asks about it.
         self.refresh_document_draft(cx);
-        if let Some(view) = self.document_view.as_mut().filter(|view| view.dirty) {
+        if let Some(view) = self
+            .document_pane
+            .document_view
+            .as_mut()
+            .filter(|view| view.dirty)
+        {
             // A draft is edited in its source. The reading is a parse of the text
             // as it was read, so drawing it now would show a document the editor
             // no longer holds.
@@ -2016,10 +2041,14 @@ impl TerminalWindow {
         }
         let body = self.document_body_element(&checkout_id, &path, &grammar_key, roles, window, cx);
         let rendered = self
+            .document_pane
             .document_view
             .as_ref()
             .is_some_and(DocumentView::is_rendered);
-        let identity = format!("{checkout_id}\0{path}\0{}", self.document_request);
+        let identity = format!(
+            "{checkout_id}\0{path}\0{}",
+            self.document_pane.document_request
+        );
         let code_footer = self.document_code_footer(&identity, rendered);
         let format_language = self.document_format_language(&grammar_key, &path);
         let format_supported = prettier_parser(&path, &format_language).is_some();
@@ -2065,18 +2094,24 @@ impl TerminalWindow {
         // into the toolkit's text view and dispatches from the click itself.
         let link_handler = link_handler(cx.entity().downgrade());
         if let Some((_, DocumentPreview::Image { image, .. })) = self
+            .document_pane
             .open_document
             .as_ref()
             .filter(|(id, preview)| id.as_str() == checkout_id && preview.path() == path)
         {
             image_preview_body(image.clone())
         } else if let Some((_, DocumentPreview::Text(preview))) = self
+            .document_pane
             .open_document
             .as_ref()
             .filter(|(id, preview)| id.as_str() == checkout_id && preview.path() == path)
         {
-            let identity = format!("{checkout_id}\0{path}\0{}", self.document_request);
+            let identity = format!(
+                "{checkout_id}\0{path}\0{}",
+                self.document_pane.document_request
+            );
             let new_view = self
+                .document_pane
                 .document_view
                 .as_ref()
                 .is_none_or(|view| view.path != identity);
@@ -2085,7 +2120,8 @@ impl TerminalWindow {
             // application keeps, and this window's claim on it is what says it
             // is still wanted.
             let replaced = if new_view {
-                self.document_view
+                self.document_pane
+                    .document_view
                     .as_ref()
                     .and_then(|view| view.reading.as_ref())
                     .cloned()
@@ -2093,12 +2129,13 @@ impl TerminalWindow {
                 None
             };
             let language = self
+                .document_pane
                 .document_language_overrides
                 .get(grammar_key)
                 .cloned()
                 .unwrap_or_else(|| syntax_language(path).to_owned());
             let state = document_state(
-                &mut self.document_view,
+                &mut self.document_pane.document_view,
                 &identity,
                 path,
                 &preview.text,
@@ -2108,14 +2145,15 @@ impl TerminalWindow {
             );
             if new_view {
                 admit_reading_picture(
-                    &mut self.document_assets,
+                    &mut self.document_pane.document_assets,
                     replaced.as_ref(),
-                    self.document_view
+                    self.document_pane
+                        .document_view
                         .as_ref()
                         .and_then(|view| view.reading.as_ref()),
                     cx,
                 );
-                self.document_grammar_open = false;
+                self.document_pane.document_grammar_open = false;
                 // The header asks whether this file has changes, and the answer is
                 // Git's rather than the maintenance tick's: the file this pane is
                 // drawing is the one that has to be asked about, and a status read
@@ -2131,7 +2169,8 @@ impl TerminalWindow {
                 // toolkit only tells an editor it is focused once a frame has
                 // reported it, which is a report this editor's own listener is
                 // not yet around to hear.
-                self.document_view
+                self.document_pane
+                    .document_view
                     .as_ref()
                     .expect("just installed")
                     .focus_visible_after_this_frame(window, cx);
@@ -2140,6 +2179,7 @@ impl TerminalWindow {
             // drawing; both can be read as their source, and everything else is
             // its source and only its source.
             let reading = self
+                .document_pane
                 .document_view
                 .as_ref()
                 .filter(|view| view.is_rendered())
@@ -2156,7 +2196,7 @@ impl TerminalWindow {
                                 repo,
                                 checkout,
                                 path,
-                                Arc::downgrade(&self.document_view.as_ref()?.media),
+                                Arc::downgrade(&self.document_pane.document_view.as_ref()?.media),
                             ))
                         })
                 }
@@ -2169,7 +2209,7 @@ impl TerminalWindow {
                 media.prepare(cx.entity().downgrade(), cx);
             }
             document_body(&state, reading, media, link_handler, window, cx)
-        } else if let Some(error) = self.document_errors.get(&key) {
+        } else if let Some(error) = self.document_pane.document_errors.get(&key) {
             let retry_path = path.to_owned();
             let retry_checkout = checkout_id.to_owned();
             // A file the pane cannot draw is not a file nobody can open: this is the one
@@ -2310,7 +2350,8 @@ impl TerminalWindow {
         identity: &str,
         rendered: bool,
     ) -> Option<(bool, bool, bool, bool, bool)> {
-        self.document_view
+        self.document_pane
+            .document_view
             .as_ref()
             .filter(|view| view.path == identity && !rendered)
             .map(|view| {
@@ -2319,7 +2360,7 @@ impl TerminalWindow {
                     view.dirty || view.durability_uncertain,
                     view.saving,
                     view.formatting,
-                    self.pending_document_transition.is_some(),
+                    self.document_pane.pending_document_transition.is_some(),
                 )
             })
     }
@@ -2336,7 +2377,8 @@ impl TerminalWindow {
     /// The language the formatter is asked about, which is the one the editor
     /// was given.
     fn document_format_language(&self, grammar_key: &str, path: &str) -> String {
-        self.document_language_overrides
+        self.document_pane
+            .document_language_overrides
             .get(grammar_key)
             .map(String::as_str)
             .unwrap_or_else(|| syntax_language(path))
@@ -2355,11 +2397,16 @@ impl TerminalWindow {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let rendered = self
+            .document_pane
             .document_view
             .as_ref()
             .is_some_and(DocumentView::is_rendered);
-        if !rendered && self.document_view.is_some() {
-            let override_language = self.document_language_overrides.get(grammar_key).cloned();
+        if !rendered && self.document_pane.document_view.is_some() {
+            let override_language = self
+                .document_pane
+                .document_language_overrides
+                .get(grammar_key)
+                .cloned();
             let trigger_label = document_language_label(path, override_language.as_deref());
             let query = window.use_keyed_state(
                 format!("document-grammar-query-{grammar_key}"),
@@ -2376,7 +2423,7 @@ impl TerminalWindow {
             Some(
                 Popover::new("popover:document-grammar")
                     .appearance(false)
-                    .open(self.document_grammar_open)
+                    .open(self.document_pane.document_grammar_open)
                     .on_open_change({
                         let view = view.clone();
                         let query = query.clone();
@@ -2384,7 +2431,7 @@ impl TerminalWindow {
                         let scroll = scroll.read(cx).clone();
                         move |open, window, cx| {
                             let _ = view.update(cx, |app, cx| {
-                                app.document_grammar_open = *open;
+                                app.document_pane.document_grammar_open = *open;
                                 // The menu opens on the row the keyboard points
                                 // at, and that row is the first one.
                                 app.highlight_first_grammar(&scroll);
@@ -2429,7 +2476,7 @@ impl TerminalWindow {
                         let checkout = checkout_id.to_owned();
                         let selected_path = path.to_owned();
                         let override_language = override_language.clone();
-                        let highlight = self.document_grammar_highlight;
+                        let highlight = self.document_pane.document_grammar_highlight;
                         move |_, _, cx| {
                             grammar_menu(
                                 &query,
@@ -2469,10 +2516,12 @@ impl TerminalWindow {
         // drawn as the drawing it is. The header says which reading is on the
         // screen and offers the other one.
         let reading = self
+            .document_pane
             .document_view
             .as_ref()
             .and_then(|view| view.reading.as_ref());
         let rendered = self
+            .document_pane
             .document_view
             .as_ref()
             .is_some_and(DocumentView::is_rendered);
@@ -2539,11 +2588,11 @@ impl TerminalWindow {
                         .accessibility_label(accessibility)
                         .resting_tooltip(tooltip)
                         .on_click(cx.listener(|app, _, window, cx| {
-                            let Some(view) = app.document_view.as_mut() else {
+                            let Some(view) = app.document_pane.document_view.as_mut() else {
                                 return;
                             };
                             if view.reading.is_some() {
-                                app.document_grammar_open = false;
+                                app.document_pane.document_grammar_open = false;
                                 view.rendered = !view.rendered;
                                 // The reading that just went away takes
                                 // the focus with it, and the one now on
@@ -2689,7 +2738,7 @@ impl TerminalWindow {
                             "Cancel the pending navigation and stay in this document",
                         )
                         .on_click(cx.listener(|app, _, _, cx| {
-                            app.pending_document_transition = None;
+                            app.document_pane.pending_document_transition = None;
                             cx.notify();
                         })),
                 )

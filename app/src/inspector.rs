@@ -1005,9 +1005,9 @@ impl TerminalWindow {
         cx: &mut Context<Self>,
     ) {
         self.clear_document(cx);
-        let token = self.document_request;
+        let token = self.document_pane.document_request;
         let checkout_id = checkout.id.clone();
-        self.document_target = Some((checkout_id.clone(), path.clone()));
+        self.document_pane.document_target = Some((checkout_id.clone(), path.clone()));
         // The pane is on a file from here on, and the row that says so is
         // named after it.
         self.view_pin = Some(ViewPin {
@@ -1018,7 +1018,8 @@ impl TerminalWindow {
         window.blur(cx);
         self.open_diff = None;
         self.focus_pending = false;
-        self.document_errors
+        self.document_pane
+            .document_errors
             .remove(&(checkout_id.clone(), path.clone()));
         let key = (checkout_id.clone(), path.clone());
         self.file_loading.insert(key.clone());
@@ -1028,7 +1029,7 @@ impl TerminalWindow {
         cx.spawn_in(window, async move |view, cx| {
             let result = worker.await;
             let _ = view.update_in(cx, |app, _, cx| {
-                if app.document_request != token {
+                if app.document_pane.document_request != token {
                     cx.notify();
                     return;
                 }
@@ -1040,13 +1041,13 @@ impl TerminalWindow {
                         // the document's asset lifecycle here: the document that
                         // is showing it is what keeps it alive.
                         if let Some(image) = preview.image() {
-                            app.document_assets.admit(image.clone(), cx);
+                            app.document_pane.document_assets.admit(image.clone(), cx);
                         }
-                        app.open_document = Some((checkout_id, preview));
+                        app.document_pane.open_document = Some((checkout_id, preview));
                     }
                     Err(error) => {
-                        app.open_document = None;
-                        app.document_errors.insert(key, error);
+                        app.document_pane.open_document = None;
+                        app.document_pane.document_errors.insert(key, error);
                     }
                 }
                 cx.notify();

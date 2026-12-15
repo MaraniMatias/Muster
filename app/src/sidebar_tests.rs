@@ -844,6 +844,7 @@ async fn only_the_files_being_edited_are_unfinished_work_rows(cx: &mut TestAppCo
             fixture
                 .view
                 .read(cx)
+                .document_pane
                 .open_document
                 .as_ref()
                 .is_some_and(|(id, preview)| id == &checkout && preview.path() == path)
@@ -879,7 +880,7 @@ async fn a_row_is_a_draft_and_not_a_file_you_are_reading(cx: &mut TestAppContext
     })
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
-        fixture.view.read(cx).open_document.is_some()
+        fixture.view.read(cx).document_pane.open_document.is_some()
     })
     .await;
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -889,7 +890,12 @@ async fn a_row_is_a_draft_and_not_a_file_you_are_reading(cx: &mut TestAppContext
             "an open file nobody has typed in is being read, which is not a row"
         );
         let editor = fixture.view.read_with(cx, |app, _| {
-            app.document_view.as_ref().unwrap().state.clone()
+            app.document_pane
+                .document_view
+                .as_ref()
+                .unwrap()
+                .state
+                .clone()
         });
         window.click(("input", editor.entity_id()), cx);
         window.input(" typed", cx);
@@ -1102,7 +1108,7 @@ async fn a_file_on_screen_is_a_row_and_the_terminal_is_not(cx: &mut TestAppConte
     })
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
-        fixture.view.read(cx).open_document.is_some()
+        fixture.view.read(cx).document_pane.open_document.is_some()
     })
     .await;
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -1151,6 +1157,7 @@ async fn reading_through_files_leaves_one_row(cx: &mut TestAppContext) {
             fixture
                 .view
                 .read(cx)
+                .document_pane
                 .open_document
                 .as_ref()
                 .is_some_and(|(id, preview)| id == &checkout && preview.path() == path)
@@ -1195,7 +1202,7 @@ async fn the_view_row_outlives_the_terminal_that_replaced_it(cx: &mut TestAppCon
     })
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
-        fixture.view.read(cx).open_document.is_some()
+        fixture.view.read(cx).document_pane.open_document.is_some()
     })
     .await;
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -1220,7 +1227,7 @@ async fn the_view_row_outlives_the_terminal_that_replaced_it(cx: &mut TestAppCon
     })
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
-        fixture.view.read(cx).open_document.is_some()
+        fixture.view.read(cx).document_pane.open_document.is_some()
     })
     .await;
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -1253,7 +1260,7 @@ async fn the_view_row_closes_what_it_names(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
-        fixture.view.read(cx).open_document.is_some()
+        fixture.view.read(cx).document_pane.open_document.is_some()
     })
     .await;
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -1274,7 +1281,7 @@ async fn the_view_row_closes_what_it_names(cx: &mut TestAppContext) {
     .unwrap();
     assert!(fixture
         .view
-        .read_with(cx, |app, _| app.open_document.is_none()));
+        .read_with(cx, |app, _| app.document_pane.open_document.is_none()));
     dispose(&fixture, cx);
 }
 
@@ -2822,7 +2829,7 @@ async fn a_late_read_does_not_take_the_document_the_person_asked_for(cx: &mut Te
     })
     .await;
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-        fixture.view.read(cx).open_document.is_some()
+        fixture.view.read(cx).document_pane.open_document.is_some()
     })
     .await;
     cx.run_until_parked();
@@ -2852,7 +2859,7 @@ fn a_plain_directory_row_still_shows_its_terminal(cx: &mut TestAppContext) {
             "a plain folder is waiting for a Git read that will never answer"
         );
         assert!(app.open_diff.is_none());
-        assert!(app.open_document.is_none());
+        assert!(app.document_pane.open_document.is_none());
     });
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.read_with(cx, |app, cx| {
@@ -2914,7 +2921,7 @@ fn a_worktree_row_and_the_label_on_it_do_the_same_thing(cx: &mut TestAppContext)
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
         assert!(app.open_diff.is_none(), "a clean row invented a change set");
-        assert!(app.open_document.is_none());
+        assert!(app.document_pane.open_document.is_none());
     });
     close(&fixture, cx);
 }
@@ -2972,14 +2979,15 @@ async fn a_new_terminal_takes_the_preview_and_a_later_preview_keeps_the_keyboard
     };
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
-            app.open_document = Some((fixture.checkout.clone(), preview("first.txt")));
+            app.document_pane.open_document =
+                Some((fixture.checkout.clone(), preview("first.txt")));
             app.request_terminal(&fixture.checkout, window, cx);
         });
     })
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
         assert!(
-            app.open_document.is_none(),
+            app.document_pane.open_document.is_none(),
             "the request left the preview it was meant to replace on screen"
         );
         assert_eq!(app.navigation.pending.len(), 1);
@@ -2991,7 +2999,7 @@ async fn a_new_terminal_takes_the_preview_and_a_later_preview_keeps_the_keyboard
     fixture.view.read_with(cx, |app, _| {
         let active = app.navigation.active_session.clone().unwrap();
         assert!(app.terminals.contains_key(&active));
-        assert!(app.open_document.is_none());
+        assert!(app.document_pane.open_document.is_none());
     });
     // Now the other half of the race: the preview is opened while that shell is
     // still spawning, and it is still there when the shell lands.
@@ -3000,8 +3008,9 @@ async fn a_new_terminal_takes_the_preview_and_a_later_preview_keeps_the_keyboard
             app.request_terminal(&fixture.checkout, window, cx)
         });
         fixture.view.update(cx, |app, cx| {
-            app.open_document = Some((fixture.checkout.clone(), preview("second.txt")));
-            app.document_request = app.document_request.wrapping_add(1);
+            app.document_pane.open_document =
+                Some((fixture.checkout.clone(), preview("second.txt")));
+            app.document_pane.document_request = app.document_pane.document_request.wrapping_add(1);
             cx.notify();
         });
     })
@@ -3012,7 +3021,8 @@ async fn a_new_terminal_takes_the_preview_and_a_later_preview_keeps_the_keyboard
     .await;
     fixture.view.read_with(cx, |app, _| {
         assert_eq!(
-            app.open_document
+            app.document_pane
+                .open_document
                 .as_ref()
                 .map(|(_, preview)| preview.path()),
             Some("second.txt"),

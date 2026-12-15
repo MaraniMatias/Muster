@@ -371,7 +371,7 @@ impl DocumentMedia {
                     // a read that arrives after the document is gone publishes
                     // nothing at all.
                     if let Some(image) = store.finish(&name, result) {
-                        app.document_assets.admit(image, cx);
+                        app.document_pane.document_assets.admit(image, cx);
                     }
                     cx.notify();
                 });

@@ -590,10 +590,10 @@ fn perf_open_and_highlight_large_document(cx: &mut TestAppContext) {
 
     let document = measure("open + highlight + render", || {
         fixture.view.update(cx, |app, _| {
-            app.document_request = app.document_request.wrapping_add(1);
-            app.document_view = None;
-            app.document_target = None;
-            app.open_document = Some((
+            app.document_pane.document_request = app.document_pane.document_request.wrapping_add(1);
+            app.document_pane.document_view = None;
+            app.document_pane.document_target = None;
+            app.document_pane.open_document = Some((
                 checkout_id.clone(),
                 crate::document::DocumentPreview::Text(preview.clone()),
             ));

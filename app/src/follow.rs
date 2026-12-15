@@ -604,8 +604,8 @@ impl TerminalWindow {
         let mut selected = self.navigation.selected_by_checkout.clone();
         selected.retain(|_, id| id != terminal);
         let visible = previous.as_deref() == Some(terminal)
-            && self.open_document.is_none()
-            && self.document_target.is_none()
+            && self.document_pane.open_document.is_none()
+            && self.document_pane.document_target.is_none()
             && self.open_diff.is_none();
         let index = self
             .navigation
@@ -1423,12 +1423,12 @@ mod tests {
         let fixture = open_window(cx);
         fixture.view.update(cx, |app, cx| {
             app.navigation.active_session = None;
-            app.document_target = Some((fixture.source.clone(), "draft.rs".into()));
+            app.document_pane.document_target = Some((fixture.source.clone(), "draft.rs".into()));
             let before = (
                 app.navigation.active_checkout.clone(),
                 app.navigation.active_session.clone(),
                 app.navigation.revision,
-                app.document_target.clone(),
+                app.document_pane.document_target.clone(),
             );
             let shell = app.terminals[fixture.shell.id()].shell.clone();
             app.apply_follow_move(fixture.shell.id(), &fixture.target, cx);
@@ -1437,7 +1437,7 @@ mod tests {
                     app.navigation.active_checkout.clone(),
                     app.navigation.active_session.clone(),
                     app.navigation.revision,
-                    app.document_target.clone()
+                    app.document_pane.document_target.clone()
                 ),
                 before
             );
@@ -1471,12 +1471,12 @@ mod tests {
     ) {
         let fixture = open_window(cx);
         fixture.view.update(cx, |app, cx| {
-            app.document_target = Some((fixture.source.clone(), "draft.rs".into()));
+            app.document_pane.document_target = Some((fixture.source.clone(), "draft.rs".into()));
             let before = (
                 app.navigation.active_checkout.clone(),
                 app.navigation.active_session.clone(),
                 app.navigation.revision,
-                app.document_target.clone(),
+                app.document_pane.document_target.clone(),
             );
             app.apply_follow_move(fixture.shell.id(), &fixture.target, cx);
             assert_eq!(
@@ -1484,7 +1484,7 @@ mod tests {
                     app.navigation.active_checkout.clone(),
                     app.navigation.active_session.clone(),
                     app.navigation.revision,
-                    app.document_target.clone()
+                    app.document_pane.document_target.clone()
                 ),
                 before
             );

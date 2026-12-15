@@ -504,35 +504,8 @@ pub(crate) struct ViewPin {
     pub(crate) path: Option<String>,
 }
 
-pub struct TerminalWindow {
-    pub(crate) navigation: Navigation,
-    pub(crate) terminals: HashMap<String, LiveTerminal>,
-    /// Line counts per checkout, absent when nothing was counted yet.
-    ///
-    /// Absent means "not counted", never "no changes": a checkout Git could
-    /// not be asked about draws nothing rather than a confident zero.
-    pub(crate) diff_totals: HashMap<String, DiffTotals>,
-    pub(crate) diff_refresh_running: bool,
-    pub(crate) diff_refresh_again: bool,
-    pub(crate) file_entries: HashMap<(String, String), Vec<muster_core::files::FileEntry>>,
-    pub(crate) expanded_files: HashSet<(String, String)>,
-    pub(crate) file_loading: HashSet<(String, String)>,
-    /// Failures from listing a directory. A read of a file's contents is a
-    /// different operation with a different way back, so it owns its own
-    /// failures: one key, one owner, and Retry does what actually failed.
-    pub(crate) file_errors: HashMap<(String, String), String>,
+pub(crate) struct DocumentPane {
     pub(crate) document_errors: HashMap<(String, String), String>,
-    /// What the opener said about a file or a folder of a checkout that would not
-    /// open, keyed by the `(checkout, path)` that was asked for. Kept rather than
-    /// logged because the alternative is a gesture that appears to have done
-    /// nothing, and drawn under the tree because that is where the row that
-    /// asked is. A link is not filed here: it is read in the document pane, so
-    /// its refusal belongs in the window's own toast stack.
-    pub(crate) external_notices: HashMap<(String, String), String>,
-    /// How wide a name is at a size, remembered: the tree is measured every
-    /// frame it draws and a name is asked once.
-    pub(crate) measured_widths: WidthCache,
-    pub(crate) selected_file: HashMap<String, String>,
     pub(crate) open_document: Option<(String, DocumentPreview)>,
     pub(crate) document_target: Option<(String, String)>,
     pub(crate) document_view: Option<crate::document::DocumentView>,
@@ -574,6 +547,38 @@ pub struct TerminalWindow {
     /// What the search field said last time it was read, so a `Change` that
     /// changed nothing does not send the keyboard back to the top of the list.
     pub(crate) document_grammar_query_seen: String,
+    pub(crate) document_request: u64,
+}
+
+pub struct TerminalWindow {
+    pub(crate) navigation: Navigation,
+    pub(crate) document_pane: DocumentPane,
+    pub(crate) terminals: HashMap<String, LiveTerminal>,
+    /// Line counts per checkout, absent when nothing was counted yet.
+    ///
+    /// Absent means "not counted", never "no changes": a checkout Git could
+    /// not be asked about draws nothing rather than a confident zero.
+    pub(crate) diff_totals: HashMap<String, DiffTotals>,
+    pub(crate) diff_refresh_running: bool,
+    pub(crate) diff_refresh_again: bool,
+    pub(crate) file_entries: HashMap<(String, String), Vec<muster_core::files::FileEntry>>,
+    pub(crate) expanded_files: HashSet<(String, String)>,
+    pub(crate) file_loading: HashSet<(String, String)>,
+    /// Failures from listing a directory. A read of a file's contents is a
+    /// different operation with a different way back, so it owns its own
+    /// failures: one key, one owner, and Retry does what actually failed.
+    pub(crate) file_errors: HashMap<(String, String), String>,
+    /// What the opener said about a file or a folder of a checkout that would not
+    /// open, keyed by the `(checkout, path)` that was asked for. Kept rather than
+    /// logged because the alternative is a gesture that appears to have done
+    /// nothing, and drawn under the tree because that is where the row that
+    /// asked is. A link is not filed here: it is read in the document pane, so
+    /// its refusal belongs in the window's own toast stack.
+    pub(crate) external_notices: HashMap<(String, String), String>,
+    /// How wide a name is at a size, remembered: the tree is measured every
+    /// frame it draws and a name is asked once.
+    pub(crate) measured_widths: WidthCache,
+    pub(crate) selected_file: HashMap<String, String>,
     pub(crate) open_diff: Option<(String, Option<String>)>,
     /// The view the centre pane was last on, kept when the pane leaves it.
     ///
@@ -602,7 +607,6 @@ pub struct TerminalWindow {
     pub(crate) diff_table_comparison:
         Option<(Vec<String>, std::sync::Arc<muster_core::csv::TableDiff>)>,
     pub(crate) file_request: HashMap<(String, String), u64>,
-    pub(crate) document_request: u64,
     pub(crate) inspector_tab: InspectorTab,
     /// What the change set on screen is measured from.
     ///
@@ -784,7 +788,7 @@ impl TerminalWindow {
                     return;
                 }
                 let _ = weak.update(cx, |app, cx| {
-                    if app.document_grammar_open {
+                    if app.document_pane.document_grammar_open {
                         app.confirm_document_grammar(window, cx);
                         cx.stop_propagation();
                     }
@@ -804,25 +808,28 @@ impl TerminalWindow {
             expanded_files: HashSet::new(),
             file_loading: HashSet::new(),
             file_errors: HashMap::new(),
-            document_errors: HashMap::new(),
+            document_pane: DocumentPane {
+                document_errors: HashMap::new(),
+                open_document: None,
+                document_target: None,
+                document_view: None,
+                document_assets: crate::document::assets::DocumentAssets::new(),
+                pending_document_transition: None,
+                document_transition_prompted: false,
+                #[cfg(test)]
+                formatter_command: None,
+                document_language_overrides: HashMap::new(),
+                document_grammar_open: false,
+                document_grammar_highlight: 0,
+                document_grammar_query_watch: None,
+                _grammar_enter: grammar_enter,
+                document_grammar_query: None,
+                document_grammar_query_seen: String::new(),
+                document_request: 0,
+            },
             external_notices: HashMap::new(),
             measured_widths: HashMap::new(),
             selected_file: HashMap::new(),
-            open_document: None,
-            document_target: None,
-            document_view: None,
-            document_assets: crate::document::assets::DocumentAssets::new(),
-            pending_document_transition: None,
-            document_transition_prompted: false,
-            #[cfg(test)]
-            formatter_command: None,
-            document_language_overrides: HashMap::new(),
-            document_grammar_open: false,
-            document_grammar_highlight: 0,
-            document_grammar_query_watch: None,
-            _grammar_enter: grammar_enter,
-            document_grammar_query: None,
-            document_grammar_query_seen: String::new(),
             open_diff: None,
             view_pin: None,
             expanded_diffs: HashSet::new(),
@@ -831,7 +838,6 @@ impl TerminalWindow {
             diff_table_key: String::new(),
             diff_table_comparison: None,
             file_request: HashMap::new(),
-            document_request: 0,
             inspector_tab: InspectorTab::Files,
             diff_origin: navigation::DiffOrigin::DefaultBranch,
             git_status: HashMap::new(),
@@ -1193,8 +1199,8 @@ impl TerminalWindow {
     }
 
     fn focus_terminal_without_central_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open_document.is_none()
-            && self.document_target.is_none()
+        if self.document_pane.open_document.is_none()
+            && self.document_pane.document_target.is_none()
             && self.open_diff.is_none()
         {
             self.focus_terminal(window, cx);
@@ -1469,8 +1475,8 @@ impl TerminalWindow {
                             // spawning is what the person is looking at now, and
                             // a late answer never takes it back.
                             if app.navigation.active_session.as_deref() == Some(&id)
-                                && app.open_document.is_none()
-                                && app.document_target.is_none()
+                                && app.document_pane.open_document.is_none()
+                                && app.document_pane.document_target.is_none()
                                 && app.open_diff.is_none()
                             {
                                 app.focus_terminal(window, cx);
@@ -1518,11 +1524,13 @@ impl TerminalWindow {
         match pin.kind {
             ViewKind::Preview => {
                 let document = self
+                    .document_pane
                     .document_target
                     .as_ref()
                     .map(|(id, path)| (id, path.as_str()))
                     .or_else(|| {
-                        self.open_document
+                        self.document_pane
+                            .open_document
                             .as_ref()
                             .map(|(id, preview)| (id, preview.path()))
                     });
@@ -2093,12 +2101,17 @@ impl TerminalWindow {
 
     fn request_close(&mut self, action: CloseAction, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_document_draft(cx);
-        if self.document_view.as_ref().is_some_and(|document| {
-            document.is_dirty()
-                || document.saving
-                || document.formatting
-                || document.durability_uncertain
-        }) {
+        if self
+            .document_pane
+            .document_view
+            .as_ref()
+            .is_some_and(|document| {
+                document.is_dirty()
+                    || document.saving
+                    || document.formatting
+                    || document.durability_uncertain
+            })
+        {
             self.request_document_transition(
                 Box::new(move |app, window, cx| app.request_close(action, window, cx)),
                 window,
@@ -2168,7 +2181,7 @@ impl TerminalWindow {
         // The pictures this window was showing go with it: the application
         // keeps a decoded picture until it is told otherwise, and a window that
         // is gone is not showing anything.
-        self.document_assets.release_all(cx);
+        self.document_pane.document_assets.release_all(cx);
         let owner = self.owner.clone();
         let worker = cx.background_executor().spawn(async move {
             owner.stop();
@@ -3738,7 +3751,7 @@ impl TerminalWindow {
                 && self.editing.is_none()
                 && self.settings.is_none()
                 && self.open_directory.is_none()
-                && !self.document_grammar_open
+                && !self.document_pane.document_grammar_open
                 && self.open_crumb.is_none()
                 && self.open_repo_menu.is_none()
                 && self.review.composer.is_none()
@@ -3758,7 +3771,7 @@ impl TerminalWindow {
             let overlay_open = self.editing.is_some()
                 || self.worktree.is_some()
                 || self.worktree_removal.is_some()
-                || self.document_grammar_open
+                || self.document_pane.document_grammar_open
                 || self.command_palette.is_some();
             let terminal_focused = self
                 .terminal()
@@ -3863,8 +3876,8 @@ impl Render for TerminalWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let roles = Roles::of(cx);
         if self.focus_pending
-            && self.open_document.is_none()
-            && self.document_target.is_none()
+            && self.document_pane.open_document.is_none()
+            && self.document_pane.document_target.is_none()
             && self.open_diff.is_none()
         {
             self.focus_terminal(window, cx);
