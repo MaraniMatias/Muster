@@ -1658,7 +1658,7 @@ impl TerminalWindow {
         let session = review
             .session_id
             .as_deref()
-            .and_then(|session_id| self.agent.session(session_id))
+            .and_then(|session_id| self.agent_watch.agent.session(session_id))
             .map(|session| session.display_title().to_string())
             .unwrap_or_else(|| "the selected session".into());
         let message = format!(

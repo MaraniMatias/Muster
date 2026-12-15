@@ -519,8 +519,8 @@ impl TerminalWindow {
             .collect();
         FollowInput {
             mode: self.terminals_state.follow_worktree,
-            sessions: if self.agent.error.is_none() {
-                self.agent.sessions.clone()
+            sessions: if self.agent_watch.agent.error.is_none() {
+                self.agent_watch.agent.sessions.clone()
             } else {
                 Vec::new()
             },
@@ -1241,7 +1241,7 @@ mod tests {
         delayed_cd_move(&fixture, cx);
         // The service answers differently while the pass is on its way.
         fixture.view.update(cx, |app, _| {
-            app.agent.sessions = vec![session("ses_a", "work", "/tmp/elsewhere", 100)];
+            app.agent_watch.agent.sessions = vec![session("ses_a", "work", "/tmp/elsewhere", 100)];
         });
         fixture.view.read_with(cx, |app, _| {
             assert!(

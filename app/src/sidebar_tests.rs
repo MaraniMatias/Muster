@@ -113,7 +113,7 @@ fn a_session_the_service_reported_protects_a_worktree_with_no_terminal_of_its_ow
             .expect("the worktree is registered")
             .canonical_path
             .clone();
-        app.agent.sessions = vec![AgentSession {
+        app.agent_watch.agent.sessions = vec![AgentSession {
             id: "ses_a".into(),
             title: "work".into(),
             running: true,
@@ -141,7 +141,7 @@ fn an_opencode_row_says_what_its_session_is_doing(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
     add_terminal(&fixture, cx);
     fixture.view.update(cx, |app, _| {
-        app.agent.sessions = vec![AgentSession {
+        app.agent_watch.agent.sessions = vec![AgentSession {
             id: "ses_a".into(),
             title: "work".into(),
             agent: Some("build".into()),
@@ -150,7 +150,7 @@ fn an_opencode_row_says_what_its_session_is_doing(cx: &mut TestAppContext) {
             updated_at: 1_000,
             ..AgentSession::default()
         }];
-        app.agent.catalogs.insert(
+        app.agent_watch.agent.catalogs.insert(
             fixture.checkout.clone(),
             vec![AgentAgent {
                 id: "build".into(),
@@ -178,7 +178,8 @@ fn an_opencode_row_says_what_its_session_is_doing(cx: &mut TestAppContext) {
 
     // A title that names two sessions names neither of them.
     fixture.view.update(cx, |app, _| {
-        app.agent
+        app.agent_watch
+            .agent
             .sessions
             .push(muster_core::opencode::observe::AgentSession {
                 id: "ses_b".into(),
@@ -210,9 +211,10 @@ fn an_opencode_row_draws_what_its_terminal_reported(cx: &mut TestAppContext) {
     add_terminal(&fixture, cx);
     fixture.view.update(cx, |app, _| {
         // The checkouts the watch asked about, so the catalog is read for this one.
-        app.agent
+        app.agent_watch
+            .agent
             .request(vec![(fixture.checkout.clone(), fixture.root.clone())]);
-        app.agent.sessions = vec![AgentSession {
+        app.agent_watch.agent.sessions = vec![AgentSession {
             id: "ses_a".into(),
             title: String::new(),
             agent: Some("build".into()),
@@ -222,7 +224,7 @@ fn an_opencode_row_draws_what_its_terminal_reported(cx: &mut TestAppContext) {
             directory: Some(fixture.root.clone()),
             ..Default::default()
         }];
-        app.agent.catalogs.insert(
+        app.agent_watch.agent.catalogs.insert(
             fixture.checkout.clone(),
             vec![AgentAgent {
                 id: "build".into(),
@@ -261,7 +263,7 @@ fn an_opencode_row_does_not_borrow_another_terminal_s_state(cx: &mut TestAppCont
     let fixture = open_git(cx);
     add_terminal(&fixture, cx);
     fixture.view.update(cx, |app, _| {
-        app.agent.sessions = vec![AgentSession {
+        app.agent_watch.agent.sessions = vec![AgentSession {
             id: "ses_a".into(),
             title: String::new(),
             agent: Some("build".into()),
@@ -4745,7 +4747,7 @@ fn a_worktree_whose_opencode_activity_cannot_be_read_is_not_archived(cx: &mut Te
 
     cx.update_window(fixture.handle, |_, _window, cx| {
         fixture.view.update(cx, |app, cx| {
-            app.service_home = Some(home.path().to_path_buf());
+            app.agent_watch.service_home = Some(home.path().to_path_buf());
             app.dialogs.worktree_removal = Some(WorktreeRemovalDraft {
                 request_id: NEXT_SESSION.fetch_add(1, Ordering::Relaxed),
                 repo_id: fixture.repo_id.clone(),

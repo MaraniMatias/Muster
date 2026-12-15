@@ -731,19 +731,7 @@ pub(crate) struct WindowFrame {
     viewport: Size<Pixels>,
 }
 
-pub struct TerminalWindow {
-    pub(crate) navigation: Navigation,
-    pub(crate) document_pane: DocumentPane,
-    pub(crate) terminals_state: TerminalsState,
-    pub(crate) files_panel: FilesPanel,
-    pub(crate) diff_pane: DiffPane,
-    pub(crate) interaction: Interaction,
-    /// The view the centre pane was last on, kept when the pane leaves it.
-    ///
-    /// The sidebar draws it as a row, so the panel says which file the pane
-    /// is on rather than leaving a terminal marked while a file is read.
-    pub(crate) view_pin: Option<ViewPin>,
-    pub(crate) review: crate::review::ReviewState,
+pub(crate) struct AgentWatch {
     /// What the OpenCode service says about its sessions and agents.
     ///
     /// Read in the background and drawn in the panel: a row says what its session is
@@ -758,6 +746,22 @@ pub struct TerminalWindow {
     /// test may point it at another home so the guard can be driven against a service
     /// of its own.
     pub(crate) service_home: Option<PathBuf>,
+}
+
+pub struct TerminalWindow {
+    pub(crate) navigation: Navigation,
+    pub(crate) document_pane: DocumentPane,
+    pub(crate) terminals_state: TerminalsState,
+    pub(crate) files_panel: FilesPanel,
+    pub(crate) diff_pane: DiffPane,
+    pub(crate) interaction: Interaction,
+    /// The view the centre pane was last on, kept when the pane leaves it.
+    ///
+    /// The sidebar draws it as a row, so the panel says which file the pane
+    /// is on rather than leaving a terminal marked while a file is read.
+    pub(crate) view_pin: Option<ViewPin>,
+    pub(crate) review: crate::review::ReviewState,
+    pub(crate) agent_watch: AgentWatch,
     pub(crate) dialogs: Dialogs,
     pub(crate) membership_revision: u64,
     /// What the person last said this window should show.
@@ -896,9 +900,11 @@ impl TerminalWindow {
             },
             view_pin: None,
             review: crate::review::ReviewState::default(),
-            agent: crate::agent_watch::AgentState::default(),
-            _agent_watch: None,
-            service_home: crate::agent_watch::home_directory(),
+            agent_watch: AgentWatch {
+                agent: crate::agent_watch::AgentState::default(),
+                _agent_watch: None,
+                service_home: crate::agent_watch::home_directory(),
+            },
             interaction: Interaction {
                 toasts: crate::toast::ToastStack::default(),
                 opening: false,
@@ -2596,7 +2602,7 @@ impl TerminalWindow {
             .navigation
             .checkout(checkout_id)
             .map(|checkout| PathBuf::from(&checkout.canonical_path));
-        let home = self.service_home.clone();
+        let home = self.agent_watch.service_home.clone();
         cx.background_executor().spawn(async move {
             let home = home.ok_or("The home directory is unavailable.")?;
             let directory = directory.ok_or("The worktree is no longer available.")?;
@@ -2614,7 +2620,7 @@ impl TerminalWindow {
             return false;
         };
         let directory = std::path::PathBuf::from(&checkout.canonical_path);
-        self.agent.protects_directory(&directory)
+        self.agent_watch.agent.protects_directory(&directory)
     }
 
     /// Follow the task name into the branch, until the person takes the branch

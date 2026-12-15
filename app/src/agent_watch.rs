@@ -768,10 +768,10 @@ impl TerminalWindow {
     /// belongs to the window: it stops when the window goes, and it stops on its own
     /// when the entity it reads is gone.
     pub(crate) fn start_agent_watch(&mut self, cx: &mut Context<Self>) {
-        if self._agent_watch.is_some() {
+        if self.agent_watch._agent_watch.is_some() {
             return;
         }
-        self._agent_watch = Some(cx.spawn(async move |view, cx| {
+        self.agent_watch._agent_watch = Some(cx.spawn(async move |view, cx| {
             // Keep exact delivery snapshots when the store is busy, never a later
             // delivery that was not eligible for the turn we saw finish.
             let mut pending_ack = Vec::new();
@@ -798,7 +798,7 @@ impl TerminalWindow {
                     if app.interaction.closing || app.membership_revision != revision {
                         return None;
                     }
-                    let settled = app.agent.apply(snapshot);
+                    let settled = app.agent_watch.agent.apply(snapshot);
                     app.sync_opencode_sessions(cx);
                     app.run_follow_pass(cx);
                     cx.notify();
@@ -849,6 +849,7 @@ impl TerminalWindow {
     /// How long until the service is asked about again.
     fn agent_poll_interval(&self) -> Duration {
         if self
+            .agent_watch
             .agent
             .sessions
             .iter()
@@ -887,7 +888,7 @@ impl TerminalWindow {
     /// The read that is on its way.
     fn agent_request(&mut self) -> AgentRequest {
         let directories = self.agent_directories();
-        self.agent.request(directories)
+        self.agent_watch.agent.request(directories)
     }
 
     /// Settle only pre-observation deliveries, then service durable queues on every
@@ -913,7 +914,7 @@ impl TerminalWindow {
             })
             .map(|checkout| (checkout.id.clone(), PathBuf::from(&checkout.canonical_path)))
             .collect();
-        let cursor = self.agent.cursor;
+        let cursor = self.agent_watch.agent.cursor;
         Some(cx.background_executor().spawn(async move {
             // These snapshots were already positively delivered before this
             // observation; an acknowledgement may now settle them in the store.
@@ -952,22 +953,30 @@ impl TerminalWindow {
         title: Option<&str>,
         reported: Option<&OpenCodeReport>,
     ) -> AgentRowState {
-        let available = self.agent.error.is_none();
+        let available = self.agent_watch.agent.error.is_none();
         // The session the terminal named, and the title's own match when it
         // named none or named one the service does not know yet.
         let matched = match reported.and_then(|report| report.session.as_deref()) {
-            Some(id) => match self.agent.session(id) {
+            Some(id) => match self.agent_watch.agent.session(id) {
                 Some(session) => TerminalSession::Identified(Box::new(session.clone())),
-                None => match_terminal(&self.agent.sessions, title.unwrap_or_default(), available),
+                None => match_terminal(
+                    &self.agent_watch.agent.sessions,
+                    title.unwrap_or_default(),
+                    available,
+                ),
             },
-            None => match_terminal(&self.agent.sessions, title.unwrap_or_default(), available),
+            None => match_terminal(
+                &self.agent_watch.agent.sessions,
+                title.unwrap_or_default(),
+                available,
+            ),
         };
         let catalog = match matched
             .identified()
             .and_then(|session| session.directory.as_deref())
         {
-            Some(directory) => self.agent.catalog_for_directory(directory),
-            None => self.agent.catalog(checkout_id),
+            Some(directory) => self.agent_watch.agent.catalog_for_directory(directory),
+            None => self.agent_watch.agent.catalog(checkout_id),
         };
         agent_row_state(
             &matched,
@@ -988,6 +997,7 @@ impl TerminalWindow {
         };
         let directory = PathBuf::from(&checkout.canonical_path);
         let sessions: Vec<AgentSession> = self
+            .agent_watch
             .agent
             .sessions
             .iter()
