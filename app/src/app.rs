@@ -812,6 +812,133 @@ impl RemovalCheck {
     }
 }
 
+impl Interaction {
+    pub(crate) fn cancel_sidebar_drag(&mut self) {
+        if self.sidebar_drag.take().is_some() {
+            self.suppress_sidebar_click = true;
+        }
+    }
+
+    /// All insertion indices exclude the dragged session, just like the final list.
+    pub(crate) fn sidebar_drop_slot(
+        &self,
+        navigation: &Navigation,
+        checkout_id: &str,
+        index: usize,
+    ) -> usize {
+        let source_index = self
+            .sidebar_drag
+            .as_ref()
+            .filter(|drag| drag.started)
+            .and_then(|drag| {
+                let SidebarDragKind::Terminal {
+                    session_id,
+                    source_checkout,
+                } = &drag.kind
+                else {
+                    return None;
+                };
+                if source_checkout != checkout_id {
+                    return None;
+                }
+                navigation.checkout(checkout_id).and_then(|checkout| {
+                    checkout
+                        .sessions
+                        .iter()
+                        .position(|session| session.id == *session_id)
+                })
+            });
+        index - usize::from(source_index.is_some_and(|source| source < index))
+    }
+
+    fn sidebar_drop_target_at(
+        &self,
+        navigation: &Navigation,
+        position: Point<Pixels>,
+        rows: &Rc<RefCell<Vec<SidebarRowBounds>>>,
+    ) -> Option<SidebarDropTarget> {
+        let drag = self.sidebar_drag.as_ref()?;
+        let rows = rows.borrow();
+        let row = rows.iter().find(|row| {
+            position.x >= row.bounds.left()
+                && position.x <= row.bounds.right()
+                && position.y >= row.bounds.top()
+                && position.y <= row.bounds.bottom()
+        })?;
+        let target = match &row.region {
+            SidebarDropRegion::Insertion { checkout_id, index } => SidebarDropTarget::Terminal {
+                checkout_id: checkout_id.clone(),
+                index: *index,
+            },
+            SidebarDropRegion::Append { checkout_id, index } => SidebarDropTarget::Terminal {
+                checkout_id: checkout_id.clone(),
+                index: self.sidebar_drop_slot(navigation, checkout_id, *index),
+            },
+            SidebarDropRegion::Session { checkout_id, index } => SidebarDropTarget::Terminal {
+                checkout_id: checkout_id.clone(),
+                index: self.sidebar_drop_slot(
+                    navigation,
+                    checkout_id,
+                    index + usize::from(position.y >= row.bounds.center().y),
+                ),
+            },
+            SidebarDropRegion::Workdir { index } => {
+                // The pointer's half of the heading says whether the workdir
+                // lands above the heading or below it. The boundary is the
+                // place between two workdirs, and a workdir is a whole block:
+                // its heading and everything under it.
+                SidebarDropTarget::Workdir {
+                    boundary: index + usize::from(position.y >= row.bounds.center().y),
+                }
+            }
+        };
+        match (&drag.kind, target) {
+            (SidebarDragKind::Workdir { repo_id }, SidebarDropTarget::Workdir { boundary }) => {
+                // A boundary that moves nothing is not a target: the workdir
+                // is already there, or the home workdir would be pushed down.
+                navigation.workdir_slot(repo_id, boundary)?;
+                Some(SidebarDropTarget::Workdir { boundary })
+            }
+            (SidebarDragKind::Terminal { .. }, target) => {
+                let SidebarDropTarget::Terminal { checkout_id, index } = &target else {
+                    return None;
+                };
+                let checkout = navigation.checkout(checkout_id)?;
+                let SidebarDragKind::Terminal {
+                    session_id,
+                    source_checkout,
+                } = &drag.kind
+                else {
+                    return None;
+                };
+                if checkout.is_missing
+                    || navigation.archived.contains(checkout_id)
+                    || self.removing_checkouts.contains(checkout_id)
+                    || self.removing_checkouts.contains(source_checkout)
+                    || (checkout_id == source_checkout
+                        && !checkout
+                            .sessions
+                            .iter()
+                            .any(|session| session.id != *session_id))
+                {
+                    return None;
+                }
+                if checkout_id == source_checkout
+                    && checkout
+                        .sessions
+                        .iter()
+                        .position(|session| session.id == *session_id)
+                        == Some(*index)
+                {
+                    return None;
+                }
+                Some(target)
+            }
+            _ => None,
+        }
+    }
+}
+
 impl FilesPanel {
     fn diff_checkout_paths(navigation: &Navigation) -> Vec<(String, String)> {
         navigation
@@ -2995,128 +3122,6 @@ impl TerminalWindow {
         cx.notify();
     }
 
-    pub(crate) fn cancel_sidebar_drag(&mut self) {
-        if self.interaction.sidebar_drag.take().is_some() {
-            self.interaction.suppress_sidebar_click = true;
-        }
-    }
-
-    /// All insertion indices exclude the dragged session, just like the final list.
-    pub(crate) fn sidebar_drop_slot(&self, checkout_id: &str, index: usize) -> usize {
-        let source_index = self
-            .interaction
-            .sidebar_drag
-            .as_ref()
-            .filter(|drag| drag.started)
-            .and_then(|drag| {
-                let SidebarDragKind::Terminal {
-                    session_id,
-                    source_checkout,
-                } = &drag.kind
-                else {
-                    return None;
-                };
-                if source_checkout != checkout_id {
-                    return None;
-                }
-                self.navigation.checkout(checkout_id).and_then(|checkout| {
-                    checkout
-                        .sessions
-                        .iter()
-                        .position(|session| session.id == *session_id)
-                })
-            });
-        index - usize::from(source_index.is_some_and(|source| source < index))
-    }
-
-    fn sidebar_drop_target_at(
-        &self,
-        position: Point<Pixels>,
-        rows: &Rc<RefCell<Vec<SidebarRowBounds>>>,
-    ) -> Option<SidebarDropTarget> {
-        let drag = self.interaction.sidebar_drag.as_ref()?;
-        let rows = rows.borrow();
-        let row = rows.iter().find(|row| {
-            position.x >= row.bounds.left()
-                && position.x <= row.bounds.right()
-                && position.y >= row.bounds.top()
-                && position.y <= row.bounds.bottom()
-        })?;
-        let target = match &row.region {
-            SidebarDropRegion::Insertion { checkout_id, index } => SidebarDropTarget::Terminal {
-                checkout_id: checkout_id.clone(),
-                index: *index,
-            },
-            SidebarDropRegion::Append { checkout_id, index } => SidebarDropTarget::Terminal {
-                checkout_id: checkout_id.clone(),
-                index: self.sidebar_drop_slot(checkout_id, *index),
-            },
-            SidebarDropRegion::Session { checkout_id, index } => SidebarDropTarget::Terminal {
-                checkout_id: checkout_id.clone(),
-                index: self.sidebar_drop_slot(
-                    checkout_id,
-                    index + usize::from(position.y >= row.bounds.center().y),
-                ),
-            },
-            SidebarDropRegion::Workdir { index } => {
-                // The pointer's half of the heading says whether the workdir
-                // lands above the heading or below it. The boundary is the
-                // place between two workdirs, and a workdir is a whole block:
-                // its heading and everything under it.
-                SidebarDropTarget::Workdir {
-                    boundary: index + usize::from(position.y >= row.bounds.center().y),
-                }
-            }
-        };
-        match (&drag.kind, target) {
-            (SidebarDragKind::Workdir { repo_id }, SidebarDropTarget::Workdir { boundary }) => {
-                // A boundary that moves nothing is not a target: the workdir
-                // is already there, or the home workdir would be pushed down.
-                self.navigation.workdir_slot(repo_id, boundary)?;
-                Some(SidebarDropTarget::Workdir { boundary })
-            }
-            (SidebarDragKind::Terminal { .. }, target) => {
-                let SidebarDropTarget::Terminal { checkout_id, index } = &target else {
-                    return None;
-                };
-                let checkout = self.navigation.checkout(checkout_id)?;
-                let SidebarDragKind::Terminal {
-                    session_id,
-                    source_checkout,
-                } = &drag.kind
-                else {
-                    return None;
-                };
-                if checkout.is_missing
-                    || self.navigation.archived.contains(checkout_id)
-                    || self.interaction.removing_checkouts.contains(checkout_id)
-                    || self
-                        .interaction
-                        .removing_checkouts
-                        .contains(source_checkout)
-                    || (checkout_id == source_checkout
-                        && !checkout
-                            .sessions
-                            .iter()
-                            .any(|session| session.id != *session_id))
-                {
-                    return None;
-                }
-                if checkout_id == source_checkout
-                    && checkout
-                        .sessions
-                        .iter()
-                        .position(|session| session.id == *session_id)
-                        == Some(*index)
-                {
-                    return None;
-                }
-                Some(target)
-            }
-            _ => None,
-        }
-    }
-
     pub(crate) fn update_sidebar_drag(
         &mut self,
         position: Point<Pixels>,
@@ -3126,7 +3131,7 @@ impl TerminalWindow {
     ) {
         if pressed_button != Some(MouseButton::Left) {
             if self.interaction.sidebar_drag.is_some() {
-                self.cancel_sidebar_drag();
+                self.interaction.cancel_sidebar_drag();
                 cx.notify();
             }
             return;
@@ -3143,7 +3148,9 @@ impl TerminalWindow {
         if !drag.started {
             return;
         }
-        let target = self.sidebar_drop_target_at(position, rows);
+        let target = self
+            .interaction
+            .sidebar_drop_target_at(&self.navigation, position, rows);
         let drag = self
             .interaction
             .sidebar_drag
@@ -3224,7 +3231,9 @@ impl TerminalWindow {
             return;
         };
         let position = gpui_kit::point(px(x), px(y));
-        let target = self.sidebar_drop_target_at(position, rows);
+        let target = self
+            .interaction
+            .sidebar_drop_target_at(&self.navigation, position, rows);
         let drag = self
             .interaction
             .sidebar_drag
@@ -3963,7 +3972,7 @@ impl TerminalWindow {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key == "escape" && self.interaction.sidebar_drag.is_some() {
-            self.cancel_sidebar_drag();
+            self.interaction.cancel_sidebar_drag();
             cx.stop_propagation();
             cx.notify();
             return;

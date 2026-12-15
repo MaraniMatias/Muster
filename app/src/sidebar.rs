@@ -441,7 +441,7 @@ impl TerminalWindow {
                 self.view_pin = None;
                 self.diff_pane.open_diff = None;
                 self.diff_pane.diff_view = None;
-                self.prune_diff_cache();
+                self.diff_pane.prune_diff_cache(&mut self.files_panel);
                 self.focus_terminal(window, cx);
                 cx.notify();
             }
@@ -864,7 +864,7 @@ impl TerminalWindow {
                                 matches!(target, SidebarDropTarget::Terminal { checkout_id, index }
                                 if checkout_id == &id
                                     && *index
-                                        == self.sidebar_drop_slot(
+                                        == self.interaction.sidebar_drop_slot(&self.navigation,
                                             &checkout.id,
                                             checkout.sessions.len(),
                                         ))
@@ -921,7 +921,7 @@ impl TerminalWindow {
                                 matches!(target, SidebarDropTarget::Terminal { checkout_id, index }
                                     if checkout_id == &checkout.id
                                         && *index
-                                            == self.sidebar_drop_slot(&checkout.id, session_index))
+                                            == self.interaction.sidebar_drop_slot(&self.navigation, &checkout.id, session_index))
                             })
                         });
                     if marker_before
@@ -985,7 +985,7 @@ impl TerminalWindow {
                             matches!(target, SidebarDropTarget::Terminal { checkout_id, index }
                             if checkout_id == &checkout.id
                                 && *index
-                                    == self.sidebar_drop_slot(
+                                    == self.interaction.sidebar_drop_slot(&self.navigation,
                                         &checkout.id,
                                         checkout.sessions.len(),
                                     ))
@@ -1095,7 +1095,7 @@ impl TerminalWindow {
                     if phase == gpui_kit::DispatchPhase::Capture {
                         let _ = exit_view.update(cx, |app, cx| {
                             if app.interaction.sidebar_drag.is_some() {
-                                app.cancel_sidebar_drag();
+                                app.interaction.cancel_sidebar_drag();
                                 cx.notify();
                             }
                         });

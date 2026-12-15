@@ -1122,7 +1122,7 @@ impl TerminalWindow {
                             .expanded_diffs
                             .retain(|(owner, path)| owner != &key || paths.contains(path.as_str()));
                         app.accept_git_status(&key, status);
-                        app.prune_diff_cache();
+                        app.diff_pane.prune_diff_cache(&mut app.files_panel);
                         if let Some((owner, Some(path))) = app.diff_pane.open_diff.clone()
                             && owner == key
                         {

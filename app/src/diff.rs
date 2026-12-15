@@ -1,6 +1,6 @@
 //! Retained, virtualized unified code review surface.
 use crate::{
-    app::{InspectorTab, TerminalWindow, ViewKind, ViewPin, UI_FONT_FAMILY},
+    app::{DiffPane, FilesPanel, InspectorTab, TerminalWindow, ViewKind, ViewPin, UI_FONT_FAMILY},
     theme::Roles,
     tooltip::RestingTooltip,
 };
@@ -338,7 +338,8 @@ impl ToggleDiffFile {
             if opening {
                 app.expand_diff_file(&self.checkout, &self.path, cx);
             } else {
-                app.collapse_diff_file(&self.checkout, &self.path);
+                app.diff_pane
+                    .collapse_diff_file(&mut app.files_panel, &self.checkout, &self.path);
             }
             cx.notify();
         });
@@ -1079,7 +1080,7 @@ fn review_title_row(
                     let _ = close.update(cx, |app, cx| {
                         app.diff_pane.open_diff = None;
                         app.diff_pane.diff_view = None;
-                        app.prune_diff_cache();
+                        app.diff_pane.prune_diff_cache(&mut app.files_panel);
                         // A close is a close: the row that
                         // named this view goes with it.
                         app.view_pin = None;
@@ -1274,6 +1275,64 @@ fn review_secondary_row(
         .into_any_element()
 }
 
+impl DiffPane {
+    /// A file in the change set is closed again, which forgets its diff and the
+    /// queue slot that was reading it.
+    pub(crate) fn collapse_diff_file(
+        &mut self,
+        files: &mut FilesPanel,
+        checkout: &str,
+        path: &str,
+    ) {
+        let key = (checkout.to_owned(), path.to_owned());
+        self.expanded_diffs.remove(&key);
+        files.diff_queue.forget(&key);
+        files.git_diff_request.remove(&key);
+        files.git_diff.remove(&key);
+        files.git_diff_errors.remove(&key);
+    }
+
+    pub(crate) fn prune_diff_cache(&self, files: &mut FilesPanel) {
+        let owner = self.open_diff.as_ref();
+        let expanded = &self.expanded_diffs;
+        let wanted = |key: &(String, String)| {
+            owner.is_some_and(|(checkout, path)| {
+                &key.0 == checkout
+                    && match path {
+                        Some(path) => &key.1 == path,
+                        None => expanded.contains(key),
+                    }
+            })
+        };
+        files.git_diff.retain(|key, _| wanted(key));
+        files.git_diff_request.retain(|key, _| wanted(key));
+        files.git_diff_errors.retain(|key, _| wanted(key));
+    }
+
+    /// The delimited file whose diff can be read as a table: its checkout, its
+    /// path, and the two sources the change set carries for it.
+    ///
+    /// A diff holds the whole text of both sides, which is what a table needs
+    /// and a patch does not: a patch is the lines that changed, and a table is
+    /// the records that did not change as much as the ones that did.
+    fn table_diff_target(
+        &self,
+        files: &FilesPanel,
+    ) -> Option<(String, String, [std::sync::Arc<str>; 2])> {
+        let (checkout, selected) = self.open_diff.clone()?;
+        let path = selected?;
+        if !crate::document::is_delimited(&path) {
+            return None;
+        }
+        let diff = files.git_diff.get(&(checkout.clone(), path.clone()))?;
+        if diff.is_binary || diff.too_large {
+            return None;
+        }
+        let sources = diff.syntax_sources.clone()?;
+        Some((checkout, path, sources))
+    }
+}
+
 impl TerminalWindow {
     /// Open the worktree a sidebar row names.
     ///
@@ -1379,7 +1438,7 @@ impl TerminalWindow {
         self.review.opencode_choice = None;
         self.restore_opencode_review(checkout, cx);
         self.sync_opencode_sessions(cx);
-        self.prune_diff_cache();
+        self.diff_pane.prune_diff_cache(&mut self.files_panel);
         self.frame.focus_pending = false;
         self.interaction.open_crumb = None;
         if let Some(path) = path {
@@ -1409,38 +1468,6 @@ impl TerminalWindow {
         self.request_file_diff(checkout, path, cx);
     }
 
-    /// A file in the change set is closed again, which forgets its diff and the
-    /// queue slot that was reading it.
-    pub(crate) fn collapse_diff_file(&mut self, checkout: &str, path: &str) {
-        let key = (checkout.to_owned(), path.to_owned());
-        self.diff_pane.expanded_diffs.remove(&key);
-        self.files_panel.diff_queue.forget(&key);
-        self.files_panel.git_diff_request.remove(&key);
-        self.files_panel.git_diff.remove(&key);
-        self.files_panel.git_diff_errors.remove(&key);
-    }
-
-    pub(crate) fn prune_diff_cache(&mut self) {
-        let owner = self.diff_pane.open_diff.as_ref();
-        let expanded = &self.diff_pane.expanded_diffs;
-        let wanted = |key: &(String, String)| {
-            owner.is_some_and(|(checkout, path)| {
-                &key.0 == checkout
-                    && match path {
-                        Some(path) => &key.1 == path,
-                        None => expanded.contains(key),
-                    }
-            })
-        };
-        self.files_panel.git_diff.retain(|key, _| wanted(key));
-        self.files_panel
-            .git_diff_request
-            .retain(|key, _| wanted(key));
-        self.files_panel
-            .git_diff_errors
-            .retain(|key, _| wanted(key));
-    }
-
     /// The centre pane's change set, as a patch or — for a delimited file — as
     /// the table it is.
     ///
@@ -1453,7 +1480,7 @@ impl TerminalWindow {
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let target = self.table_diff_target();
+        let target = self.diff_pane.table_diff_target(&self.files_panel);
         let showing = match (&self.diff_pane.diff_table_preview, &target) {
             (Some(current), Some((_, path, _))) => current == path,
             _ => false,
@@ -1476,29 +1503,6 @@ impl TerminalWindow {
                 .child(div().flex_1().min_h_0().child(patch))
                 .into_any_element(),
         )
-    }
-
-    /// The delimited file whose diff can be read as a table: its checkout, its
-    /// path, and the two sources the change set carries for it.
-    ///
-    /// A diff holds the whole text of both sides, which is what a table needs
-    /// and a patch does not: a patch is the lines that changed, and a table is
-    /// the records that did not change as much as the ones that did.
-    fn table_diff_target(&self) -> Option<(String, String, [std::sync::Arc<str>; 2])> {
-        let (checkout, selected) = self.diff_pane.open_diff.clone()?;
-        let path = selected?;
-        if !crate::document::is_delimited(&path) {
-            return None;
-        }
-        let diff = self
-            .files_panel
-            .git_diff
-            .get(&(checkout.clone(), path.clone()))?;
-        if diff.is_binary || diff.too_large {
-            return None;
-        }
-        let sources = diff.syntax_sources.clone()?;
-        Some((checkout, path, sources))
     }
 
     /// The strip above a delimited file's diff: the file it is, and the button
@@ -1843,7 +1847,10 @@ impl TerminalWindow {
                     }
                     match event {
                         DiffEvent::FileExpanded(path) => app.expand_diff_file(&id, path, cx),
-                        DiffEvent::FileCollapsed(path) => app.collapse_diff_file(&id, path),
+                        DiffEvent::FileCollapsed(path) => {
+                            app.diff_pane
+                                .collapse_diff_file(&mut app.files_panel, &id, path)
+                        }
                         _ => {}
                     }
                     cx.notify();
@@ -1991,7 +1998,7 @@ impl TerminalWindow {
     ) -> Option<AnyElement> {
         let Some(owner) = self.diff_pane.open_diff.clone() else {
             self.diff_pane.diff_view = None;
-            self.prune_diff_cache();
+            self.diff_pane.prune_diff_cache(&mut self.files_panel);
             return None;
         };
         let (checkout, selected) = &owner;
