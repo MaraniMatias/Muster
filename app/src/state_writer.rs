@@ -13,9 +13,9 @@
 //!
 //! One slot holding the latest accepted snapshot. A new state replaces the one
 //! waiting; a state equal to the one waiting is not a new answer at all and is
-//! dropped before it is stored. What the thread writes is therefore always the
-//! most recent thing the window knew, and how fast the window changes no longer
-//! decides how much is queued.
+//! dropped before it is stored. The writer waits for 250 ms without a change
+//! before saving, so a fast disk does not turn every drag event into a write.
+//! Identical snapshots do not extend the wait.
 //!
 //! ## What a shutdown owes the disk
 //!
@@ -28,8 +28,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use muster_core::navigation::{self, NavigationState};
+
+const DEBOUNCE: Duration = Duration::from_millis(250);
 
 /// The signature the thread saves through.
 ///
@@ -48,7 +51,7 @@ struct Slot {
 #[derive(Default)]
 struct Pending {
     latest: Option<NavigationState>,
-    dirty: bool,
+    save_at: Option<Instant>,
 }
 
 impl Slot {
@@ -66,8 +69,10 @@ impl Slot {
             return Ok(());
         }
         held.latest = Some(state);
-        held.dirty = true;
-        self.ready.notify_one();
+        // A waiting writer will recheck the deadline when the old one expires.
+        if held.save_at.replace(Instant::now() + DEBOUNCE).is_none() {
+            self.ready.notify_one();
+        }
         Ok(())
     }
 
@@ -78,17 +83,25 @@ impl Slot {
     fn take(&self) -> Option<NavigationState> {
         let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
-            if held.dirty {
-                held.dirty = false;
-                return held.latest.clone();
-            }
-            if self.closed.load(Ordering::Acquire) {
+            let closed = self.closed.load(Ordering::Acquire);
+            if let Some(deadline) = held.save_at {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if closed || remaining.is_zero() {
+                    held.save_at = None;
+                    return held.latest.clone();
+                }
+                (held, _) = self
+                    .ready
+                    .wait_timeout(held, remaining)
+                    .unwrap_or_else(PoisonError::into_inner);
+            } else if closed {
                 return None;
+            } else {
+                held = self
+                    .ready
+                    .wait(held)
+                    .unwrap_or_else(PoisonError::into_inner);
             }
-            held = self
-                .ready
-                .wait(held)
-                .unwrap_or_else(PoisonError::into_inner);
         }
     }
 
@@ -96,7 +109,7 @@ impl Slot {
         let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         // Do not discard a newer pending offer, even if it returned to the
         // same value while this write was in flight. No automatic retry.
-        if !held.dirty && held.latest.as_ref() == Some(state) {
+        if held.save_at.is_none() && held.latest.as_ref() == Some(state) {
             held.latest = None;
         }
     }
@@ -205,7 +218,6 @@ impl Drop for StateWriter {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
-    use std::time::{Duration, Instant};
 
     /// A snapshot that differs from every other one, so "the last one" is
     /// answerable without comparing whole documents.
@@ -325,7 +337,7 @@ mod tests {
             started.recv_timeout(Duration::from_secs(5)).unwrap();
             writer.send(state(300.));
             assert!(
-                !writer.slot.state.lock().unwrap().dirty,
+                writer.slot.state.lock().unwrap().save_at.is_none(),
                 "in-flight offer must coalesce"
             );
             writer.send(state(302.));
@@ -338,6 +350,25 @@ mod tests {
             assert_eq!(*written.lock().unwrap(), vec![300., latest]);
             assert_eq!(navigation::load(&path).unwrap(), state(latest));
         }
+    }
+
+    #[test]
+    fn a_fast_writer_waits_for_the_last_distinct_snapshot() {
+        let slot = Slot {
+            state: Mutex::new(Pending::default()),
+            closed: AtomicBool::new(false),
+            ready: Condvar::new(),
+        };
+        slot.offer(state(300.)).unwrap();
+        let last_change = Instant::now();
+        slot.offer(state(310.)).unwrap();
+        let deadline = slot.state.lock().unwrap().save_at;
+        slot.offer(state(310.)).unwrap();
+        assert_eq!(slot.state.lock().unwrap().save_at, deadline);
+        assert_eq!(slot.take(), Some(state(310.)));
+        assert!(last_change.elapsed() >= DEBOUNCE);
+        slot.close();
+        assert!(slot.take().is_none());
     }
 
     #[test]
