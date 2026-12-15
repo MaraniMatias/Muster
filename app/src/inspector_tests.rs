@@ -1444,7 +1444,11 @@ async fn changes_open_in_the_center_and_refresh_without_replacing_the_terminal(
     let fixture = open_git(cx);
     std::fs::write(fixture.root.join("change.txt"), "first\n").unwrap();
     let terminal_ids = fixture.view.read_with(cx, |app, _| {
-        app.terminals.keys().cloned().collect::<Vec<_>>()
+        app.terminals_state
+            .terminals
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
     });
     fixture.view.update(cx, |app, cx| {
         app.open_changes(&fixture.checkout, Some("change.txt".into()), cx)
@@ -1470,7 +1474,7 @@ async fn changes_open_in_the_center_and_refresh_without_replacing_the_terminal(
                 .contains("+first")
         );
         for id in &terminal_ids {
-            assert!(app.terminals.contains_key(id));
+            assert!(app.terminals_state.terminals.contains_key(id));
         }
     });
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -1503,7 +1507,7 @@ async fn changes_open_in_the_center_and_refresh_without_replacing_the_terminal(
     fixture.view.read_with(cx, |app, _| {
         assert!(app.open_diff.is_none());
         for id in &terminal_ids {
-            assert!(app.terminals.contains_key(id));
+            assert!(app.terminals_state.terminals.contains_key(id));
         }
     });
     std::fs::write(fixture.root.join("change.txt"), "second\n").unwrap();
@@ -5378,7 +5382,7 @@ async fn command_palette_new_terminal_respects_the_document_draft(cx: &mut TestA
         fixture.view.read_with(cx, |app, _| {
             assert!(app.command_palette.is_none(), "close the palette first");
             assert!(app.navigation.pending.is_empty(), "wait for the decision");
-            assert!(app.terminals.is_empty());
+            assert!(app.terminals_state.terminals.is_empty());
         });
     };
 
@@ -5388,18 +5392,21 @@ async fn command_palette_new_terminal_respects_the_document_draft(cx: &mut TestA
     fixture.view.read_with(cx, |app, _| {
         assert!(app.document_pane.document_view.as_ref().unwrap().is_dirty());
         assert!(app.navigation.pending.is_empty());
-        assert!(app.terminals.is_empty());
+        assert!(app.terminals_state.terminals.is_empty());
     });
 
     select_new_terminal(cx);
     answer_confirmation(fixture.handle, "Discard", cx);
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
-        fixture.view.read(cx).terminals.len() == 1
+        fixture.view.read(cx).terminals_state.terminals.len() == 1
     })
     .await;
     fixture.view.read_with(cx, |app, _| {
         let id = app.navigation.active_session.as_ref().unwrap();
-        assert_eq!(app.terminals[id].checkout_id, fixture.checkout);
+        assert_eq!(
+            app.terminals_state.terminals[id].checkout_id,
+            fixture.checkout
+        );
         assert!(app.document_pane.open_document.is_none());
     });
     assert_eq!(
@@ -5771,7 +5778,7 @@ fn attach_terminal(
             let view = cx.new(|cx| {
                 crate::terminal::TerminalView::new(session.clone(), Arc::clone(&shell.metrics), cx)
             });
-            app.terminals.insert(
+            app.terminals_state.terminals.insert(
                 "running".to_owned(),
                 crate::app::LiveTerminal {
                     checkout_id: checkout.clone(),
@@ -6046,7 +6053,9 @@ async fn a_durability_retry_carries_the_queued_window_close(cx: &mut TestAppCont
     fixture.view.read_with(cx, |app, _| {
         assert!(app.document_pane.pending_document_transition.is_none());
     });
-    fixture.view.update(cx, |app, _| app.owner.stop());
+    fixture
+        .view
+        .update(cx, |app, _| app.terminals_state.owner.stop());
 }
 
 /// The same rule for a save that is still on its way when the close is asked
@@ -6103,7 +6112,9 @@ async fn a_save_in_flight_carries_the_queued_window_close(cx: &mut TestAppContex
     fixture.view.read_with(cx, |app, _| {
         assert!(app.document_pane.pending_document_transition.is_none());
     });
-    fixture.view.update(cx, |app, _| app.owner.stop());
+    fixture
+        .view
+        .update(cx, |app, _| app.terminals_state.owner.stop());
 }
 
 /// The close's own Save answer still saves and then closes.
@@ -6156,7 +6167,9 @@ async fn the_closes_save_answer_writes_the_draft_and_closes_the_window(cx: &mut 
     fixture.view.read_with(cx, |app, _| {
         assert!(app.document_pane.pending_document_transition.is_none());
     });
-    fixture.view.update(cx, |app, _| app.owner.stop());
+    fixture
+        .view
+        .update(cx, |app, _| app.terminals_state.owner.stop());
 }
 
 /// The close asks before it stops a terminal, and the approval closes it.
@@ -6221,7 +6234,9 @@ async fn the_close_asks_before_stopping_a_terminal_and_the_approval_closes_it(
     fixture.view.read_with(cx, |app, _| {
         assert!(app.closing, "the approved close ends the window");
     });
-    fixture.view.update(cx, |app, _| app.owner.stop());
+    fixture
+        .view
+        .update(cx, |app, _| app.terminals_state.owner.stop());
 }
 
 /// A save that is refused keeps the draft and keeps the queued close.
@@ -6297,7 +6312,9 @@ async fn a_refused_save_keeps_the_draft_and_the_queued_close(cx: &mut TestAppCon
     fixture.view.read_with(cx, |app, _| {
         assert!(app.closing, "the close is not deadlocked by the refusal");
     });
-    fixture.view.update(cx, |app, _| app.owner.stop());
+    fixture
+        .view
+        .update(cx, |app, _| app.terminals_state.owner.stop());
 }
 
 /// A formatter of the test's own, and the text it writes.
@@ -6409,7 +6426,9 @@ async fn a_finished_format_carries_the_queued_window_close(cx: &mut TestAppConte
     fixture.view.read_with(cx, |app, _| {
         assert!(app.closing, "the close the format asked about is answered");
     });
-    fixture.view.update(cx, |app, _| app.owner.stop());
+    fixture
+        .view
+        .update(cx, |app, _| app.terminals_state.owner.stop());
 }
 
 /// A format of a document nobody has edited carries the queued close too.
@@ -6488,7 +6507,9 @@ async fn a_clean_format_carries_the_queued_window_close(cx: &mut TestAppContext)
         );
         assert!(app.document_pane.pending_document_transition.is_none());
     });
-    fixture.view.update(cx, |app, _| app.owner.stop());
+    fixture
+        .view
+        .update(cx, |app, _| app.terminals_state.owner.stop());
 }
 
 #[gpui_kit::test]

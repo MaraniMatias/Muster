@@ -336,6 +336,7 @@ impl TerminalWindow {
             })
             .unwrap_or_default();
         let retained_terminals = self
+            .terminals_state
             .terminals
             .iter()
             .filter(|(session_id, terminal)| {

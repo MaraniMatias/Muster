@@ -873,7 +873,7 @@ impl TerminalWindow {
                 if !checkout
                     .sessions
                     .iter()
-                    .any(|session| self.terminals.contains_key(&session.id))
+                    .any(|session| self.terminals_state.terminals.contains_key(&session.id))
                 {
                     continue;
                 }

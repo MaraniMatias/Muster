@@ -664,7 +664,7 @@ async fn a_path_the_terminal_printed_opens_the_file_in_the_preview(cx: &mut Test
             });
             let terminal =
                 cx.new(|cx| TerminalView::new(session.clone(), Arc::clone(&shell.metrics), cx));
-            app.terminals.insert(
+            app.terminals_state.terminals.insert(
                 "link-test".to_owned(),
                 LiveTerminal {
                     checkout_id: checkout.clone(),
@@ -695,6 +695,7 @@ async fn a_path_the_terminal_printed_opens_the_file_in_the_preview(cx: &mut Test
     cx.update_window(fixture.handle, |_, _, cx| {
         fixture.view.update(cx, |app, cx| {
             let terminal = app
+                .terminals_state
                 .terminals
                 .get("link-test")
                 .expect("the terminal the path was printed by")
@@ -807,7 +808,7 @@ fn a_session_whose_shell_exited_is_closed(cx: &mut TestAppContext) {
 
     let left = view.read_with(cx, |app, _| {
         (
-            app.terminals.len(),
+            app.terminals_state.terminals.len(),
             app.navigation.active_session.is_none(),
             app.closing_sessions.len(),
         )
@@ -2099,7 +2100,8 @@ fn a_dragged_divider_is_kept(cx: &mut TestAppContext) {
     let path = directory.path().join("native-workspace.json");
     let fixture = open_git(cx);
     fixture.view.update(cx, |app, _| {
-        app.owner
+        app.terminals_state
+            .owner
             .install_writer(Some(StateWriter::new(path.clone()).unwrap()));
     });
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -2202,7 +2204,8 @@ fn a_resized_window_keeps_the_panels_widths(cx: &mut TestAppContext) {
     let path = directory.path().join("native-workspace.json");
     let fixture = open_git(cx);
     fixture.view.update(cx, |app, _| {
-        app.owner
+        app.terminals_state
+            .owner
             .install_writer(Some(StateWriter::new(path.clone()).unwrap()));
     });
     let drawn = cx
@@ -2258,7 +2261,8 @@ fn a_resized_window_keeps_the_panels_widths_at_their_limits(cx: &mut TestAppCont
         navigation.panel_width = 360.;
     });
     fixture.view.update(cx, |app, _| {
-        app.owner
+        app.terminals_state
+            .owner
             .install_writer(Some(StateWriter::new(path.clone()).unwrap()));
     });
     cx.update_window(fixture.handle, |_, window, cx| {

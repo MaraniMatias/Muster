@@ -597,10 +597,25 @@ pub(crate) struct FilesPanel {
     pub(crate) next_file_request: u64,
 }
 
+pub(crate) struct TerminalsState {
+    pub(crate) terminals: HashMap<String, LiveTerminal>,
+    /// What a terminal follows when the work it is doing moves to another worktree.
+    pub(crate) follow_worktree: FollowWorktree,
+    /// What the follow logic remembers about each terminal.
+    pub(crate) follow_states: HashMap<String, crate::follow::FollowState>,
+    /// The completion cursor of each session the follow logic has read.
+    pub(crate) follow_cursors: HashMap<String, crate::follow::SessionFollow>,
+    pub(crate) follow_revision: u64,
+    pub(crate) follow_enabled_at: i64,
+    pub(crate) follow_task: Option<crate::follow::FollowTask>,
+    pub(crate) owner: Arc<SessionOwner>,
+    pub(crate) latest_terminal_request: Option<String>,
+}
+
 pub struct TerminalWindow {
     pub(crate) navigation: Navigation,
     pub(crate) document_pane: DocumentPane,
-    pub(crate) terminals: HashMap<String, LiveTerminal>,
+    pub(crate) terminals_state: TerminalsState,
     pub(crate) files_panel: FilesPanel,
     pub(crate) open_diff: Option<(String, Option<String>)>,
     /// The view the centre pane was last on, kept when the pane leaves it.
@@ -646,15 +661,6 @@ pub struct TerminalWindow {
     pub(crate) agent: crate::agent_watch::AgentState,
     /// The watch that reads the OpenCode service, for this window's life.
     pub(crate) _agent_watch: Option<Task<()>>,
-    /// What a terminal follows when the work it is doing moves to another worktree.
-    pub(crate) follow_worktree: FollowWorktree,
-    /// What the follow logic remembers about each terminal.
-    pub(crate) follow_states: HashMap<String, crate::follow::FollowState>,
-    /// The completion cursor of each session the follow logic has read.
-    pub(crate) follow_cursors: HashMap<String, crate::follow::SessionFollow>,
-    pub(crate) follow_revision: u64,
-    pub(crate) follow_enabled_at: i64,
-    pub(crate) follow_task: Option<crate::follow::FollowTask>,
     /// Where the OpenCode service registers itself, which is where the removal guard
     /// looks for it.
     ///
@@ -674,7 +680,6 @@ pub struct TerminalWindow {
     /// Why the panel has nowhere to write, when that is what stopped it opening.
     pub(crate) settings_error: Option<String>,
     pub(crate) command_palette: Option<crate::command_palette::OpenPalette>,
-    pub(crate) owner: Arc<SessionOwner>,
     pub(crate) toasts: crate::toast::ToastStack,
     pub(crate) opening: bool,
     pub(crate) open_repo_menu: Option<String>,
@@ -694,7 +699,6 @@ pub struct TerminalWindow {
     pub(crate) view_intent: u64,
     /// A checkout row click waiting for Git to say whether there is a change set.
     pub(crate) pending_row_choice: Option<crate::diff::RowChoice>,
-    pub(crate) latest_terminal_request: Option<String>,
     pub(crate) editing: Option<Rename>,
     pub(crate) sidebar_drag: Option<SidebarDrag>,
     pub(crate) suppress_sidebar_click: bool,
@@ -804,7 +808,17 @@ impl TerminalWindow {
             settings: None,
             settings_error: None,
             command_palette: None,
-            terminals: HashMap::new(),
+            terminals_state: TerminalsState {
+                terminals: HashMap::new(),
+                follow_worktree: FollowWorktree::default(),
+                follow_states: HashMap::new(),
+                follow_cursors: HashMap::new(),
+                follow_revision: 0,
+                follow_enabled_at: muster_core::opencode::now_millis(),
+                follow_task: None,
+                owner: SessionOwner::new(backend, owns_backend),
+                latest_terminal_request: None,
+            },
             files_panel: FilesPanel {
                 diff_totals: HashMap::new(),
                 diff_refresh_running: false,
@@ -860,17 +874,10 @@ impl TerminalWindow {
             review: crate::review::ReviewState::default(),
             agent: crate::agent_watch::AgentState::default(),
             _agent_watch: None,
-            follow_worktree: FollowWorktree::default(),
-            follow_states: HashMap::new(),
-            follow_cursors: HashMap::new(),
-            follow_revision: 0,
-            follow_enabled_at: muster_core::opencode::now_millis(),
-            follow_task: None,
             service_home: crate::agent_watch::home_directory(),
             worktree: None,
             worktree_removal: None,
             open_directory: None,
-            owner: SessionOwner::new(backend, owns_backend),
             toasts: crate::toast::ToastStack::default(),
             opening: false,
             open_repo_menu: None,
@@ -881,7 +888,6 @@ impl TerminalWindow {
             membership_revision: 0,
             view_intent: 0,
             pending_row_choice: None,
-            latest_terminal_request: None,
             editing: None,
             sidebar_drag: None,
             suppress_sidebar_click: false,
@@ -941,7 +947,7 @@ impl TerminalWindow {
         OWNERS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(Arc::downgrade(&app.owner));
+            .push(Arc::downgrade(&app.terminals_state.owner));
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             let _ = weak.update(cx, |app, cx| app.request_window_close(window, cx));
@@ -968,7 +974,7 @@ impl TerminalWindow {
                 app.reset_panel_sizes(cx);
                 app.refresh_diff_totals(cx);
                 match loaded.state_path.map(StateWriter::new).transpose() {
-                    Ok(writer) => app.owner.install_writer(writer),
+                    Ok(writer) => app.terminals_state.owner.install_writer(writer),
                     Err(error) => app.push_error(error, cx),
                 }
                 app.persist();
@@ -981,7 +987,7 @@ impl TerminalWindow {
         .detach();
         app.start_maintenance(cx);
         app.start_agent_watch(cx);
-        app.follow_worktree = follow_setting();
+        app.terminals_state.follow_worktree = follow_setting();
         app
     }
 
@@ -1000,7 +1006,7 @@ impl TerminalWindow {
         let id = session.id().to_owned();
         let view = cx.new(|cx| TerminalView::new(session, shell.metrics.clone(), cx));
         app.attach_refusals(&view, cx);
-        app.terminals.insert(
+        app.terminals_state.terminals.insert(
             id.clone(),
             LiveTerminal {
                 checkout_id: String::new(),
@@ -1025,7 +1031,7 @@ impl TerminalWindow {
         self.navigation
             .active_session
             .as_ref()
-            .and_then(|id| self.terminals.get(id))
+            .and_then(|id| self.terminals_state.terminals.get(id))
             .map(|terminal| &terminal.view)
     }
 
@@ -1048,12 +1054,13 @@ impl TerminalWindow {
             move |app, _, event: &crate::terminal::ShellFailed, cx| {
                 app.push_error(event.0.clone(), cx);
                 let id = app
+                    .terminals_state
                     .terminals
                     .iter()
                     .find(|(_, terminal)| terminal.view.entity_id() == view_id)
                     .map(|(id, _)| id.clone());
                 if let Some(id) = id {
-                    app.terminals.remove(&id);
+                    app.terminals_state.terminals.remove(&id);
                     app.navigation.remove_session(&id);
                 }
                 cx.notify();
@@ -1158,7 +1165,9 @@ impl TerminalWindow {
     }
 
     pub(crate) fn persist(&self) {
-        self.owner.persist(self.navigation.persistent_state());
+        self.terminals_state
+            .owner
+            .persist(self.navigation.persistent_state());
     }
 
     /// Move the Files and Changes panel between its own column and the sidebar's.
@@ -1369,7 +1378,7 @@ impl TerminalWindow {
             NEXT_SESSION.fetch_add(1, Ordering::Relaxed)
         );
         let revision = self.navigation.revision;
-        self.latest_terminal_request = Some(id.clone());
+        self.terminals_state.latest_terminal_request = Some(id.clone());
         self.navigation
             .pending
             .insert(id.clone(), checkout_id.clone());
@@ -1422,7 +1431,7 @@ impl TerminalWindow {
         let (columns, rows) = measured.unwrap_or((INITIAL_COLUMNS, INITIAL_ROWS));
         let mut config = TerminalSessionConfig::new(id.clone(), cwd, columns, rows, program);
         config.args = args;
-        let owner = self.owner.clone();
+        let owner = self.terminals_state.owner.clone();
         let worker = cx
             .background_executor()
             .spawn(async move { owner.spawn(config) });
@@ -1443,8 +1452,9 @@ impl TerminalWindow {
                                     session_type,
                                     status: SavedSessionStatus::Active,
                                 },
-                                (app.latest_terminal_request.as_deref() == Some(&id))
-                                    .then_some(revision),
+                                (app.terminals_state.latest_terminal_request.as_deref()
+                                    == Some(&id))
+                                .then_some(revision),
                             );
                         if accepted {
                             let terminal = cx.new(|cx| {
@@ -1458,7 +1468,7 @@ impl TerminalWindow {
                                 && let Err(error) = shell.session.start_at(columns, rows)
                             {
                                 app.push_error(error.to_string(), cx);
-                                let owner = app.owner.clone();
+                                let owner = app.terminals_state.owner.clone();
                                 cx.background_executor()
                                     .spawn(async move {
                                         let _ = owner.close_one(&id);
@@ -1468,7 +1478,7 @@ impl TerminalWindow {
                             }
                             app.attach_refusals(&terminal, cx);
                             app.attach_links(&terminal, &terminal_checkout_id, window, cx);
-                            app.terminals.insert(
+                            app.terminals_state.terminals.insert(
                                 id.clone(),
                                 LiveTerminal {
                                     checkout_id: terminal_checkout_id,
@@ -1489,7 +1499,7 @@ impl TerminalWindow {
                             }
                             app.persist();
                         } else {
-                            let owner = app.owner.clone();
+                            let owner = app.terminals_state.owner.clone();
                             cx.background_executor()
                                 .spawn(async move {
                                     let _ = owner.close_one(&id);
@@ -1724,7 +1734,7 @@ impl TerminalWindow {
                 background.timer(TICK).await;
                 ticks += 1;
                 let Ok((epoch, roots, closing)) = view.update(cx, |app, cx| {
-                    if let Some(error) = app.owner.writer_failure() {
+                    if let Some(error) = app.terminals_state.owner.writer_failure() {
                         app.push_error(error, cx);
                         cx.notify();
                     }
@@ -2015,7 +2025,7 @@ impl TerminalWindow {
         if self.closing_sessions.contains(id) || self.closing {
             return;
         }
-        let Some(terminal) = self.terminals.get(id) else {
+        let Some(terminal) = self.terminals_state.terminals.get(id) else {
             return;
         };
         let status = terminal.shell.session.status();
@@ -2056,6 +2066,7 @@ impl TerminalWindow {
             return;
         }
         let exited: Vec<String> = self
+            .terminals_state
             .terminals
             .iter()
             .filter(|(id, terminal)| {
@@ -2076,7 +2087,7 @@ impl TerminalWindow {
         if !self.closing_sessions.insert(id.into()) {
             return;
         }
-        let owner = self.owner.clone();
+        let owner = self.terminals_state.owner.clone();
         let id = id.to_owned();
         let closing_id = id.clone();
         let worker = cx
@@ -2088,7 +2099,7 @@ impl TerminalWindow {
                 app.closing_sessions.remove(&id);
                 match result {
                     Ok(()) => {
-                        app.terminals.remove(&id);
+                        app.terminals_state.terminals.remove(&id);
                         app.navigation.remove_session(&id);
                         app.persist();
                         app.focus_terminal(window, cx);
@@ -2133,7 +2144,7 @@ impl TerminalWindow {
         if self.closing {
             return;
         }
-        let busy = self.terminals.values().any(|terminal| {
+        let busy = self.terminals_state.terminals.values().any(|terminal| {
             let status = terminal.shell.session.status();
             status.foreground.running
                 || status.poll_error.is_some()
@@ -2193,7 +2204,7 @@ impl TerminalWindow {
         // keeps a decoded picture until it is told otherwise, and a window that
         // is gone is not showing anything.
         self.document_pane.document_assets.release_all(cx);
-        let owner = self.owner.clone();
+        let owner = self.terminals_state.owner.clone();
         let worker = cx.background_executor().spawn(async move {
             owner.stop();
         });
@@ -2503,6 +2514,7 @@ impl TerminalWindow {
                 .values()
                 .any(|pending| pending == checkout_id)
             || self
+                .terminals_state
                 .terminals
                 .values()
                 .any(|terminal| terminal.checkout_id == checkout_id)
@@ -2519,7 +2531,7 @@ impl TerminalWindow {
         let Some(checkout) = self.navigation.checkout(checkout_id) else {
             return false;
         };
-        let Ok(processes) = self.owner.backend().pi_process_locations() else {
+        let Ok(processes) = self.terminals_state.owner.backend().pi_process_locations() else {
             // The operating system would not say at all. Fail closed: a
             // worktree that stays is a nuisance, and a worktree that goes
             // under a running process is a loss.
@@ -3050,10 +3062,15 @@ impl TerminalWindow {
             // A move the person made by hand is not undone by an observation that is
             // older than it.
             let now = muster_core::opencode::now_millis();
-            let state = self.follow_states.entry(id.to_string()).or_default();
+            let state = self
+                .terminals_state
+                .follow_states
+                .entry(id.to_string())
+                .or_default();
             state.manual_at = Some(now);
-            self.follow_revision = self.follow_revision.wrapping_add(1);
-            if let Some(terminal) = self.terminals.get_mut(id) {
+            self.terminals_state.follow_revision =
+                self.terminals_state.follow_revision.wrapping_add(1);
+            if let Some(terminal) = self.terminals_state.terminals.get_mut(id) {
                 terminal.checkout_id = target.into();
             }
             if cross_checkout {
@@ -3864,7 +3881,8 @@ impl TerminalWindow {
     /// terminal and the row that opened it cannot say two different things
     /// about the same session.
     pub(crate) fn session_label(&self, session: &Session) -> String {
-        self.terminals
+        self.terminals_state
+            .terminals
             .get(&session.id)
             .map(|terminal| {
                 let status = terminal.shell.session.status();
@@ -4178,7 +4196,7 @@ fn activation_listener() -> impl IntoElement {
 impl Drop for TerminalWindow {
     fn drop(&mut self) {
         if !self.injected {
-            self.owner.stop();
+            self.terminals_state.owner.stop();
         }
     }
 }

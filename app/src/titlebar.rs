@@ -473,7 +473,7 @@ impl TerminalWindow {
                 .checkout(checkout_id)
                 .into_iter()
                 .flat_map(|checkout| &checkout.sessions)
-                .filter(|session| self.terminals.contains_key(&session.id))
+                .filter(|session| self.terminals_state.terminals.contains_key(&session.id))
                 .map(|session| CrumbRow {
                     label: self.session_label(session),
                     hint: None,
@@ -773,7 +773,7 @@ impl TerminalWindow {
             self.navigation
                 .active_session
                 .as_deref()
-                .and_then(|id| self.terminals.get(id))
+                .and_then(|id| self.terminals_state.terminals.get(id))
                 .and_then(|terminal| {
                     let status = terminal.shell.session.status();
                     foreground_program(status.foreground.app.as_deref())

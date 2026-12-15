@@ -419,12 +419,14 @@ impl TerminalWindow {
     /// The pass itself is off the window's thread: it reads the service for the work a
     /// session has done, and a service that takes its time must not hold the panel.
     pub(crate) fn run_follow_pass(&mut self, cx: &mut Context<Self>) {
-        if self.closing || self.follow_worktree == FollowWorktree::Off || self.follow_task.is_some()
+        if self.closing
+            || self.terminals_state.follow_worktree == FollowWorktree::Off
+            || self.terminals_state.follow_task.is_some()
         {
             return;
         }
         let input = self.follow_input();
-        let revision = self.follow_revision;
+        let revision = self.terminals_state.follow_revision;
         let navigation_revision = self.navigation.revision;
         let identities = checkout_identities(&input.checkouts);
         let home = std::env::var_os("HOME")
@@ -459,24 +461,25 @@ impl TerminalWindow {
     /// A preference change invalidates a delayed answer even after off -> on. Keep
     /// the in-flight task until it exits, so a new poll cannot overlap its worker.
     pub(crate) fn set_follow_worktree(&mut self, mode: FollowWorktree) {
-        if self.follow_worktree == mode {
+        if self.terminals_state.follow_worktree == mode {
             return;
         }
-        if let Some(task) = &self.follow_task {
+        if let Some(task) = &self.terminals_state.follow_task {
             task.budget.cancel();
         }
-        self.follow_revision = self.follow_revision.wrapping_add(1);
-        self.follow_enabled_at = muster_core::opencode::now_millis();
-        self.follow_cursors.clear();
-        for state in self.follow_states.values_mut() {
+        self.terminals_state.follow_revision = self.terminals_state.follow_revision.wrapping_add(1);
+        self.terminals_state.follow_enabled_at = muster_core::opencode::now_millis();
+        self.terminals_state.follow_cursors.clear();
+        for state in self.terminals_state.follow_states.values_mut() {
             state.shell_directory = None;
             state.shell_changed_at = None;
         }
-        self.follow_worktree = mode;
+        self.terminals_state.follow_worktree = mode;
     }
 
     fn follow_input(&self) -> FollowInput {
         let mut terminals: Vec<FollowTerminal> = self
+            .terminals_state
             .terminals
             .iter()
             .map(|(id, terminal)| {
@@ -515,7 +518,7 @@ impl TerminalWindow {
             .map(|checkout| (checkout.id.clone(), PathBuf::from(&checkout.canonical_path)))
             .collect();
         FollowInput {
-            mode: self.follow_worktree,
+            mode: self.terminals_state.follow_worktree,
             sessions: if self.agent.error.is_none() {
                 self.agent.sessions.clone()
             } else {
@@ -523,9 +526,9 @@ impl TerminalWindow {
             },
             terminals,
             checkouts,
-            states: self.follow_states.clone(),
-            cursors: self.follow_cursors.clone(),
-            enabled_at: self.follow_enabled_at,
+            states: self.terminals_state.follow_states.clone(),
+            cursors: self.terminals_state.follow_cursors.clone(),
+            enabled_at: self.terminals_state.follow_enabled_at,
             now: muster_core::opencode::now_millis(),
         }
     }
@@ -544,11 +547,11 @@ impl TerminalWindow {
         let task = cx.spawn(async move |view, cx| {
             let outcome = worker.await;
             let _ = view.update(cx, |app, cx| {
-                app.follow_task = None;
+                app.terminals_state.follow_task = None;
                 let mut current = app.follow_input();
                 current.now = input.now;
                 if app.closing
-                    || app.follow_revision != revision
+                    || app.terminals_state.follow_revision != revision
                     || app.navigation.revision != navigation_revision
                     || checkout_identities(&current.checkouts) != identities
                 {
@@ -561,20 +564,20 @@ impl TerminalWindow {
                 // that changed in the meantime. A result that arrives after the
                 // facts *it* was computed from have changed is still dropped.
                 if current.same_agent_facts(&input) {
-                    app.follow_cursors = outcome.cursors;
+                    app.terminals_state.follow_cursors = outcome.cursors;
                     for (terminal, checkout) in outcome.agent_moves {
                         app.apply_follow_move(&terminal, &checkout, cx);
                     }
                 }
                 if current.same_cd_facts(&input) {
-                    app.follow_states = outcome.states;
+                    app.terminals_state.follow_states = outcome.states;
                     for (terminal, checkout) in outcome.cd_moves {
                         app.apply_follow_move(&terminal, &checkout, cx);
                     }
                 }
             });
         });
-        self.follow_task = Some(FollowTask {
+        self.terminals_state.follow_task = Some(FollowTask {
             _task: task,
             budget,
         });
@@ -589,7 +592,7 @@ impl TerminalWindow {
             return;
         };
         if session.checkout_id == checkout
-            || !self.terminals.contains_key(terminal)
+            || !self.terminals_state.terminals.contains_key(terminal)
             || self.removing_checkouts.contains(checkout)
             || self.removing_checkouts.contains(&session.checkout_id)
         {
@@ -619,7 +622,7 @@ impl TerminalWindow {
         {
             return;
         }
-        if let Some(live) = self.terminals.get_mut(terminal) {
+        if let Some(live) = self.terminals_state.terminals.get_mut(terminal) {
             live.checkout_id = checkout.into();
         }
         if visible {
@@ -1010,7 +1013,8 @@ mod tests {
                         },
                         Some(app.navigation.revision),
                     );
-                    app.terminals
+                    app.terminals_state
+                        .terminals
                         .get_mut(window_shell.id())
                         .unwrap()
                         .checkout_id = window_source.clone();
@@ -1065,7 +1069,7 @@ mod tests {
             let identities = checkout_identities(&input.checkouts);
             app.retain_follow_pass(
                 input,
-                app.follow_revision,
+                app.terminals_state.follow_revision,
                 app.navigation.revision,
                 identities,
                 ReadBudget::new(OBSERVATION_TIMEOUT),
@@ -1160,7 +1164,8 @@ mod tests {
                         },
                         Some(app.navigation.revision),
                     );
-                    app.terminals
+                    app.terminals_state
+                        .terminals
                         .get_mut(window_shell.id())
                         .unwrap()
                         .checkout_id = window_source.clone();
@@ -1207,7 +1212,7 @@ mod tests {
             let identities = checkout_identities(&input.checkouts);
             app.retain_follow_pass(
                 input,
-                app.follow_revision,
+                app.terminals_state.follow_revision,
                 app.navigation.revision,
                 identities,
                 ReadBudget::new(OBSERVATION_TIMEOUT),
@@ -1236,12 +1241,15 @@ mod tests {
             app.agent.sessions = vec![session("ses_a", "work", "/tmp/elsewhere", 100)];
         });
         fixture.view.read_with(cx, |app, _| {
-            assert!(app.follow_task.is_some(), "the pass is still on its way");
+            assert!(
+                app.terminals_state.follow_task.is_some(),
+                "the pass is still on its way"
+            );
         });
         finish_delay(cx);
         fixture.view.read_with(cx, |app, _| {
             assert_eq!(
-                app.terminals[fixture.shell.id()].checkout_id,
+                app.terminals_state.terminals[fixture.shell.id()].checkout_id,
                 fixture.target,
                 "the shell's directory was thrown away by the service's answer"
             );
@@ -1275,7 +1283,7 @@ mod tests {
         cx.run_until_parked();
         fixture.view.read_with(cx, |app, _| {
             assert_eq!(
-                app.terminals[fixture.shell.id()].checkout_id,
+                app.terminals_state.terminals[fixture.shell.id()].checkout_id,
                 fixture.target
             );
         });
@@ -1290,9 +1298,9 @@ mod tests {
         delayed_move(&fixture, cx);
         finish_delay(cx);
         fixture.view.read_with(cx, |app, _| {
-            assert!(app.follow_task.is_none());
+            assert!(app.terminals_state.follow_task.is_none());
             assert_eq!(
-                app.terminals[fixture.shell.id()].checkout_id,
+                app.terminals_state.terminals[fixture.shell.id()].checkout_id,
                 fixture.target
             );
             assert_eq!(
@@ -1316,7 +1324,7 @@ mod tests {
         finish_delay(cx);
         fixture.view.read_with(cx, |app, _| {
             assert_eq!(
-                app.terminals[fixture.shell.id()].checkout_id,
+                app.terminals_state.terminals[fixture.shell.id()].checkout_id,
                 fixture.source
             );
         });
@@ -1329,7 +1337,8 @@ mod tests {
     ) {
         let fixture = open_window(cx);
         fixture.view.update(cx, |app, _| {
-            app.follow_states
+            app.terminals_state
+                .follow_states
                 .entry(fixture.shell.id().into())
                 .or_default()
                 .manual_at = Some(5);
@@ -1337,13 +1346,16 @@ mod tests {
         delayed_move(&fixture, cx);
         cx.update_window(fixture.handle, |_, window, cx| {
             fixture.view.update(cx, |app, cx| {
-                assert_eq!(app.follow_states[fixture.shell.id()].manual_at, Some(5));
-                let revision = app.follow_revision;
+                assert_eq!(
+                    app.terminals_state.follow_states[fixture.shell.id()].manual_at,
+                    Some(5)
+                );
+                let revision = app.terminals_state.follow_revision;
                 app.move_terminal(fixture.shell.id(), &fixture.source, 0, window, cx);
-                assert!(app.follow_revision > revision);
+                assert!(app.terminals_state.follow_revision > revision);
                 app.run_follow_pass(cx);
                 assert!(
-                    app.follow_task.is_some(),
+                    app.terminals_state.follow_task.is_some(),
                     "a second poll cannot start another pass"
                 );
             });
@@ -1351,7 +1363,7 @@ mod tests {
         .unwrap();
         finish_delay(cx);
         fixture.view.read_with(cx, |app, _| {
-            assert!(app.follow_task.is_none());
+            assert!(app.terminals_state.follow_task.is_none());
             assert_eq!(
                 app.navigation
                     .session(fixture.shell.id())
@@ -1359,7 +1371,10 @@ mod tests {
                     .checkout_id,
                 fixture.source
             );
-            assert_ne!(app.follow_states[fixture.shell.id()].manual_at, Some(5));
+            assert_ne!(
+                app.terminals_state.follow_states[fixture.shell.id()].manual_at,
+                Some(5)
+            );
         });
         close_window(fixture, cx);
     }
@@ -1383,7 +1398,7 @@ mod tests {
                     .checkout_id,
                 fixture.source
             );
-            assert!(app.follow_cursors.is_empty());
+            assert!(app.terminals_state.follow_cursors.is_empty());
         });
         close_window(fixture, cx);
     }
@@ -1395,13 +1410,15 @@ mod tests {
         let fixture = open_window(cx);
         delayed_move(&fixture, cx);
         fixture.view.update(cx, |app, _| {
-            let live = &app.terminals[fixture.shell.id()];
+            let live = &app.terminals_state.terminals[fixture.shell.id()];
             let second = crate::app::LiveTerminal {
                 checkout_id: live.checkout_id.clone(),
                 view: live.view.clone(),
                 shell: live.shell.clone(),
             };
-            app.terminals.insert("second-row".into(), second);
+            app.terminals_state
+                .terminals
+                .insert("second-row".into(), second);
         });
         finish_delay(cx);
         fixture.view.read_with(cx, |app, _| {
@@ -1430,7 +1447,9 @@ mod tests {
                 app.navigation.revision,
                 app.document_pane.document_target.clone(),
             );
-            let shell = app.terminals[fixture.shell.id()].shell.clone();
+            let shell = app.terminals_state.terminals[fixture.shell.id()]
+                .shell
+                .clone();
             app.apply_follow_move(fixture.shell.id(), &fixture.target, cx);
             assert_eq!(
                 (
@@ -1442,7 +1461,7 @@ mod tests {
                 before
             );
             assert_eq!(
-                app.terminals[fixture.shell.id()].checkout_id,
+                app.terminals_state.terminals[fixture.shell.id()].checkout_id,
                 fixture.target
             );
             assert_eq!(
@@ -1454,7 +1473,7 @@ mod tests {
             );
             assert!(std::sync::Arc::ptr_eq(
                 &shell,
-                &app.terminals[fixture.shell.id()].shell
+                &app.terminals_state.terminals[fixture.shell.id()].shell
             ));
             assert!(app
                 .navigation
@@ -1489,7 +1508,7 @@ mod tests {
                 before
             );
             assert_eq!(
-                app.terminals[fixture.shell.id()].checkout_id,
+                app.terminals_state.terminals[fixture.shell.id()].checkout_id,
                 fixture.target
             );
         });
@@ -1505,7 +1524,7 @@ mod tests {
             app.removing_checkouts.insert(fixture.target.clone());
             app.apply_follow_move(fixture.shell.id(), &fixture.target, cx);
             assert_eq!(
-                app.terminals[fixture.shell.id()].checkout_id,
+                app.terminals_state.terminals[fixture.shell.id()].checkout_id,
                 fixture.source
             );
             app.removing_checkouts.clear();
@@ -1519,7 +1538,7 @@ mod tests {
                 Some(fixture.shell.id())
             );
             assert_eq!(
-                app.terminals[fixture.shell.id()].checkout_id,
+                app.terminals_state.terminals[fixture.shell.id()].checkout_id,
                 fixture.target
             );
         });

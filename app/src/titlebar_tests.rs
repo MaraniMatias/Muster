@@ -240,9 +240,10 @@ fn explicit_terminal_selection_closes_file_document_and_keeps_terminal(cx: &mut 
     assert!(fixture
         .view
         .read_with(cx, |app, _| app.document_pane.open_document.is_none()));
-    assert!(fixture
-        .view
-        .read_with(cx, |app, _| app.terminals.contains_key(&session)));
+    assert!(fixture.view.read_with(cx, |app, _| app
+        .terminals_state
+        .terminals
+        .contains_key(&session)));
     dispose(&fixture, cx);
 }
 
@@ -265,9 +266,10 @@ fn closing_a_document_restores_the_retained_terminal(cx: &mut TestAppContext) {
         window.click("close-document", cx);
         window.render_frame(cx);
         assert!(window.try_find("close-document").is_none());
-        assert!(fixture
-            .view
-            .read_with(cx, |app, _| app.terminals.contains_key(&session)));
+        assert!(fixture.view.read_with(cx, |app, _| app
+            .terminals_state
+            .terminals
+            .contains_key(&session)));
     })
     .unwrap();
     dispose(&fixture, cx);
@@ -481,7 +483,7 @@ async fn the_repo_menu_opens_a_plain_directory_without_spawning_a_terminal(
         );
         assert_eq!(app.navigation.active_session, None);
         assert!(
-            app.terminals.is_empty(),
+            app.terminals_state.terminals.is_empty(),
             "opening a directory starts no shell"
         );
         assert!(app

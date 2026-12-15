@@ -1708,7 +1708,7 @@ async fn a_plain_workdir_that_became_a_repository_gains_its_worktrees(cx: &mut T
     cx.update_window(handle, |_, window, _| window.remove_window())
         .unwrap();
     cx.run_until_parked();
-    view.update(cx, |app, _| app.owner.stop());
+    view.update(cx, |app, _| app.terminals_state.owner.stop());
 }
 
 #[gpui_kit::test]
@@ -1878,7 +1878,7 @@ pub(super) fn open(cx: &mut TestAppContext) -> Fixture {
                         // no separate foreground process group to observe.
                         config.args = Some(vec!["-c".into(), "set -m; cat; :".into()]);
                         config.status_interval = Duration::from_millis(20);
-                        let shell = app.owner.spawn(config).unwrap();
+                        let shell = app.terminals_state.owner.spawn(config).unwrap();
                         // The child starts once the size it will keep is known: a
                         // terminal that is never on screen is sized here. `start_at`
                         // applies that size and starts the child in one step, so
@@ -1892,7 +1892,7 @@ pub(super) fn open(cx: &mut TestAppContext) -> Fixture {
                         let terminal = cx.new(|cx| {
                             TerminalView::new(shell.session.clone(), shell.metrics.clone(), cx)
                         });
-                        app.terminals.insert(
+                        app.terminals_state.terminals.insert(
                             id.clone(),
                             LiveTerminal {
                                 checkout_id: window_checkout.clone(),
@@ -1940,7 +1940,9 @@ pub(super) fn dispose(fixture: &Fixture, cx: &mut TestAppContext) {
     cx.update_window(fixture.handle, |_, window, _| window.remove_window())
         .unwrap();
     cx.run_until_parked();
-    fixture.view.update(cx, |app, _| app.owner.stop());
+    fixture
+        .view
+        .update(cx, |app, _| app.terminals_state.owner.stop());
 }
 
 pub(super) fn pointer_move(
@@ -2014,7 +2016,8 @@ fn drag_pointer(window: &mut Window, from: Point<Pixels>, to: Point<Pixels>, cx:
 fn real_sidebar_selection_retains_both_terminal_entities(cx: &mut TestAppContext) {
     let fixture = open(cx);
     let before = fixture.view.read_with(cx, |app, _| {
-        app.terminals
+        app.terminals_state
+            .terminals
             .iter()
             .map(|(id, terminal)| (id.clone(), terminal.view.entity_id()))
             .collect::<HashMap<_, _>>()
@@ -2063,8 +2066,8 @@ fn real_sidebar_selection_retains_both_terminal_entities(cx: &mut TestAppContext
             app.navigation.active_session.as_deref(),
             Some(fixture.sessions[0].as_str())
         );
-        assert_eq!(app.terminals.len(), 2);
-        for (id, terminal) in &app.terminals {
+        assert_eq!(app.terminals_state.terminals.len(), 2);
+        for (id, terminal) in &app.terminals_state.terminals {
             assert_eq!(before[id], terminal.view.entity_id());
         }
         assert_eq!(
@@ -2105,7 +2108,7 @@ fn checkout_fold_hides_controls_but_keeps_live_sessions_and_selection(cx: &mut T
             app.navigation.active_session.as_deref(),
             Some(active.as_str())
         );
-        assert_eq!(app.terminals.len(), 2);
+        assert_eq!(app.terminals_state.terminals.len(), 2);
     });
     cx.update_window(fixture.handle, |_, window, cx| {
         window.click(
@@ -2170,7 +2173,7 @@ fn panels_shortcut_captures_the_focused_terminal_without_losing_it(cx: &mut Test
             app.navigation.active_session.as_deref(),
             Some(selected.as_str())
         );
-        assert_eq!(app.terminals.len(), 2);
+        assert_eq!(app.terminals_state.terminals.len(), 2);
     });
     cx.update_window(fixture.handle, |_, window, cx| window.press(shortcut, cx))
         .unwrap();
@@ -2226,10 +2229,10 @@ fn add_terminal(fixture: &GitFixture, cx: &mut TestAppContext) -> String {
         );
         config.args = Some(vec!["-c".into(), "set -m; cat; :".into()]);
         config.status_interval = Duration::from_millis(20);
-        let shell = app.owner.spawn(config).unwrap();
+        let shell = app.terminals_state.owner.spawn(config).unwrap();
         let terminal =
             cx.new(|cx| TerminalView::new(shell.session.clone(), shell.metrics.clone(), cx));
-        app.terminals.insert(
+        app.terminals_state.terminals.insert(
             id.clone(),
             LiveTerminal {
                 checkout_id: checkout.clone(),
@@ -3023,12 +3026,12 @@ async fn a_new_terminal_takes_the_preview_and_a_later_preview_keeps_the_keyboard
         assert_eq!(app.navigation.pending.len(), 1);
     });
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
-        fixture.view.read(cx).terminals.len() == 3
+        fixture.view.read(cx).terminals_state.terminals.len() == 3
     })
     .await;
     fixture.view.read_with(cx, |app, _| {
         let active = app.navigation.active_session.clone().unwrap();
-        assert!(app.terminals.contains_key(&active));
+        assert!(app.terminals_state.terminals.contains_key(&active));
         assert!(app.document_pane.open_document.is_none());
     });
     // Now the other half of the race: the preview is opened while that shell is
@@ -3046,7 +3049,7 @@ async fn a_new_terminal_takes_the_preview_and_a_later_preview_keeps_the_keyboard
     })
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
-        fixture.view.read(cx).terminals.len() == 4
+        fixture.view.read(cx).terminals_state.terminals.len() == 4
     })
     .await;
     fixture.view.read_with(cx, |app, _| {
@@ -3112,9 +3115,9 @@ fn moving_a_row_preserves_pty_and_view_identity(cx: &mut TestAppContext) {
     let repo = Repo::plain(target_dir.path(), "target").unwrap();
     let target = repo.checkouts[0].id.clone();
     let id = fixture.sessions[0].clone();
-    let entity = fixture
-        .view
-        .read_with(cx, |app, _| app.terminals[&id].view.entity_id());
+    let entity = fixture.view.read_with(cx, |app, _| {
+        app.terminals_state.terminals[&id].view.entity_id()
+    });
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
             app.navigation.merge(
@@ -3129,7 +3132,7 @@ fn moving_a_row_preserves_pty_and_view_identity(cx: &mut TestAppContext) {
     })
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
-        assert_eq!(app.terminals[&id].view.entity_id(), entity);
+        assert_eq!(app.terminals_state.terminals[&id].view.entity_id(), entity);
         assert_eq!(app.navigation.session(&id).unwrap().checkout_id, target);
         assert_eq!(app.navigation.active_session.as_deref(), Some(id.as_str()));
         assert!(app.toasts.latest_info().unwrap().contains("no cd was sent"));
@@ -3143,9 +3146,9 @@ fn sidebar_drag_reorders_a_terminal_and_retains_its_pty(cx: &mut TestAppContext)
     let fixture = open(cx);
     let id = fixture.sessions[0].clone();
     let other = fixture.sessions[1].clone();
-    let entity = fixture
-        .view
-        .read_with(cx, |app, _| app.terminals[&id].view.entity_id());
+    let entity = fixture.view.read_with(cx, |app, _| {
+        app.terminals_state.terminals[&id].view.entity_id()
+    });
     cx.update_window(fixture.handle, |_, window, cx| {
         let from_bounds = window
             .find(SharedString::from(format!("select-session-{id}")))
@@ -3169,7 +3172,7 @@ fn sidebar_drag_reorders_a_terminal_and_retains_its_pty(cx: &mut TestAppContext)
             app.navigation.active_session.as_deref(),
             Some(other.as_str())
         );
-        assert_eq!(app.terminals[&id].view.entity_id(), entity);
+        assert_eq!(app.terminals_state.terminals[&id].view.entity_id(), entity);
     });
     assert!(fixture.backend.status(&id).is_ok());
     assert!(fixture.backend.status(&other).is_ok());
@@ -3185,9 +3188,9 @@ fn sidebar_drag_moves_a_terminal_to_another_checkout_without_restarting_it(
     let repo = Repo::plain(target_dir.path(), "target").unwrap();
     let target = repo.checkouts[0].id.clone();
     let id = fixture.sessions[0].clone();
-    let entity = fixture
-        .view
-        .read_with(cx, |app, _| app.terminals[&id].view.entity_id());
+    let entity = fixture.view.read_with(cx, |app, _| {
+        app.terminals_state.terminals[&id].view.entity_id()
+    });
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
             app.navigation.merge(
@@ -3236,8 +3239,8 @@ fn sidebar_drag_moves_a_terminal_to_another_checkout_without_restarting_it(
             fixture.sessions[1]
         );
         assert_eq!(app.navigation.checkout(&target).unwrap().sessions[0].id, id);
-        assert_eq!(app.terminals[&id].checkout_id, target);
-        assert_eq!(app.terminals[&id].view.entity_id(), entity);
+        assert_eq!(app.terminals_state.terminals[&id].checkout_id, target);
+        assert_eq!(app.terminals_state.terminals[&id].view.entity_id(), entity);
         assert_eq!(app.navigation.active_session.as_deref(), Some(id.as_str()));
     });
     assert!(fixture.backend.status(&id).is_ok());
@@ -3825,7 +3828,9 @@ pub(super) fn close(fixture: &GitFixture, cx: &mut TestAppContext) {
     cx.update_window(fixture.handle, |_, window, _| window.remove_window())
         .unwrap();
     cx.run_until_parked();
-    fixture.view.update(cx, |app, _| app.owner.stop());
+    fixture
+        .view
+        .update(cx, |app, _| app.terminals_state.owner.stop());
 }
 
 /// A second window over the same checkout.
@@ -3875,7 +3880,7 @@ pub(super) fn close_window(
     cx.update_window(handle, |_, window, _| window.remove_window())
         .unwrap();
     cx.run_until_parked();
-    view.update(cx, |app, _| app.owner.stop());
+    view.update(cx, |app, _| app.terminals_state.owner.stop());
 }
 
 pub(super) fn add_worktree(fixture: &GitFixture, cx: &mut TestAppContext) -> (String, PathBuf) {
@@ -4494,7 +4499,7 @@ fn removal_reserves_before_waiting_and_rechecks_pending_navigation_pi_and_identi
             let check = removal_attempt(app, &fixture.repo_id, &id, cx);
             let program = fixture._directory.path().join("pi");
             std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
-            let backend = std::sync::Arc::clone(app.owner.backend());
+            let backend = std::sync::Arc::clone(app.terminals_state.owner.backend());
             backend
                 .spawn(
                     "pi-started-during-check".into(),
@@ -4800,7 +4805,7 @@ async fn a_worktree_is_created_from_the_dialog_and_a_shell_opens_in_it(cx: &mut 
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(30), |_, cx| {
         let app = fixture.view.read(cx);
-        app.worktree.is_none() && app.terminals.len() == 1
+        app.worktree.is_none() && app.terminals_state.terminals.len() == 1
     })
     .await;
 
@@ -5084,7 +5089,7 @@ async fn a_worktree_removed_by_git_keeps_its_terminal_accessible_until_closed(
     let (terminal_id, terminal_view) = fixture.view.read_with(cx, |app, _| {
         let terminal_id = app.navigation.checkout(&id).unwrap().sessions[0].id.clone();
         assert_eq!(app.navigation.active_session.as_ref(), Some(&terminal_id));
-        let terminal_view = app.terminals[&terminal_id].view.entity_id();
+        let terminal_view = app.terminals_state.terminals[&terminal_id].view.entity_id();
         (terminal_id, terminal_view)
     });
 
@@ -5126,7 +5131,12 @@ async fn a_worktree_removed_by_git_keeps_its_terminal_accessible_until_closed(
         answer_confirmation(fixture.handle, "Close terminal", cx);
     }
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
-        !fixture.view.read(cx).terminals.contains_key(&terminal_id)
+        !fixture
+            .view
+            .read(cx)
+            .terminals_state
+            .terminals
+            .contains_key(&terminal_id)
     })
     .await;
 
@@ -5194,7 +5204,8 @@ async fn dismissed_missing_worktrees_stay_hidden_and_only_available_worktrees_re
         .update(cx, |app, _| app.navigation.merge(opened, false));
     let state_path = fixture._directory.path().join("native-workspace.json");
     fixture.view.update(cx, |app, _| {
-        app.owner
+        app.terminals_state
+            .owner
             .install_writer(Some(StateWriter::new(state_path.clone()).unwrap()));
     });
 
@@ -5520,6 +5531,7 @@ async fn closing_a_busy_terminal_requires_consent_and_keeps_its_sibling(cx: &mut
         fixture
             .view
             .read(cx)
+            .terminals_state
             .terminals
             .get(&id)
             .is_some_and(|terminal| terminal.shell.session.status().foreground.running)
@@ -5548,7 +5560,10 @@ async fn closing_a_busy_terminal_requires_consent_and_keeps_its_sibling(cx: &mut
     assert!(fixture.backend.status(&id).is_ok());
     assert!(!fixture
         .view
-        .read_with(cx, |app, _| app.terminals[&id].shell.session.is_closing()));
+        .read_with(cx, |app, _| app.terminals_state.terminals[&id]
+            .shell
+            .session
+            .is_closing()));
     cx.update_window(fixture.handle, |_, window, cx| {
         window.hover(SharedString::from(format!("select-session-{id}")), cx);
         window.click(SharedString::from(format!("close-session-{id}")), cx);
@@ -5570,7 +5585,12 @@ async fn closing_a_busy_terminal_requires_consent_and_keeps_its_sibling(cx: &mut
     .unwrap();
     answer_confirmation(fixture.handle, "Close terminal", cx);
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
-        !fixture.view.read(cx).terminals.contains_key(&id)
+        !fixture
+            .view
+            .read(cx)
+            .terminals_state
+            .terminals
+            .contains_key(&id)
     })
     .await;
     assert!(fixture.backend.status(&id).is_err());
@@ -5614,7 +5634,7 @@ async fn native_directory_picker_adds_a_checkout_without_spawning_a_shell(cx: &m
             Some(checkout.as_str())
         );
         assert_eq!(app.navigation.active_session, None);
-        assert_eq!(app.terminals.len(), 2);
+        assert_eq!(app.terminals_state.terminals.len(), 2);
         let repo = app
             .navigation
             .repos
@@ -5808,6 +5828,7 @@ async fn a_plain_folder_with_a_running_terminal_still_leaves_the_panel(cx: &mut 
         !fixture
             .view
             .read(cx)
+            .terminals_state
             .terminals
             .contains_key("plain-folder-terminal")
     })
@@ -5898,10 +5919,10 @@ async fn a_pi_terminal_row_says_what_pi_is_doing(cx: &mut TestAppContext) {
         // front of the shell.
         config.args = Some(Vec::new());
         config.status_interval = Duration::from_millis(20);
-        let shell = app.owner.spawn(config).unwrap();
+        let shell = app.terminals_state.owner.spawn(config).unwrap();
         let terminal =
             cx.new(|cx| TerminalView::new(shell.session.clone(), shell.metrics.clone(), cx));
-        app.terminals.insert(
+        app.terminals_state.terminals.insert(
             id.clone(),
             LiveTerminal {
                 checkout_id: checkout.clone(),

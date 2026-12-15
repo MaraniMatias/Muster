@@ -1713,7 +1713,7 @@ impl TerminalWindow {
             .sidebar_drag
             .as_ref()
             .is_some_and(|drag| drag.is_terminal());
-        let terminal = self.terminals.get(&session.id)?;
+        let terminal = self.terminals_state.terminals.get(&session.id)?;
         let status = terminal.shell.session.status();
         // The title alone: a full snapshot would build the whole
         // visible grid to read one string the grid already holds.
@@ -2392,7 +2392,8 @@ impl TerminalWindow {
                 let name = match &drag.kind {
                     SidebarDragKind::Terminal { session_id, .. } => {
                         let session = self.navigation.session(session_id)?;
-                        self.terminals
+                        self.terminals_state
+                            .terminals
                             .get(&session.id)
                             .map(|terminal| {
                                 let status = terminal.shell.session.status();
