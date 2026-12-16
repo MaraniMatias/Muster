@@ -381,6 +381,38 @@ pub const ON_DISK: &str = "on disk";
 /// The name the export gives the change set the index holds against the last commit.
 pub const STAGED: &str = "staged";
 
+/// A single review block, without the document header or file heading.
+pub fn build_note_markdown(note: &ReviewNote, language: fn(&str) -> &'static str) -> String {
+    // The lines the note covers, in the fence's own words: one
+    // number for a line, the two ends for a range, and a minus on
+    // every one of them when the change removed those lines. The
+    // sign is the only thing in the document that says which side
+    // of the change the comment is about.
+    let sign = match note.side {
+        ReviewSide::Old => "-",
+        ReviewSide::New => "",
+    };
+    let lines = match note.line_end.filter(|end| *end != note.line_start) {
+        Some(end) => format!("{sign}{},{sign}{end}", note.line_start),
+        None => format!("{sign}{}", note.line_start),
+    };
+    let language = language(&note.path);
+    let code = if note.code.is_empty() {
+        String::new()
+    } else {
+        let fence = code_fence(&note.code);
+        format!("{fence}{language}{{{lines}}}\n{}\n{fence}\n", note.code)
+    };
+    let quote = note
+        .content
+        .trim()
+        .lines()
+        .map(|line| format!("> {}", line.trim_end()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("{code}\n{quote}")
+}
+
 /// Markdown in the default CodeReview.nvim format, prefixed with the ownership marker.
 pub fn build_review_markdown(notes: &[ReviewNote], context: &ReviewContext<'_>) -> String {
     if notes.is_empty() {
@@ -406,36 +438,7 @@ pub fn build_review_markdown(notes: &[ReviewNote], context: &ReviewContext<'_>) 
         at_path.sort_by_key(|note| note.line_start);
         let blocks = at_path
             .into_iter()
-            .map(|note| {
-                // The lines the note covers, in the fence's own words: one
-                // number for a line, the two ends for a range, and a minus on
-                // every one of them when the change removed those lines. The
-                // sign is the only thing in the document that says which side
-                // of the change the comment is about.
-                let sign = match note.side {
-                    ReviewSide::Old => "-",
-                    ReviewSide::New => "",
-                };
-                let lines = match note.line_end.filter(|end| *end != note.line_start) {
-                    Some(end) => format!("{sign}{},{sign}{end}", note.line_start),
-                    None => format!("{sign}{}", note.line_start),
-                };
-                let language = (context.language)(path);
-                let code = if note.code.is_empty() {
-                    String::new()
-                } else {
-                    let fence = code_fence(&note.code);
-                    format!("{fence}{language}{{{lines}}}\n{}\n{fence}\n", note.code)
-                };
-                let quote = note
-                    .content
-                    .trim()
-                    .lines()
-                    .map(|line| format!("> {}", line.trim_end()))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                format!("{code}\n{quote}")
-            })
+            .map(|note| build_note_markdown(note, context.language))
             .collect::<Vec<_>>();
         sections.push(format!("## {path}\n\n{}", blocks.join("\n\n---\n\n")));
     }
@@ -807,6 +810,33 @@ function handleUser(user) {
 "#
         );
         assert_eq!(build_review_markdown(&[], &ReviewContext::default()), "");
+    }
+
+    #[test]
+    fn a_copied_note_is_exactly_its_block_in_the_export() {
+        let note = ReviewNote {
+            id: "n1".into(),
+            checkout_id: "checkout:/work".into(),
+            path: "README.md".into(),
+            side: ReviewSide::Old,
+            line_start: 3,
+            line_end: Some(5),
+            content: " First line  \nSecond line ".into(),
+            code: "```\nexample\n```".into(),
+            code_hash: review_anchor_hash("```\nexample\n```"),
+            outdated: true,
+        };
+        let context = ReviewContext {
+            language: |path| if path == "README.md" { "md" } else { "" },
+            ..ReviewContext::default()
+        };
+        let block = build_note_markdown(&note, context.language);
+        assert_eq!(
+            block,
+            "````md{-3,-5}\n```\nexample\n```\n````\n\n> First line\n> Second line"
+        );
+        let document = build_review_markdown(&[note], &context);
+        assert!(document.ends_with(&format!("## README.md\n\n{block}\n")));
     }
 
     #[test]

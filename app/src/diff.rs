@@ -687,6 +687,7 @@ fn review_note_card(
     let note_id = note.id.clone();
     let checkout_id = checkout_id.to_owned();
     let edit = annotation_weak.clone();
+    let copy = annotation_weak.clone();
     let accept = annotation_weak.clone();
     let delete = annotation_weak.clone();
     // What a saved note can be asked to do goes where every other row
@@ -735,6 +736,20 @@ fn review_note_card(
                         .on_click(move |_, window, cx| {
                             let _ = edit.update(cx, |app, cx| {
                                 app.edit_review_note(&id, window, cx);
+                            });
+                        })
+                })
+                .child({
+                    let (checkout, id) = (checkout_id.clone(), note_id.clone());
+                    Button::new(format!("copy-review-{}", note.id))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Copy)
+                        .accessibility_label("Copy this note as Markdown")
+                        .resting_tooltip("Copy this note as Markdown")
+                        .on_click(move |_, _, cx| {
+                            let _ = copy.update(cx, |app, cx| {
+                                app.copy_review_note(&checkout, &id, cx);
                             });
                         })
                 })
@@ -957,14 +972,14 @@ fn review_title_row(
         // which corners it keeps, and the outer one is the
         // theme's own control radius.
         .child({
-            let send_action = weak.clone();
-            let export_action = weak.clone();
+            let primary = weak.clone();
             let choose = weak.clone();
             let busy = exporting_review || destination_busy || opencode_loading;
+            let unavailable = note_count == 0 || busy;
             let label = if opencode_selected {
                 "Send to OpenCode"
             } else {
-                "Save"
+                "Copy"
             };
             div()
                 .id("review-export")
@@ -978,27 +993,22 @@ fn review_title_row(
                         .compact()
                         .rounded_l(px(4.))
                         .rounded_r_none()
-                        // Markdown is the default destination, so the
-                        // action says what it does and the chooser
-                        // beside it says where it goes. Naming the
-                        // format here would make the default read as a
-                        // special case of itself.
                         .label(label)
                         .accessibility_label(label)
-                        .disabled(
-                            note_count == 0 || busy || (opencode_selected && has_pending_opencode),
-                        )
-                        .when(opencode_selected, |button| {
-                            button.on_click(move |_, window, cx| {
-                                let _ = send_action
-                                    .update(cx, |app, cx| app.send_review_to_opencode(window, cx));
-                            })
-                        })
+                        .disabled(unavailable || (opencode_selected && has_pending_opencode))
                         .when(!opencode_selected, |button| {
-                            button.on_click(move |_, window, cx| {
-                                let _ = export_action
-                                    .update(cx, |app, cx| app.export_review(window, cx));
-                            })
+                            button.resting_tooltip(
+                                "Copy the review as Markdown and clear the copied notes",
+                            )
+                        })
+                        .on_click(move |_, window, cx| {
+                            let _ = primary.update(cx, |app, cx| {
+                                if opencode_selected {
+                                    app.send_review_to_opencode(window, cx);
+                                } else {
+                                    app.copy_review(window, cx);
+                                }
+                            });
                         }),
                 )
                 .child(
@@ -1012,22 +1022,50 @@ fn review_title_row(
                         .accessibility_label("Review destination")
                         .disabled(busy)
                         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                            let markdown = choose.clone();
+                            let copy = choose.clone();
+                            let save = choose.clone();
                             let opencode = choose.clone();
-                            menu.item(PopupMenuItem::new("Markdown").on_click(move |_, _, cx| {
-                                let _ = markdown.update(cx, |app, cx| {
-                                    app.set_destination(
-                                        muster_core::opencode::Destination::Markdown,
-                                        cx,
-                                    )
-                                });
-                            }))
-                            .item(
-                                PopupMenuItem::new("OpenCode").on_click(move |_, _, cx| {
-                                    let _ = opencode.update(cx, |app, cx| {
-                                        app.choose_opencode_destination(cx);
-                                    });
-                                }),
+                            let menu = menu
+                                .item(
+                                    PopupMenuItem::new("Copy review")
+                                        .disabled(unavailable)
+                                        .on_click(move |_, window, cx| {
+                                            let _ = copy.update(cx, |app, cx| {
+                                                app.copy_review(window, cx);
+                                            });
+                                        }),
+                                )
+                                .item(
+                                    PopupMenuItem::new("Save as Markdown file")
+                                        .disabled(unavailable)
+                                        .on_click(move |_, window, cx| {
+                                            let _ = save.update(cx, |app, cx| {
+                                                app.export_review(window, cx);
+                                            });
+                                        }),
+                                )
+                                .item(PopupMenuItem::new("Send to OpenCode").on_click(
+                                    move |_, _, cx| {
+                                        let _ = opencode.update(cx, |app, cx| {
+                                            app.choose_opencode_destination(cx);
+                                        });
+                                    },
+                                ));
+                            if !opencode_selected {
+                                return menu;
+                            }
+                            let markdown = choose.clone();
+                            menu.separator().item(
+                                PopupMenuItem::new("Make Copy the default").on_click(
+                                    move |_, _, cx| {
+                                        let _ = markdown.update(cx, |app, cx| {
+                                            app.set_destination(
+                                                muster_core::opencode::Destination::Markdown,
+                                                cx,
+                                            );
+                                        });
+                                    },
+                                ),
                             )
                         }),
                 )

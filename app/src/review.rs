@@ -14,8 +14,8 @@ use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::IndexPath;
 use gpui_kit::{
-    div, px, AnyElement, AppContext, Context, Entity, Focusable, IntoElement, ParentElement,
-    SharedString, Styled, Window,
+    div, px, AnyElement, AppContext, ClipboardItem, Context, Entity, Focusable, IntoElement,
+    ParentElement, SharedString, Styled, Window,
 };
 use muster_core::navigation::DiffOrigin;
 use muster_core::review::{
@@ -560,6 +560,22 @@ fn review_save_keys(
     })
 }
 
+enum ReviewOutput {
+    Clipboard,
+    File,
+}
+
+fn review_markdown(notes: &[ReviewNote], range: &str, date: &str) -> String {
+    review::build_review_markdown(
+        notes,
+        &ReviewContext {
+            range,
+            date,
+            language: crate::document::syntax_language,
+        },
+    )
+}
+
 impl TerminalWindow {
     /// The change set a review of this origin is about, as the export names it.
     ///
@@ -1029,6 +1045,40 @@ impl TerminalWindow {
         self.delete_review_note(&checkout_id, &id, cx);
     }
 
+    pub(crate) fn copy_review_note(&mut self, checkout_id: &str, id: &str, cx: &mut Context<Self>) {
+        let Some(note) = self
+            .review
+            .notes
+            .get(checkout_id)
+            .and_then(|notes| notes.iter().find(|note| note.id == id))
+        else {
+            return;
+        };
+        let markdown = review::build_note_markdown(note, crate::document::syntax_language);
+        let message = if note.outdated {
+            "Note copied. Its anchor changed since it was written."
+        } else {
+            "Note copied to clipboard."
+        };
+        if self.write_review_clipboard(markdown, cx) {
+            self.push_info(message, cx);
+        }
+    }
+
+    // GPUI doesn't report a failed write. Verify the text before retiring any notes.
+    fn write_review_clipboard(&mut self, markdown: String, cx: &mut Context<Self>) -> bool {
+        cx.write_to_clipboard(ClipboardItem::new_string(markdown.clone()));
+        if cx.read_from_clipboard().and_then(|item| item.text()) == Some(markdown) {
+            true
+        } else {
+            self.push_error(
+                "Couldn’t verify the clipboard. Your notes are unchanged.",
+                cx,
+            );
+            false
+        }
+    }
+
     pub(crate) fn delete_review_note(
         &mut self,
         checkout_id: &str,
@@ -1479,14 +1529,7 @@ impl TerminalWindow {
         };
         let origin = self.effective_origin(&checkout_id);
         let range = self.review_range(&checkout, &origin);
-        let markdown = review::build_review_markdown(
-            &notes,
-            &ReviewContext {
-                range: &range,
-                date: &date,
-                language: crate::document::syntax_language,
-            },
-        );
+        let markdown = review_markdown(&notes, &range, &date);
         let title = format!(
             "Muster review · {}",
             checkout.branch.as_deref().unwrap_or(&checkout.id)
@@ -2232,7 +2275,20 @@ impl TerminalWindow {
         cx.notify();
     }
 
+    pub(crate) fn copy_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_review_export(ReviewOutput::Clipboard, window, cx);
+    }
+
     pub(crate) fn export_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_review_export(ReviewOutput::File, window, cx);
+    }
+
+    fn start_review_export(
+        &mut self,
+        output: ReviewOutput,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.review.exporting || self.review.destination_busy || self.review.opencode_loading {
             return;
         }
@@ -2277,11 +2333,29 @@ impl TerminalWindow {
         }
         let origin = self.effective_origin(&checkout_id);
         let range = self.review_range(&checkout, &origin);
-        let storage = self.navigation.review_storage;
         let completed = notes.iter().map(review::review_note_key).collect();
-        let note_paths = notes.iter().map(|note| note.path.clone()).collect();
         self.review.exporting = true;
         cx.notify();
+        if matches!(output, ReviewOutput::Clipboard) {
+            let worker = cx
+                .background_executor()
+                .spawn(async move { review_markdown(&notes, &range, &date) });
+            cx.spawn_in(window, async move |view, cx| {
+                let markdown = worker.await;
+                let _ = view.update(cx, |app, cx| {
+                    app.review.exporting = false;
+                    if app.write_review_clipboard(markdown, cx) {
+                        app.complete_review_notes(&checkout_id, &completed, cx);
+                        app.push_info("Review copied to clipboard.", cx);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
+        let storage = self.navigation.review_storage;
+        let note_paths = notes.iter().map(|note| note.path.clone()).collect();
         let worker = cx.background_executor().spawn(async move {
             let home = std::env::var_os("HOME")
                 .map(std::path::PathBuf::from)
@@ -2291,14 +2365,7 @@ impl TerminalWindow {
             store
                 .set_destination(&checkout.id, muster_core::opencode::Destination::Markdown)
                 .map_err(|error| error.to_string())?;
-            let markdown = review::build_review_markdown(
-                &notes,
-                &ReviewContext {
-                    range: &range,
-                    date: &date,
-                    language: crate::document::syntax_language,
-                },
-            );
+            let markdown = review_markdown(&notes, &range, &date);
             muster_core::files::export_review_with_receipt(
                 &repo, &checkout, storage, &timestamp, &markdown,
             )

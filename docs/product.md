@@ -779,24 +779,32 @@ Five rules it depends on, each pinned by a test:
   run before the input's own Return, so stopping it there is what keeps the
   keystroke from also inserting the newline a plain Return writes. Enter on its own
   still writes one, and `esc` still cancels.
-- **A saved note is edited and removed from two icons on its header row.** They
-  are icons rather than labelled buttons so the note reads as the card's text and
-  not as its footer, and each names itself for the tooltip and for a screen
-  reader. The pencil opens the composer above with the saved text and range in it,
-  because editing a note is writing another one about the same lines; the cross
-  asks first, and the answer lives in the window (`review.delete_confirmation`)
-  rather than in the card, so the dialog is the thing on screen while it stands.
+- **A saved note has Edit, Copy and Delete icons on its header row.** Each
+  has a tooltip and a screen-reader label. The pencil opens the composer with
+  the saved text and range. Copy leaves the note in place and copies just its
+  Markdown block: the captured code with its language and signed line range,
+  then the quoted comment. It includes no file heading or review metadata.
+  An outdated note still copies, with a notification that its anchor changed.
+  The cross asks first; the window owns the dialog (`review.delete_confirmation`).
+
+**The diff's primary action is Copy by default.** It copies the same Markdown
+as Save as Markdown file, including outdated notes only when requested. It
+writes no file and changes neither the last saved path nor the destination.
+The menu offers Copy review, Save as Markdown file and Send to OpenCode.
+Choosing OpenCode exposes the session controls and makes Send to OpenCode the
+primary action. Copy review still works without changing that selection.
+Make Copy the default switches back without copying or completing any notes.
 
 **Saving a comment is not saving the review.** The composer's Save leaves a
-pending note in the diff. Only a successful Markdown export or a positively
-delivered OpenCode round finishes its captured snapshots: their cards, sidebar
+pending note in the diff. A successful full-review copy, file export or
+confirmed OpenCode delivery finishes its captured snapshots: their cards, sidebar
 rows, count and line-range mark disappear. Notes added or edited while that
 operation ran, excluded outdated notes and an open composer remain. An open
 edit of a completed note becomes a new draft, so its next Save cannot write into
-a note that is gone. A failed export or send, a queue and an uncertain delivery
+a note that is gone. A failed copy, export or send, a queue and an uncertain delivery
 keep the notes. Delivered snapshots remain in immutable OpenCode round history
 for reconciliation, but are never restored into the pending diff notes. This
-window remembers the exact snapshots it exported, too, so reopening the diff
+window remembers the snapshots it copied or exported, too, so reopening the diff
 cannot restore them from an unresolved round. That memory is window-local, like
 the notes: a new window can still restore an unresolved round. Exporting does not
 cancel, edit or settle its queued or uncertain delivery. A completion invalidates
@@ -892,8 +900,8 @@ running, and the words `working`, `task complete` or `last task failed`. A
 blocked turn says nothing: the panel has no shape for a question this program
 asked, so the row stays neutral rather than inventing a state.
 
-**Pi is not a review destination.** The review menu offers Markdown (the default)
-and OpenCode only. Pi's sidebar status and worktree protection stay independent.
+**Pi is not a review destination.** Reviews can be copied or saved as Markdown
+or sent to OpenCode. Pi's sidebar status and worktree protection stay independent.
 The round store no longer admits the `pi` destination spelling. A file holding
 that removed shape is refused by name and is never overwritten or deleted, like
 any other shape this build cannot read. No compatibility reader or migration is

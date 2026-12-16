@@ -8151,7 +8151,7 @@ async fn review_toolbar_separates_the_title_from_the_selected_action(cx: &mut Te
     assert!(draw_until(&fixture, cx, "review-primary-action"));
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find("review-primary-action").label(), Some("Save"));
+        assert_eq!(window.find("review-primary-action").label(), Some("Copy"));
         for id in [
             "review-storage",
             "clear-review-exports",
@@ -8211,14 +8211,18 @@ async fn review_toolbar_separates_the_title_from_the_selected_action(cx: &mut Te
         window.render_frame(cx);
         assert_eq!(
             window.within("popup-menu").find(0usize).label(),
-            Some("Markdown")
+            Some("Copy review")
         );
         assert_eq!(
             window.within("popup-menu").find(1usize).label(),
-            Some("OpenCode")
+            Some("Save as Markdown file")
+        );
+        assert_eq!(
+            window.within("popup-menu").find(2usize).label(),
+            Some("Send to OpenCode")
         );
         assert!(
-            window.within("popup-menu").try_find(2usize).is_none(),
+            window.within("popup-menu").try_find(3usize).is_none(),
             "Pi is not a review destination"
         );
         window.press("escape", cx);
@@ -8237,6 +8241,135 @@ async fn review_toolbar_separates_the_title_from_the_selected_action(cx: &mut Te
         assert!(window.try_find("copy-opencode-session-id").is_none());
     })
     .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn copying_a_review_completes_only_the_included_notes_without_saving(
+    cx: &mut TestAppContext,
+) {
+    use muster_core::review::{
+        build_review_markdown, local_review_timestamp, review_anchor_hash, ReviewContext,
+        ReviewNote, ReviewSide, ReviewStorage,
+    };
+    let fixture = open_git(cx);
+    let path = "change.rs";
+    std::fs::write(fixture.root.join(path), "fn first() {}\nfn second() {}\n").unwrap();
+    fixture.view.update(cx, |app, cx| {
+        app.navigation.review_storage = ReviewStorage::Workdir;
+        app.open_changes(&fixture.checkout, Some(path.into()), cx);
+    });
+    cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
+        let app = fixture.view.read(cx);
+        !app.review.opencode_loading
+            && app
+                .files_panel
+                .git_diff
+                .contains_key(&(fixture.checkout.clone(), path.into()))
+    })
+    .await;
+    let current = ReviewNote {
+        id: "current".into(),
+        checkout_id: fixture.checkout.clone(),
+        path: path.into(),
+        side: ReviewSide::New,
+        line_start: 1,
+        line_end: None,
+        content: "Check the return type".into(),
+        code: "fn first() {}".into(),
+        code_hash: review_anchor_hash("fn first() {}"),
+        outdated: false,
+    };
+    let outdated = ReviewNote {
+        id: "outdated".into(),
+        line_start: 2,
+        content: "Rename this function".into(),
+        code: "fn previous() {}".into(),
+        code_hash: review_anchor_hash("fn previous() {}"),
+        outdated: true,
+        ..current.clone()
+    };
+    let receipt = fixture.root.join("previous.md");
+    fixture.view.update(cx, |app, cx| {
+        app.review.notes.insert(
+            fixture.checkout.clone(),
+            vec![current.clone(), outdated.clone()],
+        );
+        app.review.exported = Some(crate::review::ExportedReview {
+            checkout_id: fixture.checkout.clone(),
+            path: receipt.clone(),
+            note_paths: [path.into()].into(),
+        });
+        cx.notify();
+    });
+    assert!(draw_until(&fixture, cx, "copy-review-outdated"));
+    let (date, _) = local_review_timestamp().unwrap();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("copy-review-outdated", cx);
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            "```rust{2}\nfn previous() {}\n```\n\n> Rename this function"
+        );
+        let app = fixture.view.read(cx);
+        assert_eq!(
+            app.interaction.toasts.latest_info(),
+            Some("Note copied. Its anchor changed since it was written.")
+        );
+        assert_eq!(app.review.notes[&fixture.checkout].len(), 2);
+        window.click("review-primary-action", cx);
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
+        !fixture.view.read(cx).review.exporting
+    })
+    .await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        let app = fixture.view.read(cx);
+        assert_eq!(app.review.notes[&fixture.checkout], [outdated]);
+        assert_eq!(app.review.exported.as_ref().unwrap().path, receipt);
+        let markdown = cx.read_from_clipboard().unwrap().text().unwrap();
+        let range = app.review_range(
+            app.navigation.checkout(&fixture.checkout).unwrap(),
+            &app.effective_origin(&fixture.checkout),
+        );
+        let expected = |date: &str| {
+            build_review_markdown(
+                std::slice::from_ref(&current),
+                &ReviewContext {
+                    date,
+                    language: crate::document::syntax_language,
+                    range: &range,
+                },
+            )
+        };
+        // The worker may have crossed local midnight.
+        if markdown != expected(&date) {
+            assert_eq!(markdown, expected(&local_review_timestamp().unwrap().0));
+        }
+        window.render_frame(cx);
+        window.click("review-outdated", cx);
+        window.render_frame(cx);
+        window.click("review-destination", cx);
+    })
+    .unwrap();
+    assert!(draw_until(&fixture, cx, "popup-menu"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.within("popup-menu").click(0usize, cx);
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
+        !fixture.view.read(cx).review.exporting
+    })
+    .await;
+    fixture.view.read_with(cx, |app, cx| {
+        assert_eq!(app.review.notes_for(&fixture.checkout, None), 0);
+        assert_eq!(app.review.exported.as_ref().unwrap().path, receipt);
+        let text = cx.read_from_clipboard().unwrap().text().unwrap();
+        assert!(text.contains("> Rename this function"));
+        assert!(!text.contains("> Check the return type"));
+    });
+    assert!(!fixture.root.join(".muster/reviews").exists());
     close(&fixture, cx);
 }
 
@@ -8859,14 +8992,9 @@ async fn reopening_a_diff_reveals_and_focuses_its_draft(cx: &mut TestAppContext)
     close(&fixture, cx);
 }
 
-/// A saved note's actions are two icons on its own header row, and the cross asks.
-///
-/// The icons are named rather than labelled, so what is pinned here is the naming
-/// and what the two of them do: the pencil opens the same composer a new note
-/// does, with the saved text in it, and the cross keeps the note until the
-/// question it asked has been answered.
+/// Copy leaves the note editable, and the cross still asks before deleting it.
 #[gpui_kit::test]
-async fn a_saved_note_is_edited_and_deleted_from_two_icons(cx: &mut TestAppContext) {
+async fn a_saved_note_can_be_copied_edited_and_deleted_from_its_header(cx: &mut TestAppContext) {
     use gpui_kit::component::diff::{DiffLineRange, DiffSide};
     let fixture = open_git(cx);
     std::fs::write(fixture.root.join("change.txt"), "one\ntwo\nthree\n").unwrap();
@@ -8927,15 +9055,17 @@ async fn a_saved_note_is_edited_and_deleted_from_two_icons(cx: &mut TestAppConte
     });
     let card = format!("review-card-{note_id}");
     let edit = format!("edit-review-{note_id}");
+    let copy = format!("copy-review-{note_id}");
     let delete = format!("delete-review-{note_id}");
     assert!(draw_until(&fixture, cx, &edit));
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
-        // Both are icons: a name instead of a word, on the card's own header row
+        // All three are icons: a name instead of a word, on the card's own header row
         // rather than in a row of their own below the note.
         let header = window.find(card.clone()).bounds();
         for (id, name) in [
             (edit.clone(), "Edit this note"),
+            (copy.clone(), "Copy this note as Markdown"),
             (delete.clone(), "Delete this note"),
         ] {
             let icon = window.find(id.clone());
@@ -8950,9 +9080,14 @@ async fn a_saved_note_is_edited_and_deleted_from_two_icons(cx: &mut TestAppConte
             );
             assert!(bounds.right() <= header.right() && bounds.top() >= header.top());
         }
-        assert!(
-            window.find(delete.clone()).bounds().left()
-                > window.find(edit.clone()).bounds().right()
+        let bounds = window.find(copy.clone()).bounds();
+        assert!(bounds.left() > window.find(edit.clone()).bounds().right());
+        assert!(window.find(delete.clone()).bounds().left() > bounds.right());
+        window.click(copy, cx);
+        let note = &fixture.view.read(cx).review.notes[&fixture.checkout][0];
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            muster_core::review::build_note_markdown(note, crate::document::syntax_language)
         );
         window.click(edit, cx);
         window.render_frame(cx);
