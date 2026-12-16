@@ -781,9 +781,10 @@ Five rules it depends on, each pinned by a test:
   still writes one, and `esc` still cancels.
 - **A saved note has Edit, Copy and Delete icons on its header row.** Each
   has a tooltip and a screen-reader label. The pencil opens the composer with
-  the saved text and range. Copy leaves the note in place and copies just its
-  Markdown block: the captured code with its language and signed line range,
-  then the quoted comment. It includes no file heading or review metadata.
+  the saved text and range. Copy leaves the note in place and copies its
+  Markdown section: a `##` heading with the file path, then the captured code
+  with its language and signed line range, then the quoted comment. It includes
+  no review metadata.
   An outdated note still copies, with a notification that its anchor changed.
   The cross asks first; the window owns the dialog (`review.delete_confirmation`).
 

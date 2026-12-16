@@ -8309,7 +8309,7 @@ async fn copying_a_review_completes_only_the_included_notes_without_saving(
         window.click("copy-review-outdated", cx);
         assert_eq!(
             cx.read_from_clipboard().unwrap().text().unwrap(),
-            "```rust{2}\nfn previous() {}\n```\n\n> Rename this function"
+            "## change.rs\n\n```rust{2}\nfn previous() {}\n```\n\n> Rename this function"
         );
         let app = fixture.view.read(cx);
         assert_eq!(

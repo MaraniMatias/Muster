@@ -381,8 +381,13 @@ pub const ON_DISK: &str = "on disk";
 /// The name the export gives the change set the index holds against the last commit.
 pub const STAGED: &str = "staged";
 
-/// A single review block, without the document header or file heading.
+/// A single note as Markdown, under its file heading.
 pub fn build_note_markdown(note: &ReviewNote, language: fn(&str) -> &'static str) -> String {
+    format!("## {}\n\n{}", note.path, build_note_block(note, language))
+}
+
+/// The block a note becomes inside its file's section, without the document header or file heading.
+fn build_note_block(note: &ReviewNote, language: fn(&str) -> &'static str) -> String {
     // The lines the note covers, in the fence's own words: one
     // number for a line, the two ends for a range, and a minus on
     // every one of them when the change removed those lines. The
@@ -438,7 +443,7 @@ pub fn build_review_markdown(notes: &[ReviewNote], context: &ReviewContext<'_>) 
         at_path.sort_by_key(|note| note.line_start);
         let blocks = at_path
             .into_iter()
-            .map(|note| build_note_markdown(note, context.language))
+            .map(|note| build_note_block(note, context.language))
             .collect::<Vec<_>>();
         sections.push(format!("## {path}\n\n{}", blocks.join("\n\n---\n\n")));
     }
@@ -813,7 +818,7 @@ function handleUser(user) {
     }
 
     #[test]
-    fn a_copied_note_is_exactly_its_block_in_the_export() {
+    fn a_copied_note_is_exactly_its_section_in_the_export() {
         let note = ReviewNote {
             id: "n1".into(),
             checkout_id: "checkout:/work".into(),
@@ -830,13 +835,13 @@ function handleUser(user) {
             language: |path| if path == "README.md" { "md" } else { "" },
             ..ReviewContext::default()
         };
-        let block = build_note_markdown(&note, context.language);
+        let section = build_note_markdown(&note, context.language);
         assert_eq!(
-            block,
-            "````md{-3,-5}\n```\nexample\n```\n````\n\n> First line\n> Second line"
+            section,
+            "## README.md\n\n````md{-3,-5}\n```\nexample\n```\n````\n\n> First line\n> Second line"
         );
         let document = build_review_markdown(&[note], &context);
-        assert!(document.ends_with(&format!("## README.md\n\n{block}\n")));
+        assert!(document.ends_with(&format!("{section}\n")));
     }
 
     #[test]
