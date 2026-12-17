@@ -30,37 +30,37 @@ use crate::app::{
     fitted_name, sidebar_faint_ink, sidebar_text_width, TerminalWindow, UI_FONT_FAMILY,
 };
 use crate::file_icons;
-use crate::navigation::{checkout_title, foreground_program, ForegroundProgram};
+use crate::navigation::{checkout_title, ForegroundProgram};
 use crate::sidebar::{foreground_program_icon, shortcut_hint};
-use crate::theme::Roles;
+use crate::theme::{
+    compact::{CONTROL_HEIGHT, HEADER_HEIGHT, INSET, ROW_TEXT_PX},
+    Roles,
+};
 use crate::tooltip::RestingTooltip;
 
 #[cfg(target_os = "macos")]
 const TOGGLE_PANELS_SHORTCUT: &str = "⌘/";
 #[cfg(not(target_os = "macos"))]
 const TOGGLE_PANELS_SHORTCUT: &str = "Ctrl+/";
+const SEPARATOR_PX: f32 = 12.;
+const CRUMB_GAP: f32 = 4.;
+const CRUMB_CHROME: f32 = 8. + 12. + CRUMB_GAP;
+const MENU_CARET: f32 = 10. + CRUMB_GAP;
+const DRAG_MIN: f32 = 48.;
+const WIDE_WINDOW: f32 = 1140.;
+const DEV_BADGE: f32 = 42.;
+const MAC_CONTROLS: f32 = 80.;
+
 fn crumb_separator(cx: &App) -> AnyElement {
-    div()
-        .font_family(UI_FONT_FAMILY)
-        .text_size(px(14.))
-        .line_height(px(18.))
+    Icon::new(IconName::ChevronRight)
+        .size(px(SEPARATOR_PX))
         .text_color(sidebar_faint_ink(cx))
-        .child("/")
         .into_any_element()
 }
 
-/// The glyph a crumb wears.
-///
-/// The worktree wears the one the sidebar gives the row it names, so the line reads as that panel
-/// sideways instead of as a row of text. The workdir wears none: it is the name that is always
-/// there, and a glyph on it would only repeat a word that never changes.
-///
-/// The item wears whatever it names. A terminal is the terminal's glyph, and a file is the file's
-/// own icon, the same one its row wears in the file tree — which is Legacy's rule too, where the
-/// glyph sits on the last step of the path because that step is the one naming the file.
+/// Match the folder, branch and active item to the navigation tree.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum CrumbGlyph {
-    None,
     Named(IconName),
     Program(ForegroundProgram),
     File(String),
@@ -69,7 +69,7 @@ pub(crate) enum CrumbGlyph {
 /// The glyph `crumb` wears, given the file `file` names when it names one.
 pub(crate) fn crumb_glyph(crumb: Crumb, file: Option<&str>) -> CrumbGlyph {
     match crumb {
-        Crumb::Workdir => CrumbGlyph::None,
+        Crumb::Workdir => CrumbGlyph::Named(IconName::Folder),
         Crumb::Worktree => CrumbGlyph::Named(IconName::GitBranch),
         // The base a change set is measured from is not a level of the sidebar,
         // so it wears the glyph of the comparison itself rather than the branch's.
@@ -83,11 +83,16 @@ pub(crate) fn crumb_glyph(crumb: Crumb, file: Option<&str>) -> CrumbGlyph {
     }
 }
 
-/// The room a crumb holds its glyph in, and nothing else: what the glyph is decides what it draws,
-/// not whether it is there.
 impl CrumbGlyph {
-    fn present(&self) -> bool {
-        !matches!(self, CrumbGlyph::None)
+    fn shows_caret(&self) -> bool {
+        matches!(
+            self,
+            Self::Program(_) | Self::Named(IconName::SquareTerminal | IconName::GitCompare)
+        )
+    }
+
+    fn chrome(&self) -> f32 {
+        CRUMB_CHROME + if self.shows_caret() { MENU_CARET } else { 0. }
     }
 }
 
@@ -105,76 +110,52 @@ fn titlebar_crumb(
     color: gpui_kit::Hsla,
     roles: Roles,
 ) -> Button {
-    // Account for the button's inset and glyph before fitting the text.
-    let icon_width = if glyph.present() { 20. } else { 0. };
-    let fitted = fitted_name(window, label, (budget - 8. - icon_width).max(0.), 14.);
-    let crumb = Button::new(id)
+    let fitted = fitted_name(
+        window,
+        label,
+        (budget - glyph.chrome()).max(0.),
+        ROW_TEXT_PX,
+    );
+    let icon = match glyph {
+        CrumbGlyph::Named(name) => Icon::new(*name).size(px(12.)).into_any_element(),
+        CrumbGlyph::Program(program) => foreground_program_icon(*program, px(12.), color),
+        CrumbGlyph::File(name) => {
+            file_icons::element(format!("{id}-icon"), name, false, px(12.), &roles)
+                .into_any_element()
+        }
+    };
+    Button::new(id)
         .ghost()
         .small()
-        // A ghost button draws its own box: the toolkit's small size and its
-        // own padding. The crumb keeps the bar's line, so it says how tall it
-        // is and how much room it takes around its name.
-        .h(px(24.))
+        .h(px(CONTROL_HEIGHT))
         .px(px(4.))
-        .font_family(UI_FONT_FAMILY)
-        .text_size(px(14.))
-        .line_height(px(18.))
-        // Held to its share, so a name the line cannot hold is clipped here
-        // rather than pushing the actions at the far end out of the window.
         .max_w(px(budget))
         .text_color(color)
         .resting_tooltip(label.to_owned())
-        .accessibility_label(label.to_owned());
-    match glyph {
-        CrumbGlyph::None => crumb.label(fitted),
-        CrumbGlyph::Named(icon) => crumb.icon(Icon::new(*icon).size(px(12.))).label(fitted),
-        CrumbGlyph::Program(program) => crumb.child(
+        .accessibility_label(label.to_owned())
+        .child(
             div()
                 .flex()
+                .min_w_0()
                 .items_center()
-                .gap(px(4.))
-                .child(foreground_program_icon(*program, px(12.), color))
-                .child(
-                    div()
-                        .min_w_0()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(fitted),
-                ),
-        ),
-        // A file icon is a stack of layers rather than one glyph, and a button's own icon slot
-        // holds exactly one element, so the crumb lays out its content here instead. The gap is
-        // the one a Small button puts between its icon and its label, so a crumb wearing a file
-        // and a crumb wearing a glyph hold their names the same distance from the glyph.
-        CrumbGlyph::File(name) => crumb.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .child(file_icons::element(
-                    format!("{id}-icon"),
-                    name,
-                    false,
-                    px(12.),
-                    &roles,
-                ))
-                .child(
-                    div()
-                        .min_w_0()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(fitted),
-                ),
-        ),
-    }
+                .gap(px(CRUMB_GAP))
+                .font_family(UI_FONT_FAMILY)
+                .text_size(px(ROW_TEXT_PX))
+                .line_height(px(18.))
+                .child(icon)
+                .child(div().min_w_0().truncate().child(fitted))
+                .when(glyph.shows_caret(), |row| {
+                    row.child(Icon::new(IconName::ChevronDown).size(px(10.)))
+                }),
+        )
 }
 
 fn titlebar_crumb_width(window: &Window, label: &str, glyph: &CrumbGlyph) -> f32 {
-    8. + sidebar_text_width(window, label, 14.).as_f32() + if glyph.present() { 20. } else { 0. }
+    glyph.chrome() + sidebar_text_width(window, label, ROW_TEXT_PX).as_f32()
 }
 
 fn titlebar_crumb_min_width(glyph: &CrumbGlyph) -> f32 {
-    16. + if glyph.present() { 20. } else { 0. }
+    glyph.chrome() + 8.
 }
 
 fn titlebar_worktree_title(repo: &Repo, checkout: &muster_core::workspace::Checkout) -> String {
@@ -481,7 +462,7 @@ impl TerminalWindow {
                     icon: IconName::SquareTerminal,
                     keywords: vec![session.name.clone()],
                     checked: self.navigation.active_session.as_deref() == Some(session.id.as_str()),
-                    disabled: false,
+                    disabled: self.interaction.closing_sessions.contains(&session.id),
                     target: CrumbTarget::Navigation(session.id.clone()),
                 })
                 .collect(),
@@ -532,7 +513,9 @@ impl TerminalWindow {
         cx: &mut Context<Self>,
     ) {
         self.close_crumb_menu(cx);
-        if !self.navigation.select_session(target) && !self.navigation.select_checkout(target) {
+        if self.interaction.closing_sessions.contains(target)
+            || (!self.navigation.select_session(target) && !self.navigation.select_checkout(target))
+        {
             return;
         }
         self.clear_document(cx);
@@ -572,12 +555,24 @@ impl TerminalWindow {
                 .iter()
                 .find(|repo| repo.checkouts.iter().any(|item| item.id == checkout.id))
         });
-        // Keep the breadcrumb line within the reference's 70% cap; each crumb
-        // gets its measured content width, and the branch gives up space first.
         let dev = muster_core::profile::Profile::active() == muster_core::profile::Profile::Dev;
-        // The badge takes space from the crumbs, never from the drag strip.
-        let badge_width = if dev { 42. } else { 0. };
-        let share = (Self::titlebar_crumb_share(window) - badge_width).max(0.);
+        let badge_width = if dev { DEV_BADGE } else { 0. };
+        let width = window.viewport_size().width.as_f32();
+        let labelled = width >= WIDE_WINDOW;
+        // GPUI owns the traffic lights / native window controls. Align the
+        // path with the work area only when labels and drag space still fit.
+        let leading = self.titlebar_leading_width(window, badge_width);
+        // Reserve the native controls even while they are hidden, so
+        // entering fullscreen doesn't change which labels fit.
+        let controls = if cfg!(target_os = "macos") {
+            MAC_CONTROLS
+        } else {
+            156.
+        };
+        let actions = if labelled { 236. } else { 80. };
+        let share = (width - leading - controls - actions - DRAG_MIN)
+            .min(width * 0.7)
+            .max(0.);
         let worktree_label = active
             .zip(repo)
             .filter(|(_, repo)| repo.kind == RepoKind::Git)
@@ -622,9 +617,7 @@ impl TerminalWindow {
                     &item_glyph,
                 ));
             } else if let Some(label) = item_label.as_deref() {
-                if !document_is_active {
-                    crumbs.push(crumb_separator(cx));
-                }
+                crumbs.push(crumb_separator(cx));
                 crumbs.push(self.titlebar_item_crumb(
                     window,
                     cx,
@@ -637,14 +630,20 @@ impl TerminalWindow {
             }
         }
         let mut bar: Vec<AnyElement> = Vec::new();
+        let mut start = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .w(px(leading))
+            .child(self.titlebar_panels_action(cx));
         if dev {
-            bar.push(
+            start = start.child(
                 div()
                     .id("dev-profile")
                     .test_support()
                     .flex_none()
                     .w(px(badge_width - 6.))
-                    .mr(px(6.))
+                    .ml(px(6.))
                     .text_center()
                     .text_size(px(11.))
                     .text_color(roles.status.warning)
@@ -654,17 +653,24 @@ impl TerminalWindow {
                     .into_any_element(),
             );
         }
+        bar.push(start.into_any_element());
         if !crumbs.is_empty() {
             bar.push(Self::titlebar_crumb_line(crumbs, share));
         }
-        // The room between the line and the actions is the window's to drag.
-        bar.push(div().flex_1().min_w(px(8.)).into_any_element());
-        bar.push(Self::titlebar_commands_action(window, cx));
+        bar.push(
+            div()
+                .id("titlebar-drag-space")
+                .test_support()
+                .flex_1()
+                .min_w(px(DRAG_MIN))
+                .h_full()
+                .into_any_element(),
+        );
+        bar.push(Self::titlebar_commands_action(window, labelled, cx));
         bar.push(Self::titlebar_settings_action(cx));
-        bar.push(self.titlebar_panels_action(cx));
         let close = cx.weak_entity();
         TitleBar::new()
-            .h(px(32.))
+            .h(px(HEADER_HEIGHT))
             .bg(self.frame.material.panel(&roles))
             .border_b_1()
             .border_color(roles.border)
@@ -680,8 +686,24 @@ impl TerminalWindow {
             .into_any_element()
     }
 
-    fn titlebar_crumb_share(window: &Window) -> f32 {
-        (window.viewport_size().width.as_f32() * 0.7).max(0.)
+    fn titlebar_leading_width(&self, window: &Window, badge_width: f32) -> f32 {
+        let minimum = CONTROL_HEIGHT + INSET + badge_width;
+        let width = window.viewport_size().width.as_f32();
+        if !cfg!(target_os = "macos")
+            || self.frame.injected
+            || !self.navigation.panels_visible
+            || width < WIDE_WINDOW
+        {
+            return minimum;
+        }
+        // TitleBar reserves 80 px on macOS. Do not add its inset twice.
+        let sidebar = self.navigation.sidebar_width;
+        let inset = if window.is_fullscreen() {
+            12.
+        } else {
+            MAC_CONTROLS
+        };
+        (sidebar - inset + INSET).clamp(minimum, width * 0.25)
     }
 
     fn titlebar_crumb_budgets(
@@ -706,11 +728,8 @@ impl TerminalWindow {
         let crumb_count = usize::from(repo.is_some())
             + usize::from(worktree_label.is_some())
             + usize::from(item_label.is_some());
-        let separators_width = if crumb_count > 1 {
-            (crumb_count - 1) as f32 * (sidebar_text_width(window, "/", 14.).as_f32() + 12.)
-        } else {
-            0.
-        };
+        let separators_width =
+            crumb_count.saturating_sub(1) as f32 * (SEPARATOR_PX + 2. * CRUMB_GAP);
         let available = (share - separators_width).max(0.);
         let mut excess = (repo_budget + worktree_budget + item_budget - available).max(0.);
         if worktree_label.is_some() {
@@ -741,80 +760,57 @@ impl TerminalWindow {
         &self,
         comparison_checkout: Option<&str>,
     ) -> (bool, Option<String>, CrumbGlyph) {
-        let document_path = self
-            .document_pane
-            .document_target
-            .as_ref()
-            .map(|(id, path)| (id, path.as_str()))
-            .or_else(|| {
-                self.document_pane
-                    .open_document
-                    .as_ref()
-                    .map(|(id, preview)| (id, preview.path()))
-            });
-        let document_checkout = document_path.map(|(checkout, _)| checkout.as_str());
-        let diff_label = self
+        if let Some(id) = comparison_checkout {
+            let label = self.diff_origin_label(id, &self.effective_origin(id));
+            return (true, Some(label), crumb_glyph(Crumb::Origin, None));
+        }
+
+        let active = self.navigation.active_checkout.as_ref();
+        let path = self
             .diff_pane
             .open_diff
             .as_ref()
-            .filter(|(id, _)| Some(id) == self.navigation.active_checkout.as_ref())
-            .and_then(|(_, path)| path.clone());
-        let document_is_active = comparison_checkout.is_some()
-            || diff_label.is_some()
-            || document_checkout
-                .is_some_and(|id| Some(id) == self.navigation.active_checkout.as_deref());
-        let item_label = if let Some(id) = comparison_checkout {
-            let origin = self.effective_origin(id);
-            self.diff_origin_choices(id)
-                .into_iter()
-                .find(|choice| choice.origin == origin)
-                .map(|choice| choice.label.to_string())
-        } else if document_is_active {
-            diff_label.or_else(|| document_path.map(|(_, path)| path.to_owned()))
-        } else {
-            self.terminal()
-                .and(self.navigation.active_session.as_deref())
-                .and_then(|id| self.navigation.session(id))
-                .map(|session| self.session_label(session))
-        };
-        // A document or a single file's diff is named by its path, and the crumb wears that file's
-        // own icon. The icon resolves from the name alone, so it takes the last segment: the whole
-        // path would find no rule. A whole change set names no file at all.
-        let item_file = self
-            .diff_pane
-            .open_diff
-            .as_ref()
-            .filter(|(id, _)| Some(id) == self.navigation.active_checkout.as_ref())
+            .filter(|(id, _)| Some(id) == active)
             .and_then(|(_, path)| path.as_deref())
             .or_else(|| {
-                document_checkout
-                    .filter(|id| Some(*id) == self.navigation.active_checkout.as_deref())
-                    .and(document_path)
+                self.document_pane
+                    .document_target
+                    .as_ref()
+                    .map(|(id, path)| (id, path.as_str()))
+                    .or_else(|| {
+                        self.document_pane
+                            .open_document
+                            .as_ref()
+                            .map(|(id, preview)| (id, preview.path()))
+                    })
+                    .filter(|(id, _)| Some(*id) == active)
                     .map(|(_, path)| path)
-            })
-            .map(|path| path.rsplit('/').next().unwrap_or(path).to_owned());
-        let item_program = if item_file.is_none() && !document_is_active {
-            self.navigation
-                .active_session
-                .as_deref()
-                .and_then(|id| self.terminals_state.terminals.get(id))
-                .and_then(|terminal| {
-                    let status = terminal.shell.session.status();
-                    foreground_program(status.foreground.app.as_deref())
-                })
-        } else {
-            None
-        };
-        let item_glyph = if comparison_checkout.is_some() {
-            crumb_glyph(Crumb::Origin, None)
-        } else {
-            item_file
-                .as_deref()
-                .map(|file| CrumbGlyph::File(file.to_owned()))
-                .or_else(|| item_program.map(CrumbGlyph::Program))
-                .unwrap_or_else(|| crumb_glyph(Crumb::Item, None))
-        };
-        (document_is_active, item_label, item_glyph)
+            });
+        if let Some(path) = path {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            return (
+                true,
+                Some(path.to_owned()),
+                crumb_glyph(Crumb::Item, Some(name)),
+            );
+        }
+
+        let terminal = self
+            .navigation
+            .active_session
+            .as_deref()
+            .and_then(|id| self.navigation.session(id))
+            .and_then(|session| self.session_presentation(session));
+        match terminal {
+            Some((label, program)) => (
+                false,
+                Some(label),
+                program
+                    .map(CrumbGlyph::Program)
+                    .unwrap_or_else(|| crumb_glyph(Crumb::Item, None)),
+            ),
+            None => (false, None, crumb_glyph(Crumb::Item, None)),
+        }
     }
 
     fn titlebar_workdir_crumb(
@@ -830,7 +826,7 @@ impl TerminalWindow {
         // Every checkout this window has open, named the way the sidebar
         // names its rows, with the path behind the name as the words a
         // search matches on.
-        let workdirs = Rc::new(
+        let workdirs = Rc::new(if self.interaction.open_crumb == Some(Crumb::Workdir) {
             self.navigation
                 .repos
                 .iter()
@@ -852,10 +848,11 @@ impl TerminalWindow {
                         target: CrumbTarget::Navigation(checkout.id.clone()),
                     })
                 })
-                .collect::<Vec<_>>(),
-        );
-        // The workdir wears no glyph: it is the name that is always there,
-        // and one would only repeat a word that never changes.
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        });
+
         let workdir_state = titlebar_command_state(window, cx, "workdir");
         let workdir_focus = workdir_state.focus_handle(cx);
         titlebar_menu_popover(cx, "popover:repo-crumb")
@@ -924,7 +921,7 @@ impl TerminalWindow {
         let worktree_glyph = crumb_glyph(Crumb::Worktree, None);
         // The worktree is the one level only a Git repository has, and
         // its detached state is still a name worth showing.
-        let worktrees = Rc::new(
+        let worktrees = Rc::new(if self.interaction.open_crumb == Some(Crumb::Worktree) {
             repo.checkouts
                 .iter()
                 .map(|checkout| CrumbRow {
@@ -945,8 +942,10 @@ impl TerminalWindow {
                         || self.navigation.archived.contains(&checkout.id),
                     target: CrumbTarget::Navigation(checkout.id.clone()),
                 })
-                .collect::<Vec<_>>(),
-        );
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        });
         // A worktree is added to the repository's root, wherever the
         // active workdir is, so the action names the repository.
         let dialog = view.clone();
@@ -1020,8 +1019,8 @@ impl TerminalWindow {
     ) -> AnyElement {
         let roles = Roles::of(cx);
         let view = cx.weak_entity();
-        let origin = self.effective_origin(id);
-        let rows = Rc::new(
+        let rows = Rc::new(if self.interaction.open_crumb == Some(Crumb::Origin) {
+            let origin = self.effective_origin(id);
             self.diff_origin_choices(id)
                 .into_iter()
                 .map(|choice| CrumbRow {
@@ -1040,8 +1039,10 @@ impl TerminalWindow {
                     disabled: false,
                     target: CrumbTarget::Origin(choice.origin),
                 })
-                .collect::<Vec<_>>(),
-        );
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        });
         let origin_state = titlebar_command_state(window, cx, "origin");
         let origin_focus = origin_state.focus_handle(cx);
         titlebar_menu_popover(cx, "popover:origin-crumb")
@@ -1058,7 +1059,7 @@ impl TerminalWindow {
                 label.unwrap_or_default(),
                 budget,
                 glyph,
-                sidebar_faint_ink(cx),
+                roles.text,
                 roles,
             ))
             .content({
@@ -1093,10 +1094,12 @@ impl TerminalWindow {
     ) -> AnyElement {
         let roles = Roles::of(cx);
         let view = cx.weak_entity();
-        let rows = if document {
-            Rc::new(Vec::new())
-        } else {
+        // Documents still use this menu to return to a live terminal.
+        // Do not build every session label on each terminal repaint.
+        let rows = if self.interaction.open_crumb == Some(Crumb::Item) {
             self.session_rows(checkout_id)
+        } else {
+            Rc::new(Vec::new())
         };
         let session_state = titlebar_command_state(window, cx, "session");
         let session_focus = session_state.focus_handle(cx);
@@ -1116,7 +1119,7 @@ impl TerminalWindow {
                 label,
                 budget,
                 glyph,
-                sidebar_faint_ink(cx),
+                roles.text,
                 roles,
             ))
             .content({
@@ -1173,33 +1176,42 @@ impl TerminalWindow {
                     .flex()
                     .items_center()
                     .min_w_0()
-                    .gap(px(6.))
+                    .gap(px(CRUMB_GAP))
                     .children(crumbs),
             )
             .into_any_element()
     }
 
-    fn titlebar_commands_action(window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn titlebar_commands_action(
+        window: &Window,
+        labelled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let shortcut = crate::app::COMMANDS_HINT;
         let roles = Roles::of(cx);
-        // Reserve the crumb line, window controls, drag strip and labelled actions
-        // before allocating a gap and the platform-specific shortcut.
-        const LABEL_ROOM: f32 = 340.;
-        let room = window.viewport_size().width.as_f32() - Self::titlebar_crumb_share(window);
         Button::new("titlebar-commands")
             .ghost()
             .small()
             .compact()
-            .mr(px(4.))
+            .h(px(CONTROL_HEIGHT))
+            .mr(px(6.))
             .icon(IconName::Search)
-            .when(room >= LABEL_ROOM, |button| button.label("Commands"))
-            .children(shortcut_hint(
-                window,
-                "titlebar-commands-hint",
-                shortcut,
-                room - LABEL_ROOM - 8.,
-                roles.text_muted,
-            ))
+            .when(labelled, |button| {
+                button
+                    .label("Commands")
+                    .px(px(INSET))
+                    .rounded(px(CONTROL_HEIGHT / 2.))
+                    .border_1()
+                    .border_color(roles.border_strong)
+                    .bg(roles.surface_raised.opacity(0.72))
+                    .children(shortcut_hint(
+                        window,
+                        "titlebar-commands-hint",
+                        shortcut,
+                        96.,
+                        roles.text_muted,
+                    ))
+            })
             .accessibility_label("Open command palette")
             .resting_tooltip(format!("Commands — {shortcut}"))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1238,6 +1250,7 @@ impl TerminalWindow {
             .ghost()
             .small()
             .compact()
+            .size(px(CONTROL_HEIGHT))
             .icon(panels_icon)
             .accessibility_label(panels_label)
             .resting_tooltip(format!("{panels_label} — {TOGGLE_PANELS_SHORTCUT}"))

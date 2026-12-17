@@ -545,7 +545,7 @@ fn settings_shortcuts(roles: Roles) -> AnyElement {
         (
             "settings-shortcut-open-changes",
             "Open all changes",
-            format!("{APP_SHORTCUT_MODIFIER}{shift}G"),
+            crate::app::ALL_CHANGES_HINT.to_owned(),
             Some("In a Git checkout."),
         ),
         (

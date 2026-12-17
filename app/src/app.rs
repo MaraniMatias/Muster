@@ -36,7 +36,7 @@ use muster_core::workspace::{
 };
 
 use crate::document::DocumentPreview;
-use crate::navigation::{session_title, Navigation};
+use crate::navigation::{foreground_program, session_title, ForegroundProgram, Navigation};
 use crate::open_directory::OpenDirectoryDraft;
 use crate::pty::TerminalBackend;
 // The test suites drive these two through the window, so the parent module
@@ -53,7 +53,7 @@ use crate::sidebar::{
 };
 use crate::state_writer::StateWriter;
 use crate::terminal::{ShellState, TerminalSession, TerminalSessionConfig, TerminalView};
-use crate::theme::Roles;
+use crate::theme::{compact::HEADER_HEIGHT, Roles};
 use crate::titlebar::Crumb;
 use crate::tooltip::Tooltips;
 use crate::worktree_dialog::{WorktreeDraft, WorktreeRemovalDraft};
@@ -271,6 +271,10 @@ pub(crate) const COMMANDS_HINT: &str = "Ctrl+Shift+P";
 pub(crate) const OPEN_DIRECTORY_HINT: &str = "⌘⇧O";
 #[cfg(not(target_os = "macos"))]
 pub(crate) const OPEN_DIRECTORY_HINT: &str = "Ctrl+Shift+O";
+#[cfg(target_os = "macos")]
+pub(crate) const ALL_CHANGES_HINT: &str = "⌘⇧G";
+#[cfg(not(target_os = "macos"))]
+pub(crate) const ALL_CHANGES_HINT: &str = "Ctrl+Shift+G";
 
 static OWNERS: Mutex<Vec<Weak<SessionOwner>>> = Mutex::new(Vec::new());
 const INITIAL_COLUMNS: u16 = 80;
@@ -4253,25 +4257,32 @@ impl TerminalWindow {
     /// terminal and the row that opened it cannot say two different things
     /// about the same session.
     pub(crate) fn session_label(&self, session: &Session) -> String {
-        self.terminals_state
-            .terminals
-            .get(&session.id)
-            .map(|terminal| {
-                let status = terminal.shell.session.status();
-                // The title alone: a full snapshot would build the whole
-                // visible grid to read one string the grid already holds.
-                session_title(
-                    &session.name,
-                    status.foreground.app.as_deref(),
-                    terminal.shell.session.title().as_deref(),
-                )
-            })
+        self.session_presentation(session)
+            .map(|(title, _)| title)
             .unwrap_or_else(|| session.name.clone())
     }
-}
 
-/// The height the title bar leaves to the panels.
-const TITLE_BAR_PX: f32 = 32.;
+    /// Read the program and title from one status sample, without copying
+    /// the VT grid or asking the process monitor again for the glyph.
+    pub(crate) fn session_presentation(
+        &self,
+        session: &Session,
+    ) -> Option<(String, Option<ForegroundProgram>)> {
+        let terminal = &self
+            .terminals_state
+            .terminals
+            .get(&session.id)?
+            .shell
+            .session;
+        let status = terminal.status();
+        let app = status.foreground.app.as_deref();
+        let program = foreground_program(app);
+        let title = (program == Some(ForegroundProgram::OpenCode))
+            .then(|| terminal.title())
+            .flatten();
+        Some((session_title(&session.name, app, title.as_deref()), program))
+    }
+}
 
 impl Render for TerminalWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -4409,7 +4420,7 @@ impl Render for TerminalWindow {
                 PanelLayout::Below => {
                     // The column's height is the window's height less the title
                     // bar's, and the split is a share of it.
-                    let column = window.viewport_size().height - px(TITLE_BAR_PX);
+                    let column = window.viewport_size().height - px(HEADER_HEIGHT);
                     // Reserve the sibling's minimum before the first layout.
                     // The group rescales both bases on resize, so the larger
                     // slot must also be allowed to shrink as the other hits 120.

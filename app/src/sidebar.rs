@@ -38,7 +38,10 @@ use crate::app::{
 use crate::file_icons;
 use crate::navigation::{checkout_title, session_title, ForegroundProgram};
 use crate::terminal::{PiTaskState, ShellState};
-use crate::theme::Roles;
+use crate::theme::{
+    compact::{CONTROL_RADIUS, HEADER_HEIGHT, ROW_HEIGHT, ROW_TEXT_PX},
+    Roles,
+};
 use crate::tooltip::RestingTooltip;
 
 pub(crate) const SIDEBAR_DRAG_THRESHOLD: f32 = 5.0;
@@ -591,7 +594,7 @@ pub(crate) fn sidebar_drop_marker(
         .relative()
         .flex()
         .items_center()
-        .h(px(26.))
+        .h(px(ROW_HEIGHT))
         .pl(px(12.))
         .gap(px(7.))
         .border_1()
@@ -1552,8 +1555,8 @@ impl TerminalWindow {
             .flex()
             .items_center()
             .relative()
-            .rounded(px(4.))
-            .h(px(26.))
+            .rounded(px(CONTROL_RADIUS))
+            .h(px(ROW_HEIGHT))
             .gap(px(7.))
             .px(px(8.))
             .when(
@@ -1576,7 +1579,7 @@ impl TerminalWindow {
                     .text_color(sidebar_faint_ink(cx))
                     .small()
                     .compact()
-                    .h(px(26.))
+                    .h(px(ROW_HEIGHT))
                     .w(px(16.))
                     .ml(px(-4.))
                     .p_0()
@@ -1910,7 +1913,7 @@ impl TerminalWindow {
                 .flex()
                 .items_center()
                 .gap(px(7.))
-                .h(px(26.))
+                .h(px(ROW_HEIGHT))
                 .w_full()
                 .child(program.map_or_else(
                     || {
@@ -1927,7 +1930,7 @@ impl TerminalWindow {
                         .appearance(false)
                         .p_0()
                         .aria_label("Terminal session name")
-                        .h(px(26.))
+                        .h(px(ROW_HEIGHT))
                         .w_full()
                         .min_w_0(),
                 )
@@ -1936,7 +1939,7 @@ impl TerminalWindow {
             div()
                 .flex()
                 .items_center()
-                .h(px(26.))
+                .h(px(ROW_HEIGHT))
                 .w_full()
                 .min_w_0()
                 .gap(px(7.))
@@ -2060,7 +2063,7 @@ impl TerminalWindow {
             .relative()
             .pl(px(12.))
             .pr(px(8.))
-            .rounded(px(4.))
+            .rounded(px(CONTROL_RADIUS))
             .when(
                 self.interaction
                     .sidebar_drag
@@ -2072,7 +2075,7 @@ impl TerminalWindow {
             // answers the pointer with its own state rather than
             // losing the selection while the pointer is on it.
             .hover(|style| style.bg(roles.row_hover(selected)))
-            .h(px(26.))
+            .h(px(ROW_HEIGHT))
             .when(selected, |row| row.bg(roles.row_rest(true)))
             .when(row_clickable, |row| {
                 row.on_click(
@@ -2284,11 +2287,11 @@ impl TerminalWindow {
                     .group(row_group.clone())
                     .flex()
                     .items_center()
-                    .h(px(26.))
+                    .h(px(ROW_HEIGHT))
                     .pl(px(12.))
                     .pr(px(8.))
                     .gap(px(7.))
-                    .rounded(px(4.))
+                    .rounded(px(CONTROL_RADIUS))
                     // The same retained-while-hovered selection the
                     // terminal rows wear, and for the same reason:
                     // this row is what the pane is showing.
@@ -2386,11 +2389,11 @@ impl TerminalWindow {
             .group(row_group)
             .flex()
             .items_center()
-            .h(px(26.))
+            .h(px(ROW_HEIGHT))
             .pl(px(12.))
             .pr(px(8.))
             .gap(px(7.))
-            .rounded(px(4.))
+            .rounded(px(CONTROL_RADIUS))
             // The same retained-while-hovered selection the
             // terminal rows wear, and for the same reason: this
             // row is what the pane is showing, so the pointer
@@ -2458,7 +2461,7 @@ impl TerminalWindow {
         let roles = Roles::of(cx);
         div()
             .pl(px(12.))
-            .h(px(26.))
+            .h(px(ROW_HEIGHT))
             .flex()
             .items_center()
             .gap(px(7.))
@@ -2505,7 +2508,7 @@ impl TerminalWindow {
                 // Keep the full row clickable while the label group is
                 // centred in it.
                 BaseButton::new(SharedString::from(format!("new-terminal-{}", checkout.id)))
-                    .h(px(26.))
+                    .h(px(ROW_HEIGHT))
                     .w_full()
                     .p_0()
                     .justify_center()
@@ -2593,7 +2596,7 @@ impl TerminalWindow {
                     .small()
                     .compact()
                     .w_full()
-                    .h(px(26.))
+                    .h(px(ROW_HEIGHT))
                     .icon(IconName::FolderPlus)
                     .label(label)
                     .children(shortcut_hint(
@@ -2636,7 +2639,7 @@ impl TerminalWindow {
             .flex()
             .flex_col()
             .min_h_0()
-            .text_size(px(13.))
+            .text_size(px(ROW_TEXT_PX))
             .font_family(UI_FONT_FAMILY)
             .text_color(roles.text)
             .when(dragging, |panel| {
@@ -2660,7 +2663,7 @@ impl TerminalWindow {
                         div()
                             .id("workspaces-heading")
                             .test_support()
-                            .h(px(32.))
+                            .h(px(HEADER_HEIGHT))
                             .flex_none()
                             .flex()
                             .items_center()
@@ -2705,8 +2708,8 @@ impl TerminalWindow {
                                     .font_family(UI_FONT_FAMILY)
                                     .text_color(roles.text)
                                     .max_w(px(240.))
-                                    .h(px(26.))
-                                    .rounded(px(4.))
+                                    .h(px(ROW_HEIGHT))
+                                    .rounded(px(CONTROL_RADIUS))
                                     .flex()
                                     .items_center()
                                     .gap(px(7.))

@@ -1,6 +1,6 @@
 # Muster Glass · implementation guide
 
-**macOS: candidate for daily testing.** The application is at `ee1ef12` on `feat/muster-glass`, based on Muster 1.10.1 (`87c881e`). This is a local assessment, not a release. [Current evidence and limits](12-decisions.md#macos-candidate) · [Linux desktop checks still required](11-validation.md#linux-native-checks).
+**Active: [compact migration](13-compact-migration.md) in `feat/muster-glass`.** The baseline is `923e809`. The [first-pass assessment](12-decisions.md#macos-candidate) covers functionality, not visual acceptance. Work on macOS first and leave [Linux desktop checks](11-validation.md#linux-native-checks) for P12.
 
 Optimize the everyday loop: watch Pi in one worktree, edit in Neovim in another, review the changes, then take a Markdown review back to Pi. A person should be able to see who needs attention, where input will go and which checkout a review belongs to without opening a menu. Prioritize macOS. Keep the same actions and information on Linux with opaque Graphite panels.
 
@@ -9,7 +9,7 @@ Optimize the everyday loop: watch Pi in one worktree, edit in Neovim in another,
 ## Start here
 
 1. Read [isolation and baseline](00-isolation.md) before launching **any** binary. Switching Git directories alone does not isolate the user profile.
-2. Use the [roadmap](01-roadmap.md) for the original scope. Resume at G10 for the remaining native checks. The gallery illustrates design targets, not validation results.
+2. Follow the [screen comparison and technical debt list](13-compact-migration.md). Use the [original roadmap](01-roadmap.md) for context. The gallery illustrates targets, not validation results.
 3. Read the relevant rows below, the existing [product contract](../product.md), [engineering rules](../rules.md), [decisions](../decisions.md) and [repository instructions](../../AGENTS.md). Recheck code at the current revision.
 4. Resolve that slice's gates and run its [acceptance cases](11-validation.md). Add a short record using [the handoff template](12-decisions.md). Update existing product docs with actual shipped behavior in the implementation change, not before.
 

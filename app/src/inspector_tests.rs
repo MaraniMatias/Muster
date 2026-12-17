@@ -3469,7 +3469,10 @@ async fn the_file_and_change_lists_line_up_on_legacy_columns(cx: &mut TestAppCon
         window.render_frame(cx);
         let group = window.find("change-group-/").bounds();
         let row = window.find("change-control-top.txt").bounds();
+        let icon = window.find("change-icon-top.txt").bounds();
         let status = window.find("row-top.txt-status").bounds();
+        assert_eq!(icon.size.width, px(14.));
+        assert!(icon.left() >= row.left() && icon.right() < status.left());
         let name = window.find("change-name-top.txt").bounds();
         let addition = window.find("row-top.txt-add").bounds();
         assert_eq!(row.size.height, px(26.), "a row is one row tall");
@@ -8297,6 +8300,64 @@ async fn review_toolbar_separates_the_title_from_the_selected_action(cx: &mut Te
     })
     .unwrap();
     close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+fn compact_switcher_keeps_search_and_panel_actions_reachable(cx: &mut TestAppContext) {
+    for width in [200., 260., 480.] {
+        let fixture = open_git_with(cx, move |nav| nav.panel_width = width);
+        cx.update_window(fixture.handle, |_, window, cx| {
+            fixture.view.update(cx, |app, cx| {
+                let mut status = status_of(&[("src/lib.rs", "M")]);
+                for n in 1..1000 {
+                    let mut file = status.files[0].clone();
+                    file.path = format!("src/file-{n}.rs");
+                    status.files.push(file);
+                }
+                app.files_panel
+                    .git_status
+                    .insert(fixture.checkout.clone(), status);
+                app.files_panel
+                    .git_status_running
+                    .insert(fixture.checkout.clone());
+                cx.notify();
+            });
+            for stacked in [false, true] {
+                window.render_frame(cx);
+                window.render_frame(cx);
+                let panel = window.find("inspector-panel").bounds();
+                let files = window.find("inspector-files").bounds();
+                let changes = window.find("inspector-changes").bounds();
+                let count = window.find("inspector-changes-count").bounds();
+                let find = window.find("inspector-find-files").bounds();
+                let dock = window.find("inspector-layout").bounds();
+                let hide = window.find("inspector-hide").bounds();
+                assert_eq!(files.size.height, px(24.));
+                assert!(files.left() >= panel.left() && files.right() <= changes.left());
+                assert!(count.left() >= changes.left() && count.right() <= changes.right());
+                assert!(changes.right() <= dock.left() && dock.right() <= hide.left());
+                assert!(hide.right() <= panel.right());
+                if stacked || width < 260. {
+                    assert!(find.left() >= changes.right() && find.right() <= dock.left());
+                } else {
+                    assert!(find.top() >= files.bottom());
+                    assert!(find.size.width >= panel.size.width - px(20.));
+                }
+                if !stacked {
+                    window.click("inspector-layout", cx);
+                }
+            }
+            window.click("inspector-changes", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("inspector-changes").selected(), Some(true));
+            assert!(window.try_find("inspector-find-files").is_none());
+            window.click("inspector-files", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("inspector-files").selected(), Some(true));
+        })
+        .unwrap();
+        close(&fixture, cx);
+    }
 }
 
 #[gpui_kit::test]

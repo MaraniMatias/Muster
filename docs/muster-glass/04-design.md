@@ -2,6 +2,10 @@
 
 [Guide](README.md) · [Material constraints](03-materials.md) · [Gallery](10-gallery.md)
 
+The [compact migration](13-compact-migration.md#p02--shared-compact-geometry)
+records the implemented panel geometry. It supersedes larger illustrative
+rows below; other dimensions remain proposals until tested.
+
 ## Visual hierarchy
 
 The terminal, code and document are the work. The title bar identifies context. The left column organizes sessions; the inspector explains the active checkout. Apply depth to those boundaries and to real overlays. A terminal line, tree row or diff hunk is not a floating card. Preserve compact density and the existing motion-off decision. No animated blur, pulsing badges, selection slides or new scrolling physics.

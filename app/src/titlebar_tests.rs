@@ -85,12 +85,48 @@ fn the_bar_draws_the_crumb_line_over_the_actions(cx: &mut TestAppContext) {
             "the crumb line belongs to the 32px bar"
         );
         assert!(
-            crumb.right() < settings.left() && settings.right() < action.left(),
+            action.right() < crumb.left() && crumb.right() < settings.left(),
             "the crumbs, Settings and panel action keep separate space: {crumb:?}, {settings:?}, {action:?}"
         );
     })
     .unwrap();
     dispose(&fixture, cx);
+}
+
+#[gpui_kit::test]
+fn a_long_document_path_preserves_the_drag_strip_and_panel_toggle(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    let path = format!("src/{}file.rs", "deep-directory/".repeat(20));
+    fixture.view.update(cx, |app, cx| {
+        app.document_pane.open_document = Some((
+            fixture.checkout.clone(),
+            crate::document::DocumentPreview::Text(muster_core::files::FilePreview {
+                path: path.clone(),
+                text: String::new(),
+            }),
+        ));
+        cx.notify();
+    });
+    for width in [900., 1139., 1140., 1440.] {
+        cx.update_window(fixture.handle, |_, window, cx| {
+            window.resize(gpui_kit::size(px(width), px(720.)));
+            window.bounds_changed(cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let toggle = window.find("toggle-panels").bounds();
+            let item = window.find("item-crumb");
+            let drag = window.find("titlebar-drag-space").bounds();
+            let commands = window.find("titlebar-commands").bounds();
+            assert_eq!(item.label(), Some(path.as_str()));
+            assert!(toggle.right() <= window.find("repo-crumb").bounds().left());
+            assert!(item.bounds().right() <= drag.left());
+            assert!(drag.size.width >= px(48.) && drag.right() <= commands.left());
+            assert!(commands.right() <= window.find("settings").bounds().left());
+            assert!(window.find("settings").bounds().right() <= window.viewport_size().width);
+        })
+        .unwrap();
+    }
+    close(&fixture, cx);
 }
 
 #[gpui_kit::test]
@@ -154,11 +190,13 @@ fn the_crumbs_say_what_the_sidebar_says(cx: &mut TestAppContext) {
     close(&git, cx);
 }
 
-/// The glyphs are the ones the sidebar gives the rows they name, and the workdir
-/// wears none: it is the name that is always there.
+/// Each level keeps its identity even when a long name is truncated.
 #[test]
 fn a_crumb_wears_the_glyph_of_the_row_it_names() {
-    assert_eq!(crumb_glyph(Crumb::Workdir, None), CrumbGlyph::None);
+    assert_eq!(
+        crumb_glyph(Crumb::Workdir, None),
+        CrumbGlyph::Named(IconName::Folder)
+    );
     assert_eq!(
         crumb_glyph(Crumb::Worktree, None),
         CrumbGlyph::Named(IconName::GitBranch)
@@ -330,6 +368,42 @@ fn explicit_terminal_selection_closes_file_document_and_keeps_terminal(cx: &mut 
         .terminals_state
         .terminals
         .contains_key(&session)));
+    dispose(&fixture, cx);
+}
+
+#[gpui_kit::test]
+fn a_document_crumb_can_return_to_the_retained_session(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    fixture.view.update(cx, |app, cx| {
+        app.document_pane.open_document = Some((
+            fixture.checkout.clone(),
+            crate::document::DocumentPreview::Text(muster_core::files::FilePreview {
+                path: "source.rs".into(),
+                text: "fn main() {}".into(),
+            }),
+        ));
+        cx.notify();
+    });
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("item-crumb", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("item-new-terminal").is_none());
+        window.click("crumb-menu-row-0", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    fixture.view.read_with(cx, |app, _| {
+        assert!(app.document_pane.open_document.is_none());
+        assert_eq!(
+            app.navigation.active_session.as_ref(),
+            fixture.sessions.first()
+        );
+    });
     dispose(&fixture, cx);
 }
 
@@ -678,7 +752,7 @@ fn a_long_name_gives_up_segments_and_keeps_saying_what_it_names(cx: &mut TestApp
         let settings = window.find("settings").bounds();
         let action = window.find("toggle-panels").bounds();
         assert!(
-            crumb.bounds().right() < settings.left() && settings.right() < action.left(),
+            action.right() < crumb.bounds().left() && crumb.bounds().right() < settings.left(),
             "the crumbs, Settings and panel action keep separate space: {:?}, {settings:?}, {action:?}",
             crumb.bounds()
         );

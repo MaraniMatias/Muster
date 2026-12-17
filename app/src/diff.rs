@@ -165,6 +165,16 @@ impl TerminalWindow {
             .unwrap_or_else(|| "base".to_owned())
     }
 
+    /// The closed chooser needs only the active label, not every local branch.
+    pub(crate) fn diff_origin_label(&self, checkout: &str, origin: &DiffOrigin) -> String {
+        match origin {
+            DiffOrigin::DefaultBranch => self.default_branch_name(checkout),
+            DiffOrigin::Staged => "Staged".into(),
+            DiffOrigin::WorkingTree => "On disk".into(),
+            DiffOrigin::Branch(name) => name.clone(),
+        }
+    }
+
     /// The origins the change set can be measured from, in the words the chooser
     /// offers them.
     ///
@@ -186,11 +196,13 @@ impl TerminalWindow {
             },
             DiffOriginChoice {
                 origin: DiffOrigin::Staged,
-                label: "Staged".into(),
+                label: self.diff_origin_label(checkout, &DiffOrigin::Staged).into(),
             },
             DiffOriginChoice {
                 origin: DiffOrigin::WorkingTree,
-                label: "On disk".into(),
+                label: self
+                    .diff_origin_label(checkout, &DiffOrigin::WorkingTree)
+                    .into(),
             },
         ];
         let default = repo.and_then(|repo| repo.default_branch.as_deref());

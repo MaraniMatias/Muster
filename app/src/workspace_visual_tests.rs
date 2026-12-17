@@ -85,9 +85,11 @@ fn workspace(material: Material, narrow: bool, cx: &mut Context<TerminalWindow>)
     }
     // Coalesce the document's refresh request into a synthetic pending read.
     app.files_panel.git_status_running.insert(id.clone());
-    app.files_panel
-        .git_status
-        .insert(id.clone(), status_of(&[(file, "M"), ("README.md", "A")]));
+    let mut status = status_of(&[(file, "M"), ("README.md", "A")]);
+    status.files[0].additions = Some(36);
+    status.files[0].deletions = Some(8);
+    status.files[1].additions = Some(6);
+    app.files_panel.git_status.insert(id.clone(), status);
     app.review.notes.insert(
         id.clone(),
         vec![ReviewNote {
@@ -230,6 +232,9 @@ fn gallery(
     .unwrap();
     capture(cx, "focus");
     cx.update_window(handle, |_, window, cx| {
+        let toggle = window.find("toggle-panels").bounds();
+        let repo = window.find("repo-crumb").bounds();
+        assert!(repo.left() >= toggle.right() && repo.left() - toggle.right() <= px(12.));
         assert!(window.try_find("navigation-panel").is_none());
         assert!(window.try_find("inspector-panel").is_none());
         window.click("toggle-panels", cx);
@@ -412,23 +417,29 @@ fn capture_workspace_surfaces() {
                 // The tab label and its hit target must stay together even
                 // when the inspector moves from the right edge to the left.
                 cx.update_window(handle, |_, window, cx| {
-                    let accent = crate::theme::Roles::of(cx).accent.to_rgb();
+                    let drag = window.find("titlebar-drag-space").bounds();
+                    assert!(drag.size.width >= px(48.));
+                    if width == 1440 {
+                        let sidebar = window.find("navigation-panel").bounds();
+                        let path = window.find("repo-crumb").bounds();
+                        assert!((path.left() - sidebar.right()).as_f32().abs() <= 13.);
+                    }
+                    let fill = crate::theme::Roles::of(cx).selected.to_rgb();
                     for (tab, active) in [
                         ("inspector-files", state == "files"),
                         ("inspector-changes", state != "files"),
                     ] {
                         let bounds = window.find(tab).bounds();
-                        let x = bounds.center().x.as_f32() as u32;
-                        let y = bounds.bottom().as_f32() as u32;
-                        let marked = (y - 5..=y).any(|row| {
-                            let [r, g, b, _] = pixel(x, row);
-                            [r, g, b]
-                                .into_iter()
-                                .zip([accent.r, accent.g, accent.b])
-                                .all(|(value, expected)| {
-                                    (f32::from(value) - expected * 255.).abs() < 2.
-                                })
-                        });
+                        let button = window.find(tab);
+                        assert_eq!(button.selected(), Some(active));
+                        assert_eq!(bounds.size.height, px(24.));
+                        let [r, g, b, _] = pixel(
+                            bounds.left().as_f32() as u32 + 5,
+                            bounds.top().as_f32() as u32 + 3,
+                        );
+                        let marked = [r, g, b].into_iter().zip([fill.r, fill.g, fill.b]).all(
+                            |(value, expected)| (f32::from(value) - expected * 255.).abs() < 2.,
+                        );
                         assert_eq!(marked, active, "{tab} at {bounds:?}: {state}");
                     }
                 })

@@ -48,6 +48,16 @@ blurred backdrop behind the terminal canvas, source editor and code diff.
 It never attenuates text, explicit terminal colors, selections or controls.
 Empty states, menus, rendered documents and tables keep solid backgrounds.
 
+The 32 px title bar keeps Toggle panels immediately after the platform's
+leading inset. The DEV badge stays beside that control. A folder, branch
+and active item form the path; the final label is the current file,
+terminal or comparison origin. Crumbs keep their full accessible names
+and tooltips. Closing a menu stops preparing its rows. On wide Macs the
+path starts near the work area, capped to leave room for long names.
+Focus mode brings it back beside Toggle panels. Commands and Settings
+stay on the right with at least 48 px of free drag space before them.
+Below 1140 px Commands keeps its icon, tooltip and shortcut.
+
 Use the toolkit's semantic button variants consistently: default for ordinary
 actions, primary only for the commit action in a decision area, danger for
 irreversible/destructive actions, and ghost/text for quiet toolbar or inline
@@ -107,7 +117,9 @@ floor rather than the number that was written down.
 The title bar's Commands button opens the same palette as Cmd+Shift+P
 (Ctrl+Shift+P on Linux). At compact widths the search icon keeps its tooltip
 and accessible name. In the Files tab, the search button opens Find files
-directly when the current checkout is eligible. Both buttons respect the
+directly when the current checkout is eligible. At side widths of 260 px or
+more the action shows its label; in narrower and stacked layouts it uses a
+named magnifier to keep room for files. Both buttons respect the
 same modal and editing exclusions as command shortcuts.
 
 The scrollable Workspaces header and the pinned Open directory footer
@@ -507,7 +519,9 @@ Three rules the tree depends on, each pinned by a test:
 Changes also lists saved review notes for the active checkout, including
 outdated ones. The header counts saved notes and those included by the
 current outdated-note policy, not delivery confirmations. The active Files
-or Changes tab has a short underline inside its hit target. A stacked
+or Changes segment has a filled 24 px selection. Counts above 999 show
+as 999+ with the exact count in the tooltip. Changes rows keep the file
+icon, Git marker and available line counts on a single 26 px line. A stacked
 column keeps at least 120 px for each panel, including when restoring a
 split in a smaller window. Collapse the list to give changed files more
 room. Reopening it scrolls the notes into view when the panel is short.

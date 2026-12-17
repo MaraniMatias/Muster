@@ -51,6 +51,18 @@ use gpui_kit::component::highlighter::{HighlightTheme, HighlightThemeStyle, Lang
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{px, rgb, rgba, App, Hsla};
 
+/// Logical pixels shared by navigation paint, hit targets and scroll math.
+/// Terminal cells, editor line heights and table records use their own metrics.
+pub(crate) mod compact {
+    pub const ROW_HEIGHT: f32 = 26.;
+    pub const HEADER_HEIGHT: f32 = 32.;
+    pub const CONTROL_HEIGHT: f32 = 24.;
+    pub const CONTROL_RADIUS: f32 = 4.;
+    pub const ROW_TEXT_PX: f32 = 13.;
+    pub const ICON: f32 = 14.;
+    pub const INSET: f32 = 8.;
+}
+
 const GLASS_TINT: u32 = 0x090f1fd1;
 const TEXT_DISABLED: u32 = 0x565b67;
 const BORDER_STRONG: u32 = 0x3a404c;
@@ -616,7 +628,7 @@ pub fn install_palette(cx: &mut App, editor_font_size: f32) {
         // Giving `radius` the control number keeps a menu, a field and a
         // button on one scale instead of two, and it is what lets them wear
         // the same corner without a call site naming it.
-        theme.radius = px(4.);
+        theme.radius = px(compact::CONTROL_RADIUS);
         theme.radius_lg = px(8.);
         // The toolkit paints a focused control with a 3px ring *outside* its
         // border. This window's rows clip their content — a name is cut with

@@ -23,12 +23,23 @@ use crate::{
     command_palette::PaletteAction,
     document::{raster_image_from_bytes, DocumentPreview},
     file_icons,
-    theme::Roles,
+    theme::{
+        compact::{
+            CONTROL_HEIGHT, CONTROL_RADIUS, HEADER_HEIGHT, ICON, INSET, ROW_HEIGHT, ROW_TEXT_PX,
+        },
+        Roles,
+    },
     tooltip::RestingTooltip,
 };
 
-/// The size the panel's own rows draw their names at.
-const ROW_TEXT_PX: f32 = 13.;
+const TREE_STEP: f32 = 14.;
+const FOLD_SLOT: f32 = 16.;
+const TREE_GAP: f32 = 7.;
+
+fn tree_inset(depth: usize) -> f32 {
+    INSET + depth as f32 * TREE_STEP
+}
+
 /// The size a Git status letter is drawn at, which is its own column's size.
 const STATUS_TEXT_PX: f32 = 10.;
 
@@ -80,7 +91,7 @@ fn row_chrome(
     // Every row is a fixed height, and a flex column will otherwise shrink them to
     // fit: the tree then scrolls by less than it claims and the last rows are
     // unreachable. The height has to be the row's own.
-    let row = row.flex_none().rounded(px(4.));
+    let row = row.flex_none().rounded(px(CONTROL_RADIUS));
     row.hover(|style| style.bg(roles.row_hover(selected)).text_color(roles.text))
         .when(selected, |row| {
             row.bg(roles.row_rest(true)).text_color(roles.text)
@@ -104,17 +115,18 @@ fn row_width(
     additions: Option<u64>,
     deletions: Option<u64>,
 ) -> f32 {
-    let mut width = 8. + depth as f32 * 14. + 16. + 7. + 14. + 7.;
+    let mut width = tree_inset(depth) + FOLD_SLOT + ICON + 2. * TREE_GAP;
     width += measured_width(widths, window, name, ROW_TEXT_PX);
     if !status.is_empty() {
-        width += 7. + measured_width(widths, window, status, STATUS_TEXT_PX);
+        width += TREE_GAP + measured_width(widths, window, status, STATUS_TEXT_PX);
     }
     for (sign, count) in [('+', additions), ('-', deletions)] {
         if let Some(count) = count {
-            width += 7. + measured_width(widths, window, &format!("{sign}{count}"), ROW_TEXT_PX);
+            width +=
+                TREE_GAP + measured_width(widths, window, &format!("{sign}{count}"), ROW_TEXT_PX);
         }
     }
-    width + 8.
+    width + INSET
 }
 
 /// A folder's state, drawn as a row of the tree.
@@ -140,10 +152,10 @@ fn note_row(
             .flex()
             .items_center()
             .min_w(width)
-            .gap(px(7.))
-            .h(px(26.))
-            .pl(px(8. + depth as f32 * 14.))
-            .pr(px(8.))
+            .gap(px(TREE_GAP))
+            .h(px(ROW_HEIGHT))
+            .pl(px(tree_inset(depth)))
+            .pr(px(INSET))
             .child(
                 div()
                     .id(format!("file-note-{path}-text"))
@@ -232,9 +244,8 @@ fn fold_control(
         .cursor_default()
         .absolute()
         .left(left)
-        .top(px((ROW_HEIGHT - 16.) / 2.))
-        .w(px(16.))
-        .h(px(16.))
+        .top(px((ROW_HEIGHT - FOLD_SLOT) / 2.))
+        .size(px(FOLD_SLOT))
         .p_0()
         .aria_expanded(true)
         .accessibility_label(label)
@@ -245,13 +256,11 @@ fn fold_control(
         .into_any_element()
 }
 
-/// One tab of the inspector's strip.
-///
-/// Keep the active mark inside the tab. A negative margin put the
-/// underline behind the strip's divider on Metal.
+/// A static label and optional count over one toolkit button's hit area.
+/// The filled selection does not depend on hover or keyboard focus.
 fn inspector_tab(
     id: &'static str,
-    label: String,
+    label: &'static str,
     count: usize,
     selected: bool,
     roles: Roles,
@@ -260,59 +269,53 @@ fn inspector_tab(
     div()
         .group(id)
         .relative()
+        .flex_1()
+        .min_w(px(if count > 0 { 78. } else { 40. }))
+        .h(px(CONTROL_HEIGHT))
         .child(
             div()
                 .id(format!("{id}-label"))
                 .test_support()
+                .size_full()
                 .flex()
                 .items_center()
-                .gap_1()
-                .px_1()
-                .py(px(7.))
+                .justify_center()
+                .gap(px(3.))
+                .rounded(px(CONTROL_RADIUS))
                 .text_size(px(11.))
-                .text_color(if selected {
-                    roles.text
-                } else {
-                    roles.text_muted
+                .text_color(roles.text_muted)
+                .when(selected, |tab| {
+                    tab.bg(roles.selected)
+                        .text_color(roles.text)
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                 })
-                .group_hover(id, |style| style.text_color(roles.text))
+                .when(!selected, |tab| {
+                    tab.group_hover(id, |style| style.bg(roles.hover).text_color(roles.text))
+                })
                 .group_active(id, |style| style.bg(roles.pressed).text_color(roles.text))
-                .child(label.clone())
+                .child(label)
                 .when(count > 0, |tab| {
                     tab.child(
                         div()
                             .id(format!("{id}-count"))
                             .test_support()
                             .text_size(px(10.))
-                            .text_color(roles.text_muted)
-                            .group_active(id, |style| style.text_color(roles.text))
-                            .child(count.to_string()),
+                            .child(if count > 999 {
+                                "999+".to_owned()
+                            } else {
+                                count.to_string()
+                            }),
                     )
                 }),
         )
-        .when(selected, |tab| {
-            tab.child(
-                div()
-                    .absolute()
-                    .bottom(px(1.))
-                    .left_1()
-                    .right_1()
-                    .h(px(2.))
-                    .rounded(px(1.))
-                    .bg(roles.accent),
-            )
-        })
-        .child(
-            Button::new(id)
-                .text()
-                .cursor_default()
-                .absolute()
-                .inset_0()
-                .p_0()
-                .aria_selected(selected)
-                .accessibility_label(label)
-                .on_click(on_click),
-        )
+        .child(row_control(
+            id,
+            label.to_owned(),
+            (count > 0).then(|| format!("{label}: {count}")),
+            selected,
+            None,
+            on_click,
+        ))
         .into_any_element()
 }
 
@@ -469,12 +472,6 @@ fn status_of(index: Option<&StatusIndex>, path: &str) -> FileStatus {
         .unwrap_or_default()
 }
 
-/// How tall one row of the tree is.
-///
-/// Legacy names this `TREE_ROW_HEIGHT` and builds the whole tree's geometry on it,
-/// so the folder stack divides by it too.
-const ROW_HEIGHT: f32 = 26.;
-
 /// The folders open above the first row on screen, oldest first.
 ///
 /// This is Legacy's rule with its arithmetic intact. The stack is drawn over the rows it
@@ -581,7 +578,7 @@ fn sticky_row(
     let name = ancestor.name.clone();
     let depth = ancestor.depth;
     let index = ancestor.index;
-    let indent = px(8. + depth as f32 * 14.);
+    let indent = px(tree_inset(depth));
     let reveal = weak.clone();
     let fold_checkout = checkout.to_owned();
     row_chrome(
@@ -590,22 +587,21 @@ fn sticky_row(
             .flex()
             .items_center()
             .min_w(width)
-            .gap(px(7.))
+            .gap(px(TREE_GAP))
             .h(px(ROW_HEIGHT))
             .pl(indent)
-            .pr(px(8.))
+            .pr(px(INSET))
             .child(
                 div()
                     .flex_shrink_0()
-                    .w(px(16.))
-                    .h(px(16.))
+                    .size(px(FOLD_SLOT))
                     .child(Icon::new(IconName::ChevronDown)),
             )
             .child(file_icons::element(
                 format!("file-stack-icon-{path}"),
                 &name,
                 true,
-                px(14.),
+                px(ICON),
                 &roles,
             ))
             .child(
@@ -1405,15 +1401,33 @@ impl TerminalWindow {
         roles: Roles,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
+        let width = match layout {
+            PanelLayout::Side => self
+                .frame
+                .resize
+                .read(cx)
+                .sizes()
+                .get(2)
+                .map_or(self.navigation.panel_width, |width| width.as_f32()),
+            PanelLayout::Below => self
+                .frame
+                .merged_resize
+                .read(cx)
+                .sizes()
+                .first()
+                .map_or(self.navigation.sidebar_width, |width| width.as_f32()),
+        };
         let mut tabs = div()
             .flex()
-            .flex_none()
+            .flex_1()
+            .min_w_0()
             .items_center()
-            .border_b_1()
-            .border_color(roles.border);
+            .p(px(2.))
+            .rounded(px(CONTROL_RADIUS + 2.))
+            .bg(roles.surface_base.opacity(0.65));
         tabs = tabs.child(inspector_tab(
             "inspector-files",
-            "Files".to_owned(),
+            "Files",
             0,
             files_tab,
             roles,
@@ -1432,7 +1446,7 @@ impl TerminalWindow {
                 .unwrap_or(0);
             tabs = tabs.child(inspector_tab(
                 "inspector-changes",
-                "Changes".to_owned(),
+                "Changes",
                 count,
                 !files_tab,
                 roles,
@@ -1457,27 +1471,20 @@ impl TerminalWindow {
             ),
         };
         let hide_label = "Hide Files and Changes";
-        tabs = tabs
-            .child(div().flex_1().min_w_0())
-            .when(
-                files_tab && PaletteAction::FindFiles.target(self).is_some(),
-                |tabs| {
-                    tabs.child(
-                        Button::new("inspector-find-files")
-                            .ghost()
-                            .xsmall()
-                            .compact()
-                            .icon(IconName::Search)
-                            .accessibility_label("Find files")
-                            .resting_tooltip("Find files…")
-                            .on_click(cx.listener(|app, _, window, cx| {
-                                if app.commands_available(window, cx) {
-                                    PaletteAction::FindFiles.run_shortcut(app, window, cx);
-                                }
-                            })),
-                    )
-                },
-            )
+        let can_find = files_tab && PaletteAction::FindFiles.target(self).is_some();
+        // The narrow and stacked layouts keep all actions on the strip.
+        let labeled = width >= 260. && layout == PanelLayout::Side;
+        let header = div()
+            .flex()
+            .flex_none()
+            .h(px(HEADER_HEIGHT))
+            .items_center()
+            .px(px(6.))
+            .gap(px(2.))
+            .child(tabs)
+            .when(can_find && !labeled, |row| {
+                row.child(Self::find_files_button(false, cx))
+            })
             .child(
                 Button::new("inspector-layout")
                     .ghost()
@@ -1498,7 +1505,58 @@ impl TerminalWindow {
                     .resting_tooltip(hide_label)
                     .on_click(cx.listener(|app, _, window, cx| app.hide_files_panel(window, cx))),
             );
-        tabs
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .border_b_1()
+            .border_color(roles.border)
+            .child(header)
+            .when(can_find && labeled, |strip| {
+                strip.child(
+                    div()
+                        .flex()
+                        .px(px(INSET))
+                        .pt(px(2.))
+                        .pb(px(6.))
+                        .child(Self::find_files_button(true, cx)),
+                )
+            })
+    }
+
+    fn find_files_button(labeled: bool, cx: &mut Context<Self>) -> Button {
+        Button::new("inspector-find-files")
+            .ghost()
+            .xsmall()
+            .compact()
+            .when(!labeled, |button| button.icon(IconName::Search))
+            .when(labeled, |button| {
+                let roles = Roles::of(cx);
+                button
+                    .w_full()
+                    .h(px(CONTROL_HEIGHT))
+                    .border_1()
+                    .border_color(roles.border_strong)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .w_full()
+                            .gap(px(TREE_GAP))
+                            .px(px(INSET))
+                            .text_size(px(12.))
+                            .text_color(roles.text_muted)
+                            .child(Icon::new(IconName::Search).size(px(ICON)))
+                            .child("Find files…"),
+                    )
+            })
+            .accessibility_label("Find files")
+            .resting_tooltip("Find files…")
+            .on_click(cx.listener(|app, _, window, cx| {
+                if app.commands_available(window, cx) {
+                    PaletteAction::FindFiles.run_shortcut(app, window, cx);
+                }
+            }))
     }
 
     fn all_changes_row(
@@ -1520,16 +1578,19 @@ impl TerminalWindow {
                 .flex()
                 .items_center()
                 .relative()
-                .h(px(26.))
-                .gap(px(7.))
-                .px(px(8.))
-                .text_color(if all_selected {
-                    roles.text
-                } else {
-                    roles.text_muted
-                })
-                .child(Icon::new(IconName::SquareArrowOutUpRight).size(px(14.)))
-                .child("All changes")
+                .h(px(ROW_HEIGHT))
+                .gap(px(TREE_GAP))
+                .px(px(INSET))
+                .text_color(roles.text)
+                .child(Icon::new(IconName::SquareArrowOutUpRight).size(px(ICON)))
+                .child(div().flex_1().min_w_0().truncate().child("All changes"))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(roles.text_muted)
+                        .text_size(px(11.))
+                        .child(crate::app::ALL_CHANGES_HINT),
+                )
                 .child(row_control(
                     "all-changes",
                     "All changes".to_owned(),
@@ -1591,8 +1652,9 @@ impl TerminalWindow {
                         .flex()
                         .items_center()
                         .w_full()
-                        .h(px(26.))
-                        .px(px(8.))
+                        .h(px(ROW_HEIGHT))
+                        .px(px(INSET))
+                        .text_size(px(11.))
                         .text_color(roles.text_muted)
                         .child(div().flex_1().min_w_0().truncate().child(directory.clone()))
                         .into_any_element(),
@@ -1617,16 +1679,31 @@ impl TerminalWindow {
                                 .items_center()
                                 .relative()
                                 .w_full()
-                                .h(px(26.))
+                                .h(px(ROW_HEIGHT))
                                 .gap(px(7.))
-                                // One level in from the heading
-                                // above it: the panel's own 8px
-                                // and the step the file tree
-                                // indents by, so a change row and
-                                // a file row sit at one depth.
-                                .pl(px(22.))
-                                .pr(px(8.))
-                                .child(status_chip(&path, &change_marker(&file.status), roles))
+                                // Keep the marker at x=22 and leave the
+                                // filename its original width at 200 px.
+                                .pl(px(4.))
+                                .pr(px(INSET))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .flex_none()
+                                        .gap(px(4.))
+                                        .child(file_icons::element(
+                                            format!("change-icon-{path}"),
+                                            &name,
+                                            false,
+                                            px(ICON),
+                                            &roles,
+                                        ))
+                                        .child(status_chip(
+                                            &path,
+                                            &change_marker(&file.status),
+                                            roles,
+                                        )),
+                                )
                                 .child(
                                     div()
                                         .id(format!("change-name-{path}"))
@@ -2003,10 +2080,10 @@ impl TerminalWindow {
                 .items_center()
                 .relative()
                 .min_w(px(prepared.widest))
-                .h(px(26.))
-                .gap(px(7.))
-                .pl(px(8. + depth as f32 * 14.))
-                .pr(px(8.))
+                .h(px(ROW_HEIGHT))
+                .gap(px(TREE_GAP))
+                .pl(px(tree_inset(depth)))
+                .pr(px(INSET))
                 // The fold's slot, held at its width on a file so
                 // a folder's glyph and a file's icon land on one
                 // column and a name does not move under the
@@ -2016,8 +2093,7 @@ impl TerminalWindow {
                         .id(format!("file-slot-{path}"))
                         .test_support()
                         .flex_shrink_0()
-                        .w(px(16.))
-                        .h(px(16.))
+                        .size(px(FOLD_SLOT))
                         .when(directory && !empty, |slot| {
                             slot.child(Icon::new(if open {
                                 IconName::ChevronDown
@@ -2030,7 +2106,7 @@ impl TerminalWindow {
                     format!("file-icon-{path}"),
                     &entry.name,
                     directory,
-                    px(14.),
+                    px(ICON),
                     &roles,
                 ))
                 .child(
