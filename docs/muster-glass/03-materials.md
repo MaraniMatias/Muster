@@ -41,7 +41,7 @@ Use a single test window in the [lab](00-isolation.md). Test the baseline, opaqu
 
 ### Standalone A/B probe
 
-[glass_lab](../../app/examples/glass_lab.rs) is an example target, not an option in Muster. It uses the component plugin and the same window geometry defaults, fonts and palette, with a per-instance transparent Base root from the first render. Its center is an opaque sample, not a running terminal. It never constructs TerminalWindow or loads user preferences. The optional `--smoke` mode checks macOS display restrictions before requesting blur. It advances through three frames, reports size, scale and visibility, then quits. Linux stays Graphite. A successful round trip is not evidence of the compositor's visual output.
+[glass_lab](../../app/examples/glass_lab.rs) is an example target, not an option in Muster. It uses the component plugin and the same window geometry defaults, fonts and palette, with a transparent Base root only on macOS, like the workspace. Its center is an opaque sample, not a running terminal. It never constructs TerminalWindow or loads user preferences. The optional `--smoke` mode checks macOS display restrictions before requesting blur. It advances through three frames, reports size, scale and visibility, then quits. Linux stays Graphite. A successful round trip is not evidence of the compositor's visual output.
 
 From the isolated lab worktree:
 
@@ -49,9 +49,20 @@ From the isolated lab worktree:
 rustup run 1.100.1 cargo test --locked -p muster --example glass_lab --target-dir target/glass-lab
 rustup run 1.100.1 cargo build --locked -p muster --example glass_lab --target-dir target/glass-lab
 target/glass-lab/debug/examples/glass_lab
+# Bounded frame check; keep the probe window visible on an awake display.
+target/glass-lab/debug/examples/glass_lab --smoke
 ```
 
+The eight-second deadline includes waiting for a visible window. A hidden
+window can receive one startup draw without further display ticks. The
+automated check now starts once, on first visibility. No visible window,
+an incomplete frame sequence and an early close all fail the check. Do
+not record them as a successful fallback or a visual comparison.
+
 Start with a synthetic backdrop. Graphite should be independent of the backdrop. On macOS only, with transparency allowed, choose **Test native blur**. The title confirms a request, not its success. Drag over contrasting regions, then select **Restore Graphite**. Compare the same screen position. Capture whether the shell is blurred, unchanged or merely translucent, whether detail leaks through the center, and whether restoration leaves artifacts. If system accessibility requires solid surfaces, stay in Graphite. Linux exposes only the opaque sample. Close the window to quit. Passing the synthetic contrast check does not establish the native result.
+
+For Linux, [verify both connections](11-validation.md#linux-native-checks).
+The probe checks GPUI's active connection, not just an environment variable.
 
 ### Failure policy
 

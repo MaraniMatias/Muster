@@ -1,6 +1,6 @@
 # Muster Glass · implementation guide
 
-**Planning baseline:** Muster 1.10.1, `87c881e177e85e37db0cefb593594dac228cd664`. **Branch:** `feat/muster-glass`. No UI change, platform test, release or data conversion accompanies this guide.
+**macOS: candidate for daily testing.** The application is at `ee1ef12` on `feat/muster-glass`, based on Muster 1.10.1 (`87c881e`). This is a local assessment, not a release. [Current evidence and limits](12-decisions.md#macos-candidate) · [Linux desktop checks still required](11-validation.md#linux-native-checks).
 
 Optimize the everyday loop: watch Pi in one worktree, edit in Neovim in another, review the changes, then take a Markdown review back to Pi. A person should be able to see who needs attention, where input will go and which checkout a review belongs to without opening a menu. Prioritize macOS. Keep the same actions and information on Linux with opaque Graphite panels.
 
@@ -9,7 +9,7 @@ Optimize the everyday loop: watch Pi in one worktree, edit in Neovim in another,
 ## Start here
 
 1. Read [isolation and baseline](00-isolation.md) before launching **any** binary. Switching Git directories alone does not isolate the user profile.
-2. Pick the first unblocked slice in the [roadmap](01-roadmap.md). Start with **G00**. Do not implement the gallery from top to bottom.
+2. Use the [roadmap](01-roadmap.md) for the original scope. Resume at G10 for the remaining native checks. The gallery illustrates design targets, not validation results.
 3. Read the relevant rows below, the existing [product contract](../product.md), [engineering rules](../rules.md), [decisions](../decisions.md) and [repository instructions](../../AGENTS.md). Recheck code at the current revision.
 4. Resolve that slice's gates and run its [acceptance cases](11-validation.md). Add a short record using [the handoff template](12-decisions.md). Update existing product docs with actual shipped behavior in the implementation change, not before.
 
@@ -32,7 +32,7 @@ Optimize the everyday loop: watch Pi in one worktree, edit in Neovim in another,
 - **Keep** means existing behavior to preserve and test. **Target** means a proposed branch change. **Gate** means stop the affected change until the stated evidence or approval exists. A target is not proof of toolkit support.
 - If an image and a rule disagree, follow the rule. If a target conflicts with a current contract, use the [decision register](12-decisions.md). Keep the existing behavior until the change is approved. No screenshot grants permission to remove a control, change a shortcut, bypass a prompt or change a stored shape.
 - “Glass” means a dark, system-blurred surface with independently adjustable terminal, editor and diff backgrounds. It does not promise Apple's Liquid Glass framework. “Graphite” is the complete solid treatment, including on Macs with transparency reduced. Neither requires changing what a terminal program draws.
-- “Focus” names the existing panels-hidden arrangement, not a second layout model. “Sessions” is a proposed search over live terminals, not Pi conversation history. “Review” means pending Muster annotations, not a Pi API integration.
+- “Focus” names the existing panels-hidden arrangement, not a second layout model. “Sessions” searches live terminals, not Pi conversation history. “Review” means pending Muster annotations, not a Pi API integration.
 - Out of scope: a new editor, Neovim plugins or RPC, a replacement VT parser, text scraping, agent orchestration, direct send to Pi, background polling, automatic Git changes, a new persistence architecture, Windows redesign and packaging changes. Keep existing OpenCode support.
 
 ## Expected end state

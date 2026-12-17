@@ -2,7 +2,28 @@
 
 [Guide](README.md) · [Slices](01-roadmap.md) · [Acceptance cases](11-validation.md)
 
-## Agreed direction, not an implementation approval
+## macOS candidate
+
+**Decision: use `ee1ef12` for local daily testing on Apple silicon.** The
+application and dependencies are unchanged from this commit. The latest
+lab diagnostics and this guide are worktree changes. Linux validation is
+independent and still open. No version bump, integration or publication.
+
+| Check | Result and scope |
+| --- | --- |
+| Release-profile verification | Rust 1.100.1: 994 regular workspace tests, all seven opt-in tests and three example tests passed. Formatting and workspace Clippy passed. Script tests: 49 passed, two skipped. |
+| macOS window | User saw Glass working with Pi and Neovim. The visibility-aware probe returned stable and visible at 1×; an earlier run passed at 2×. |
+| Local package | Strict signature verification passed. The bundle and standalone release binary have the same arm64 Mach-O UUID. This does not verify a packaged launch, notification delivery or distribution signing. |
+| Locked dependencies | OSV checked 911 versions. Seven informational advisories: instant, paste, rustls-pemfile, ttf-parser, zbus_names, zvariant_derive and zvariant. No exceptions applied. |
+| Linux | Both backends are in the locked graph. Neither desktop ran on this host. Follow the [native checklist](11-validation.md#linux-native-checks) and record each session separately. |
+
+For the next macOS pass, use an [isolated profile](00-isolation.md).
+Check the packaged app, live Reduce Transparency and Increase Contrast
+changes, keyboard-only navigation and full-screen transitions between
+displays. The historical records below describe earlier builds; the
+[product contract](../product.md) describes implemented behavior.
+
+## Original decision gates
 
 Keep a terminal-first desktop app. Prioritize macOS with a dark blurred shell when safe; deliver a complete, flat Linux treatment. Keep the work backgrounds configurable and preserve user-owned Pi and Neovim visuals. The worktree isolates source changes. No integration, release or real-data experiment has been approved. All decisions below are **open** unless marked otherwise by a later record.
 
@@ -134,6 +155,18 @@ rustup run 1.100.1 cargo test --locked --release -p muster --lib --target-dir ta
 - Offscreen 1440 × 884: 40 toggle/layout samples per material, p95 13.98 ms Glass and 13.53 ms Graphite. The separate native `glass_lab --smoke` did not finish its frames in this run, unlike the earlier native check. The probe now reports a failure instead of waiting indefinitely. Repeat on a visible desktop.
 - Local macOS bundle built from the release executable. Ad hoc code signature, package metadata, executable and icon verified. No install, launch of the packaged workspace, notification delivery test, signing for distribution or publication.
 - Rust audit checked 911 locked package versions. Five informational advisories: instant, paste, rustls-pemfile, ttf-parser and zbus_names. Script tests: 49 passed, two skipped. Linux runtime still unavailable. Keep the worktree separate until native checks are complete.
+
+## G10 · Native window diagnostic on ee1ef12 plus local probe changes
+
+- The previous smoke probe stalled after the first callback with GPUI reporting Hidden. The revised probe never observed a visible window before its deadline on this host. The simulated hidden-to-visible and initially-visible sequences passed, as did the contrast test. No new native visual result.
+- Local ad hoc signature verification passed for the existing macOS bundle. Packaging script tests: 21 passed, two skipped, including a passing macOS disk image and installer fixture. The actual packaged workspace was not launched. The Linux daemon was unreachable.
+- To close the display check, run the [probe](03-materials.md#standalone-ab-probe) on an awake desktop. Verify the reported size, scale, visibility and material, then inspect the actual backdrop separately.
+
+## G10 · Native macOS result and Linux preflight on ee1ef12 plus local changes
+
+- User-reported macOS run of the visibility-aware lab: PID 45878, Graphite → Glass → Graphite, 1280 × 801, scale 1, stable and visible. This closes the earlier hidden-window retry for that build. The earlier 2× observation was a separate run. Neither proves live accessibility notification delivery.
+- The locked Linux x86_64 dependency graph enables both X11 and Wayland. Only the macOS Rust target was installed and neither local Docker socket was reachable. No Linux build, window or keyboard pass is claimed. Use [A12](11-validation.md#linux-native-checks) on the actual desktops.
+- At this check `main` was an ancestor of `feat/muster-glass` (0 commits unique to main, 1 unique to the feature). This is not an integration: the follow-up changes remain local.
 
 ## Handoff template
 

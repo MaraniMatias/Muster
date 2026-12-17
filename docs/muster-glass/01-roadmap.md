@@ -2,7 +2,7 @@
 
 [Guide](README.md) · [Architecture](02-architecture.md) · [Acceptance suite](11-validation.md)
 
-Each row is a separately reviewable change, not a commitment to ship. Record status in the [handoff](12-decisions.md). All implementation rows start **not started**. Each slice includes its own tests, relevant contract updates and both a happy path and a failure path. Do not bundle toolkit changes with UX changes.
+Each row is a separately reviewable change, not a commitment to ship. Record status in the [handoff](12-decisions.md). This is the original sequence. See the [macOS candidate assessment](12-decisions.md#macos-candidate) for the current G10 decision and remaining platform checks. Each slice includes its own tests, relevant contract updates and both a happy path and a failure path. Do not bundle toolkit changes with UX changes.
 
 ```text
 G00 baseline ── G01 Mac feasibility ──────────────────┐

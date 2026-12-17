@@ -57,7 +57,7 @@ Record branch, HEAD, candidate diff, compiler, binary path and PID. Open a lab-o
 
 ### A01 · Material and fallback (F5)
 
-Follow [G01](03-materials.md). Move the window across the test backdrops. Shell tint may change; glyph shapes, work area fill and central content must not show wallpaper. Toggle accessibility while running and before launch. Confirm solid fallback without losing the child. Compare a second window and a cold launch for unexpected transparency. Measure final contrast, not just tokens.
+Follow [G01](03-materials.md). Move the window across the test backdrops. The lab control stays solid. In Muster check the terminal, editor and diff separately at 90% and 100%: only their default canvas may show the blurred backdrop below 100%. Text, explicit cell colors and controls keep their own opacity. Toggle accessibility while running and before launch. Confirm solid fallback without losing the child. Compare a second window and a cold launch for unexpected transparency. Measure final contrast, not just tokens.
 
 ### A02 · Geometry (F1 + F5)
 
@@ -102,6 +102,32 @@ Compare the same build profile, hardware, scale, viewport, session count and inp
 ### A12 · Accessibility and platform parity (F5)
 
 Run keyboard-only and with available screen readers. Inspect names for close, disclosure, dock, note buttons, settings choices and picker results. Check selected-hover, focus-visible, disabled-primary, errors and high contrast. Keep system-owned Linux controls usable in both tiled and floating modes. No new animation. Check every essential action in opaque mode.
+
+## Linux native checks
+
+Use an isolated Linux desktop with an awake display. From the worktree,
+build the app and lab with the same locked graph. The example never opens a
+workspace or starts a shell.
+
+```sh
+rustup run 1.100.1 cargo build --locked --release -p muster --bin Muster --example glass_lab --target-dir target/glass-lab
+rustup run 1.100.1 cargo test --locked --release -p muster --example glass_lab --target-dir target/glass-lab
+# In a Wayland session:
+env -u DISPLAY target/glass-lab/release/examples/glass_lab --smoke=wayland
+# In an X11 session:
+env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET target/glass-lab/release/examples/glass_lab --smoke=x11
+```
+
+Require success, the matching GPUI backend, Graphite throughout and
+`stable=true, visible=true`. XWayland exercises the X11 client but does
+not count as a native X11 desktop run. Record the desktop, window manager,
+scale and whether the session is native, nested or virtual.
+
+Then run `target/glass-lab/release/Muster --dev /absolute/path/to/fixture`
+in each native session. Check floating, tiled and maximized controls,
+clipboard, Ctrl+C, focus restoration and the typed directory fallback.
+Request Glass in Preferences, restart, and verify the request is retained
+while the window stays solid. The Xvfb package check alone cannot pass A12.
 
 ## Reporting matrix
 
