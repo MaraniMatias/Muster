@@ -51,6 +51,7 @@ use gpui_kit::component::highlighter::{HighlightTheme, HighlightThemeStyle, Lang
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{px, rgb, rgba, App, Hsla};
 
+const GLASS_TINT: u32 = 0x090f1fd1;
 const TEXT_DISABLED: u32 = 0x565b67;
 const BORDER_STRONG: u32 = 0x3a404c;
 /// The edge a control wears: a field's border, an ordinary button's, and the
@@ -470,16 +471,25 @@ pub fn install(cx: &mut App) {
             }
         }
     });
+    install_palette(cx, crate::settings::preferences().editor.font_size as f32);
+}
+
+/// Install just the visual theme, without loading a user profile or registering grammars.
+pub fn install_palette(cx: &mut App, editor_font_size: f32) {
     Theme::change(ThemeMode::Dark, None, cx);
     Theme::update(cx, |theme| {
         let base: Hsla = rgb(0x16181d).into();
-        let panel = rgb(0x1c1f26).into();
+        // Graphite is the opaque shell shared by the title bar and both panels.
+        // Keep the work surface and syntax palette independent of the shell.
+        let panel = rgb(0x1e2229).into();
         let control = rgb(0x242830).into();
         let hover = rgb(0x2d323c).into();
         let pressed = rgb(0x363c48).into();
-        let selected = rgb(0x2c3b57).into();
-        let text = rgb(0xd7dae0).into();
-        let muted = rgb(0x8b909c).into();
+        // Distinct blue even over the lightest Glass backdrop; keep muted
+        // names and the focus ring readable on top of the selection.
+        let selected = rgb(0x29476f).into();
+        let text = rgb(0xf4f6fc).into();
+        let muted = rgb(0xb4bfce).into();
         let border = rgb(0x2c313b).into();
         let accent: Hsla = rgb(0x5b97ff).into();
         let accent_text = rgb(0x0d1626).into();
@@ -596,7 +606,7 @@ pub fn install(cx: &mut App) {
         // surfaces beside a terminal are set alike; the grid has its own, which
         // is the terminal's own preference.
         // `font_size` remains the toolkit's base UI scale.
-        theme.mono_font_size = px(crate::settings::preferences().editor.font_size as f32);
+        theme.mono_font_size = px(editor_font_size);
         // Two corner radii, in the two places the toolkit keeps them. The
         // toolkit reads `radius` for a control *and* for the small overlays it
         // draws itself — a menu, a popover, a picker's panel — and `radius_lg`
@@ -819,8 +829,9 @@ fn content_highlight_style(theme: &Theme) -> serde_json::Value {
         // so they are one surface: the base the chrome is painted on.
         "editor.background": installed(theme.background),
         "editor.foreground": token(CONTENT_TEXT),
-        // Legacy paints the gutter as the document it numbers rather than as
-        // a well of its own, which is what leaving the gutter unset asks for.
+        // The editor's parent already paints the requested surface. Leaving
+        // this unset would add an opaque strip under the line numbers.
+        "editor.gutter.background": "#00000000",
         "editor.line_number": token(CONTENT_TEXT_FAINT),
         "editor.active_line_number": token(CONTENT_TEXT),
         "editor.invisible": token(CONTENT_TEXT_FAINT),
@@ -906,6 +917,8 @@ pub struct Roles {
     // ---- surfaces -------------------------------------------------------
     /// The application background and the fill of a text field.
     pub surface_base: Hsla,
+    /// One layer per chrome surface, independent of the work area.
+    pub glass_tint: Hsla,
     pub content: Hsla,
     pub content_text: Hsla,
     /// The window's own base: the sidebar panel and the bar across the top.
@@ -972,6 +985,7 @@ impl Roles {
         let hover = theme.secondary_hover;
         Self {
             surface_base: theme.background,
+            glass_tint: rgba(GLASS_TINT).into(),
             content: theme
                 .highlight_theme
                 .style
@@ -1445,6 +1459,21 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[gpui_kit::test]
+    fn graphite_keeps_paths_readable_across_navigation_states(cx: &mut TestAppContext) {
+        let roles = dark(cx);
+        cx.read(|cx| assert_eq!(Theme::global(cx).title_bar, roles.surface));
+        assert_ne!(roles.surface, roles.content);
+        for surface in [
+            roles.surface,
+            roles.hover,
+            roles.selected,
+            roles.selected_hover,
+        ] {
+            assert!(contrast(roles.text_muted, surface) >= 4.5);
+        }
     }
 
     #[gpui_kit::test]

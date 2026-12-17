@@ -310,14 +310,14 @@ pub struct RoundStore {
 }
 
 impl RoundStore {
-    /// The store for this machine's `~/.muster`, beside the native workspace file.
+    /// The active profile's store, beside the native workspace file.
     pub fn open(home: &Path) -> Result<Self, DispatchError> {
         if !home.is_absolute() {
             return Err(DispatchError::Failed(
                 "the review round store needs an absolute home directory".into(),
             ));
         }
-        Self::open_in(&home.join(".muster"))
+        Self::open_in(&home.join(crate::profile::Profile::active().directory()))
     }
 
     /// The store in one state directory, which is what a profile or a test uses.

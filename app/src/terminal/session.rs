@@ -1981,6 +1981,29 @@ impl TerminalSession {
         self.inner.status()
     }
 
+    /// Folded checkouts need one bit, not a clone of the stream, cwd or
+    /// agent report for every hidden shell. Never hold two locks at once.
+    pub(crate) fn pi_blocked(&self) -> bool {
+        let side = &self.inner.side;
+        {
+            let status = side.shared.status.lock().expect("terminal status poisoned");
+            if status.shell != ShellState::Running
+                || status.poll_error.is_some()
+                || !foreground_is_pi(&status.foreground)
+            {
+                return false;
+            }
+        }
+        side_protocol_error(side).is_none()
+            && side
+                .shared
+                .pi
+                .lock()
+                .expect("terminal pi state poisoned")
+                .task(true)
+                == Some(PiTaskState::Blocked)
+    }
+
     /// The size the PTY itself last reported.
     pub fn applied_size(&self) -> (u16, u16) {
         self.inner.shared().applied()

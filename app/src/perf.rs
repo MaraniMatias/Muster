@@ -533,8 +533,13 @@ fn measure_diff_case(cx: &mut TestAppContext, files: usize, rows_per_file: usize
         app.open_changes(&checkout, None, cx);
     });
 
+    // Each revision enqueues highlighting on the test executor. Without
+    // yielding, 2,000 canceled generations retain their patch data until
+    // teardown. Drain between samples, outside the timed synchronous work.
+    let mut total = Duration::ZERO;
     let mut generation = 0u64;
-    let diff = measure("diff prepare + render", || {
+    for _ in 0..ITERATIONS {
+        let started = Instant::now();
         generation = generation.wrapping_add(1);
         fixture.view.update(cx, |app, cx| {
             if let Some(diff) = app
@@ -548,7 +553,16 @@ fn measure_diff_case(cx: &mut TestAppContext, files: usize, rows_per_file: usize
         });
         cx.update_window(fixture.handle, |_, window, cx| window.render_frame(cx))
             .unwrap();
-    });
+        total += started.elapsed();
+        if generation.is_multiple_of(25) {
+            cx.run_until_parked();
+        }
+    }
+    let diff = Figure {
+        name: "diff prepare + render",
+        total,
+        each: total / ITERATIONS as u32,
+    };
     report(
         &format!(
             "diff: files={files}, {} data rows",
@@ -612,6 +626,13 @@ fn perf_open_and_highlight_large_document(cx: &mut TestAppContext) {
         cx.update_window(fixture.handle, |_, window, cx| window.render_frame(cx))
             .unwrap();
     });
+    // Reopening includes editor construction, copying the source and the
+    // first parse. A chrome repaint should reuse that view and its syntax.
+    let repaint = measure("retained editor + render", || {
+        fixture.view.update(cx, |_, cx| cx.notify());
+        cx.update_window(fixture.handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    });
     report(
         &format!("document: Rust, {LINES} lines"),
         &[
@@ -621,6 +642,7 @@ fn perf_open_and_highlight_large_document(cx: &mut TestAppContext) {
                 each: construction,
             },
             document,
+            repaint,
         ],
     );
     close_perf_window(fixture, cx);

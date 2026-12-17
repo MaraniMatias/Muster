@@ -1,0 +1,115 @@
+# 11 · Acceptance and regression program
+
+[Guide](README.md) · [Isolation first](00-isolation.md) · [Record results](12-decisions.md)
+
+This is a test plan, **not** a results report. Test names below are baseline anchors. Add focused regressions in the nearest existing module. Keep manual results distinct from tests, mockups and static source checks.
+
+## Repeatable fixtures
+
+Use synthetic data in an isolated lab or an existing Rust test harness. Do not copy a personal checkout, credentials, recordings, reviews or shell history. Git fixtures below describe desired **preconditions**, not authorization to change an existing repository.
+
+| ID | Contents |
+| --- | --- |
+| F1 · Navigation | Independent test repository with main, feat/quick-find and fix/scroll; a second repository with a matching basename; a plain directory; nested root; long branch; Unicode path; live Pi, nvim and shell sessions in more than one checkout. Include folded and unavailable targets. |
+| F2 · Input | Disposable PTY input recorder for benign test sequences, known cell markers, alternate-screen and mouse-mode fixture; clean Neovim plus representative config; verified Pi only if available in the lab. Never capture personal keystrokes. |
+| F3 · Readers | Markdown with links and fenced code, SVG, Rust text, empty and read-only files, same names in siblings, deep directories, CSV/TSV/PSV with quoted multiline fields and mixed values, wide rows, files at and above existing parser limits. |
+| F4 · Review | Changes on both sides, removed file, staged content different from disk, missing named base in the second repository, note on each side, outdated note, draft and delayed completion. Use the project's test doubles for service states, not a production endpoint. |
+| F5 · Appearance | Black, white, saturated and patterned synthetic backdrops; 900×600, 1440×884 and a large display; minimum, default and maximum fonts; standard and increased contrast; transparency enabled and reduced. |
+
+## Automated checks
+
+Run from the intended worktree with the project toolchain. Verify versions before tests. The initial filters are examples; select additional tests for the slice. **Verify each filter ran matching tests**. A zero-match command is not a pass.
+
+```sh
+rustup run 1.100.1 cargo --version
+rustup run 1.100.1 rustc --version
+rustup run 1.100.1 cargo test --locked -p muster-core pty::
+rustup run 1.100.1 cargo test --locked -p muster --lib the_files_panel_can_be_moved_under_the_sidebar
+rustup run 1.100.1 cargo test --locked -p muster --lib command_palette_filters_commands_and_restores_terminal_focus
+rustup run 1.100.1 cargo test --locked -p muster --lib a_pi_row_says_what_pi_is_doing
+rustup run 1.100.1 cargo test --locked -p muster --lib copying_a_review_completes_only_the_included_notes_without_saving
+rustup run 1.100.1 cargo test --locked -p muster --lib a_finished_save_cannot_close_a_replacement_draft
+rustup run 1.100.1 cargo fmt --all --check
+rustup run 1.100.1 cargo test --locked --workspace
+rustup run 1.100.1 cargo clippy --locked --workspace --all-targets -- -D warnings
+git diff --check
+git status --short --branch --untracked-files=all
+```
+
+Review the full diff, including new files (not present in `git diff` by default). Run any additional mandated checks from [rules](../rules.md) when their scope applies. Record unrelated baseline failures instead of disabling tests. Cross-compilation or a successful debug build does not establish a working native interaction.
+
+| Test area | Existing anchors | New evidence to add |
+| --- | --- | --- |
+| Material and theme | [theme](../../app/src/theme.rs), [app tests](../../app/src/app_tests.rs) | Exhaustive policy table, unknown capability, accessibility precedence, color pair and content-opacity assertions, independent second window. |
+| Layout and menus | [sidebar tests](../../app/src/sidebar_tests.rs), [app tests](../../app/src/app_tests.rs) | Minimum title width, duplicate workdirs, 11/14/20 UI scale, stable action hit region, late resize, selected-hover, hidden focus, no extra PTY. |
+| Terminal | [input](../../app/src/terminal/input.rs), [Pi status](../../app/src/terminal/pi_status.rs), [core PTY](../../core/src/pty/mod.rs) | Trusted and unconfirmed states, neutral reset, application key dispatch vs child bytes, paste and unchanged grid after a visual-only update. |
+| Picker and readers | [inspector tests](../../app/src/inspector_tests.rs), [Quick Find](../../core/src/files/quick_find.rs) | Result identity after close/rename, stale source, dirty transitions, empty results, new header route parity, one catalog and one document. |
+| Review | [review](../../app/src/review.rs), [round tests](../../core/src/opencode/rounds/tests.rs) | Diff/inspector count equality, scope mismatch, double trigger, snapshot race, late restore, uncertain delivery. |
+| Dialogs | [settings tests](../../app/src/settings_tests.rs), [navigation tests](../../core/src/navigation/tests.rs) | Invalid appearance, unreadable file, delayed save/defaults, preview versus actual location, duplicate creation, Escape while busy. |
+
+Exercise GPUI behavior through actual mounted views, actions, key dispatch and stable test IDs. Await the framework's task/layout completion rather than introducing sleeps. Assert target focus, side effects and retained data, not just the presence of a label. Do not duplicate production logic in tests.
+
+## Native acceptance paths
+
+### A00 · Isolation and identity (F1)
+
+Record branch, HEAD, candidate diff, compiler, binary path and PID. Open a lab-only checkout, move a divider, quit normally and reopen. Confirm the selected profile, fixture state and geometry. Check the original checkout status independently. Stop on writes outside the lab.
+
+### A01 · Material and fallback (F5)
+
+Follow [G01](03-materials.md). Move the window across the test backdrops. Shell tint may change; glyph shapes, work area fill and central content must not show wallpaper. Toggle accessibility while running and before launch. Confirm solid fallback without losing the child. Compare a second window and a cold launch for unexpected transparency. Measure final contrast, not just tokens.
+
+### A02 · Geometry (F1 + F5)
+
+Test Side, Below, sidebar only, hidden, restore, then native window resize, maximize/unmaximize and relaunch. Repeat with saved bounds arriving late and at width/height limits. Check handles at both ends, footer reachability, title drag versus menus, traffic lights and keyboard focus. Verify no unexpected cells lost relative to the same baseline configuration.
+
+### A03 · Navigation and focus (F1)
+
+Inspect two equally named workdirs. Reorder by drag, cancel the next drag with Escape, collapse a checkout, reopen it and activate a pin. Verify Home, saved order, selected row, live session identity and focus. Test the workdir, checkout and session crumbs, palette and Settings by mouse and keyboard with a modal already open. One click must never invoke both navigation and close.
+
+### A04 · Pi (F1 + F2)
+
+Start with unconfirmed text, then the trusted session lifecycle, a blocked state, completion, failure and unrelated command. Confirm displayed status belongs to the correct session; no automatic send, focus theft, stuck animation or state leak. Test the fallback when Pi lacks that status signal. Compare a real supported Pi build when available. Distinguish a fixture result from a live result.
+
+### A05 · Neovim (F2 + F5)
+
+Use the [keyboard matrix](06-terminal.md) in normal and insert mode. Confirm splits, completion, mouse-reporting selection, Unicode, paste confirmation and Escape. Toggle visibility and move the inspector, change display scale and return from Pi. Compare cell markers, terminal dimensions, buffer state and focus. Capture Linux conflicts separately. No successful app action should also inject child bytes.
+
+### A06 · Switcher (F1 + F3)
+
+Search a duplicate session by branch and confirm it. Cancel a second search. In a dirty document select a terminal, cancel the prompt, then exercise Save, failed Save and Discard independently. Simulate target exit between selection and continuation. No accidental fallback, lost draft or stale dialog close. Verify keyboard-only recovery with zero matches.
+
+### A07 · Files and readers (F3)
+
+Compare Commands and Files search for identical query, error and canceled worktree change. Collapse a subtree while loading; keep its sibling. Scroll through a large tree with sticky rows both ways. Toggle reading/source, edit and undo to clean, then simulate an external change before save. Keep the draft on failure. Check wide and quoted table rows, truncation, horizontal scroll and a delimited diff. Verify only visible rows plus bounded overscan are rendered.
+
+### A08 · Review round trip (F4)
+
+Compare On disk, Staged and a branch. Change origin during a slow request. Compose on removed and added lines; change a range, insert a newline, save and cancel. Inspect saved versus eligible counts with outdated notes excluded. Copy a single note and verify it stays. Run the [snapshot race](08-review.md), simulate refused clipboard and failed export, then exercise queued, uncertain and confirmed OpenCode results via test doubles. Paste into the intended lab Pi session only by a separate action. Check the same flow with inspector hidden.
+
+### A09 · Dialogs and safeguards (F1)
+
+Test keyboard traversal, rapid close/reopen during defaults, invalid base, duplicate submission and a creation success in a dedicated authorized fixture. Compare preview and actual destination. Verify an absent repository cannot be substituted. Inspect archive/remove prompts without approving a real deletion. Cover protected and destructive outcomes using existing isolated fixture tests. Exercise confirmation cancellation and folder picker fallback.
+
+### A10 · Preferences (F5)
+
+Open all sections, edit sizes, cancel, reopen and verify no writes. Repeat with Apply, denied save, stale completion, bad JSON, unknown enum and a clean profile. Confirm current Apply behavior remains intact and the chosen appearance resolves on the advertised lifecycle. Move between eligible and ineligible systems without replacing the saved request.
+
+### A11 · Performance and resources (F1–F5)
+
+Compare the same build profile, hardware, scale, viewport, session count and input workload. Record three warmed runs per variant plus a separate cold open. Measure idle redraws, active terminal frame intervals, resize responsiveness, picker latency, memory after repeated open/close, and read counts during tree scroll. Exercise a busy PTY behind a modal. Record tool, duration and median/p95 where meaningful. Proposed investigation trigger: repeatable >10% regression in median or p95 versus Graphite; collect more samples before attributing a noisy result. Any lost input, perpetual idle redraw, unbounded resource growth or new UI-thread scan blocks acceptance regardless of timing.
+
+### A12 · Accessibility and platform parity (F5)
+
+Run keyboard-only and with available screen readers. Inspect names for close, disclosure, dock, note buttons, settings choices and picker results. Check selected-hover, focus-visible, disabled-primary, errors and high contrast. Keep system-owned Linux controls usable in both tiled and floating modes. No new animation. Check every essential action in opaque mode.
+
+## Reporting matrix
+
+| Environment | Modes to verify | Required notes |
+| --- | --- | --- |
+| macOS 15 on supported hardware | Graphite, Automatic, accessibility fallback | Deployment baseline, scale, Apple window behavior, native frame and key ownership |
+| Current supported macOS | Graphite, eligible Glass, reduced transparency and high contrast | Exact OS/build, display changes, fullscreen and activation |
+| Linux Wayland | Graphite; explicit blur experiment only if separately authorized | Desktop/compositor and advertised capabilities, tiling, mixed scaling, Ctrl shortcuts |
+| Linux X11 | Graphite | Window-manager decorations, focus and shortcut routing |
+
+For every cell report **pass**, **fail**, **blocked** or **not run**. Include the case ID and observed behavior, not a generic “works”. Record debug versus bundle explicitly. Do not claim native input parity from the headless suite.

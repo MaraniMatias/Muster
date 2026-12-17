@@ -640,6 +640,8 @@ pub struct TerminalView {
     repaint: Rc<RefCell<Repaint>>,
     blink_task: Option<Task<()>>,
     palette: Palette,
+    /// The host covers the entire work slot, including partial cells.
+    workspace_background: bool,
     focus: FocusHandle,
     /// Whether the window's own activation has been observed yet.
     ///
@@ -752,6 +754,16 @@ impl Repaint {
 }
 
 impl TerminalView {
+    pub(crate) fn in_workspace(
+        session: TerminalSession,
+        metrics: Arc<Mutex<CellMetrics>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self::new(session, metrics, cx);
+        view.workspace_background = true;
+        view
+    }
+
     /// Take the session's wake and start watching it.
     pub fn new(
         session: TerminalSession,
@@ -784,6 +796,7 @@ impl TerminalView {
             repaint,
             blink_task: None,
             palette: Palette::default(),
+            workspace_background: false,
             focus,
             observing: false,
             cell: None,
@@ -1469,6 +1482,7 @@ impl TerminalView {
     fn frame(&self) -> Frame {
         Frame {
             palette: self.palette,
+            workspace_background: self.workspace_background,
             style: self.style.clone(),
             bold_font_loaded: self.bold_font_loaded,
         }
@@ -1479,6 +1493,7 @@ impl TerminalView {
 #[derive(Debug, Clone)]
 struct Frame {
     palette: Palette,
+    workspace_background: bool,
     style: TextStyle,
     bold_font_loaded: bool,
 }
@@ -1530,16 +1545,20 @@ impl Frame {
             return;
         }
 
-        window.paint_quad(quad(
-            bounds,
-            px(0.0),
-            snapshot
-                .background
-                .map_or_else(|| self.palette.background(ColorSnapshot::Default), opaque),
-            px(0.0),
-            gpui_kit::transparent_black(),
-            Default::default(),
-        ));
+        // Only the default canvas can show through. Respect explicit OSC
+        // backgrounds, cell fills, inverse video and inline images.
+        if let Some(fill) = snapshot.background.map(opaque).or_else(|| {
+            (!self.workspace_background).then(|| self.palette.background(ColorSnapshot::Default))
+        }) {
+            window.paint_quad(quad(
+                bounds,
+                px(0.0),
+                fill,
+                px(0.0),
+                gpui_kit::transparent_black(),
+                Default::default(),
+            ));
+        }
         let cursor = cursor_cell(snapshot, (columns, rows));
         if !snapshot.graphics.is_empty() {
             paint_graphics(bounds, snapshot, cell, i32::MIN..-1_073_741_824, window);
@@ -1550,7 +1569,7 @@ impl Frame {
                     } else {
                         self.palette.background(source.bg)
                     };
-                    if background != self.palette.background(ColorSnapshot::Default) {
+                    if source.inverse || source.bg != ColorSnapshot::Default {
                         window.paint_quad(quad(
                             Bounds {
                                 origin: point(
@@ -1793,9 +1812,7 @@ impl Frame {
         if cell.dim {
             foreground = fade_toward(foreground, background);
         }
-        if snapshot.graphics.is_empty()
-            && background != self.palette.background(ColorSnapshot::Default)
-        {
+        if snapshot.graphics.is_empty() && (cell.inverse || cell.bg != ColorSnapshot::Default) {
             window.paint_quad(quad(
                 bounds,
                 px(0.0),

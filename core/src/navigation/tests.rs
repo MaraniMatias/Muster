@@ -1008,6 +1008,19 @@ fn ignored_reviews_require_fresh_loss_confirmation() {
     fs::write(reviews.join("saved review.md"), "keep").unwrap();
     let info = worktree_removal_info(&opened.repo, checkout).unwrap();
     assert_eq!(info.dirty_files, [".muster/reviews/saved review.md"]);
+    let dev = Path::new(&checkout.path).join(".muster-dev/reviews");
+    fs::create_dir_all(&dev).unwrap();
+    fs::write(dev.join("dev.md"), "keep").unwrap();
+    let exclude = Path::new(&repo.root).join(".git/info/exclude");
+    let previous = fs::read_to_string(&exclude).unwrap();
+    fs::write(&exclude, format!("{previous}\n/.muster-dev/reviews/\n")).unwrap();
+    let info = worktree_removal_info(&opened.repo, checkout).unwrap();
+    assert!(info
+        .dirty_files
+        .contains(&".muster-dev/reviews/dev.md".to_string()));
+    assert!(info
+        .dirty_files
+        .contains(&".muster/reviews/saved review.md".to_string()));
     assert!(remove_worktree(&opened.repo, checkout, &stale)
         .unwrap_err()
         .contains("changed since"));

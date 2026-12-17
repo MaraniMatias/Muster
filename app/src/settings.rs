@@ -29,11 +29,12 @@
 //!
 //! ## What Apply does not do
 //!
-//! It writes the file and the review location. It does not repaint a live terminal at the new
+//! Apply updates background opacity in place. It does not repaint a live terminal at the new
 //! size: nothing here can change a running grid's font, cursor or scrollback yet, and a panel
 //! that pretended otherwise would lie about what a preference does. A size is drawn from the
 //! next run, which is when the app reads the file again.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     button::{Button, ButtonCustomVariant, ButtonVariants},
     checkbox::Checkbox,
@@ -50,9 +51,9 @@ use gpui_kit::{
 };
 use muster_core::review::ReviewStorage;
 use muster_core::settings::{
-    self, AppSettings, EditorSettings, FollowWorktree, IndentationSettings, SizeLimits,
-    TerminalCursorStyle, TerminalScrollbarMode, TerminalSettings, UiSettings,
-    EDITOR_FONT_SIZE_LIMITS, INDENTATION_SIZE_LIMITS, TERMINAL_FONT_SIZE_LIMITS,
+    self, AppSettings, AppearanceSettings, EditorSettings, FollowWorktree, IndentationSettings,
+    PanelAppearance, SizeLimits, TerminalCursorStyle, TerminalScrollbarMode, TerminalSettings,
+    UiSettings, EDITOR_FONT_SIZE_LIMITS, INDENTATION_SIZE_LIMITS, TERMINAL_FONT_SIZE_LIMITS,
     UI_FONT_SIZE_LIMITS,
 };
 use std::path::PathBuf;
@@ -67,6 +68,8 @@ static SETTINGS_SAVE_LOCK: Mutex<()> = Mutex::new(());
 use crate::app::{ButtonA11y, TerminalWindow};
 use crate::theme::Roles;
 use crate::tooltip::RestingTooltip;
+
+mod appearance;
 
 /// The preferences as they are on file, read once per run.
 ///
@@ -101,6 +104,37 @@ fn picker_state(
 ) -> Entity<SelectState<Vec<SharedString>>> {
     let items: Vec<SharedString> = labels.iter().copied().map(SharedString::from).collect();
     cx.new(|cx| SelectState::new(items, Some(IndexPath::default().row(current)), window, cx))
+}
+
+fn opacity_row(percent: u8) -> usize {
+    usize::from(percent - AppearanceSettings::MIN_OPACITY)
+}
+
+/// Offer every valid percentage so a hand-edited value always has an exact match.
+fn opacity_picker(
+    percent: u8,
+    set: fn(&mut AppearanceSettings, u8),
+    subscriptions: &mut Vec<Subscription>,
+    window: &mut Window,
+    cx: &mut Context<TerminalWindow>,
+) -> Entity<SelectState<Vec<SharedString>>> {
+    let percentages = AppearanceSettings::MIN_OPACITY..=AppearanceSettings::MAX_OPACITY;
+    let items: Vec<SharedString> = percentages
+        .map(|value| format!("{value}%").into())
+        .collect();
+    let selected = Some(IndexPath::default().row(opacity_row(percent)));
+    let picker = cx.new(|cx| SelectState::new(items, selected, window, cx));
+    subscriptions.push(
+        cx.subscribe_in(&picker, window, move |app, _, event, _, cx| {
+            let SelectEvent::Confirm(Some(word)) = event else {
+                return;
+            };
+            if let Some(value) = word.strip_suffix('%').and_then(|s| s.parse().ok()) {
+                app.edit_settings_draft(cx, |settings| set(&mut settings.appearance, value));
+            }
+        }),
+    );
+    picker
 }
 
 fn number_field(
@@ -203,11 +237,19 @@ fn storage_for_row(row: usize) -> ReviewStorage {
 /// A section's name and the id its row is found by are one entry here, and the
 /// order is the panel's: the sidebar names them in this order, and the rows on
 /// screen are the ones of the section it has selected.
-const SECTIONS: [(&str, &str); 4] = [
-    ("Interface", "settings-section-interface"),
-    ("Terminal", "settings-section-terminal"),
-    ("Editor", "settings-section-editor"),
-    ("Review notes", "settings-section-review"),
+const SECTIONS: [(&str, &str, IconName); 4] = [
+    (
+        "Interface",
+        "settings-section-interface",
+        IconName::PanelRight,
+    ),
+    ("Terminal", "settings-section-terminal", IconName::Terminal),
+    ("Editor", "settings-section-editor", IconName::Pencil),
+    (
+        "Review notes",
+        "settings-section-review",
+        IconName::MessageSquare,
+    ),
 ];
 
 /// How wide the sidebar of sections is.
@@ -220,6 +262,14 @@ const SECTION_BAR_WIDTH: f32 = 168.;
 /// inside the card rather than growing it.
 const PANEL_WIDTH: f32 = 720.;
 const PANEL_HEIGHT: f32 = 360.;
+
+const OPACITY_HELP: &str = "100% is solid. Lower values show more of the background.";
+const MODE_WORDS: [&str; 3] = ["Automatic", "Glass", "Graphite"];
+const MODES: [PanelAppearance; 3] = [
+    PanelAppearance::Automatic,
+    PanelAppearance::Glass,
+    PanelAppearance::Graphite,
+];
 
 const CURSOR_WORDS: [&str; 3] = ["Block", "Bar", "Underline"];
 const SCROLLBAR_WORDS: [&str; 3] = ["Hidden", "While scrolling", "Always"];
@@ -247,6 +297,10 @@ pub(crate) struct SettingsDraft {
     pub(crate) terminal_font_size: Entity<InputState>,
     pub(crate) editor_font_size: Entity<InputState>,
     pub(crate) indent_size: Entity<InputState>,
+    mode: Entity<SelectState<Vec<SharedString>>>,
+    terminal_opacity: Entity<SelectState<Vec<SharedString>>>,
+    editor_opacity: Entity<SelectState<Vec<SharedString>>>,
+    diff_opacity: Entity<SelectState<Vec<SharedString>>>,
     pub(crate) cursor: Entity<SelectState<Vec<SharedString>>>,
     pub(crate) scrollbar: Entity<SelectState<Vec<SharedString>>>,
     pub(crate) indent_with: Entity<SelectState<Vec<SharedString>>>,
@@ -270,6 +324,7 @@ impl SettingsDraft {
     /// The whole set as it would be written.
     pub(crate) fn resolve(&self, cx: &App) -> AppSettings {
         AppSettings {
+            appearance: self.draft.appearance,
             ui: UiSettings {
                 font_size: sized(&self.ui_font_size, UI_FONT_SIZE_LIMITS, 14., cx),
                 tree_sticky_scroll: self.draft.ui.tree_sticky_scroll,
@@ -311,9 +366,14 @@ fn settings_row(
 ) -> AnyElement {
     div()
         .flex()
-        .items_start()
+        .map(|row| {
+            if description.is_empty() && detail.is_none() {
+                row.items_center().py(px(3.))
+            } else {
+                row.items_start().py(px(5.))
+            }
+        })
         .gap(px(16.))
-        .py(px(5.))
         .child(settings_row_text(label, description, detail, roles))
         .child(
             div()
@@ -343,8 +403,7 @@ fn settings_row_text(
     div()
         .flex_1()
         .min_w_0()
-        // Reserve the label and help-text lines so the control column stays on a grid.
-        .min_h(px(33.))
+        .when(!description.is_empty(), |row| row.min_h(px(33.)))
         .child(
             div()
                 .text_size(px(12.))
@@ -474,13 +533,13 @@ fn settings_shortcuts(roles: Roles) -> AnyElement {
         (
             "settings-shortcut-command-palette",
             "Open command palette",
-            format!("{APP_SHORTCUT_MODIFIER}{shift}P"),
+            crate::app::COMMANDS_HINT.to_owned(),
             None,
         ),
         (
             "settings-shortcut-open-directory",
             "Open directory",
-            format!("{APP_SHORTCUT_MODIFIER}{shift}O"),
+            crate::app::OPEN_DIRECTORY_HINT.to_owned(),
             None,
         ),
         (
@@ -554,14 +613,14 @@ fn settings_shortcuts(roles: Roles) -> AnyElement {
 fn settings_section_row(
     view: gpui_kit::WeakEntity<TerminalWindow>,
     section: usize,
-    id: &'static str,
-    title: &'static str,
     colors: ButtonCustomVariant,
     selected: bool,
 ) -> AnyElement {
+    let (title, id, icon) = SECTIONS[section];
     Button::new(id)
         .custom(colors)
         .small()
+        .icon(icon)
         .w_full()
         .justify_start()
         // The name is a child rather than a label: the toolkit centres a
@@ -735,6 +794,43 @@ impl TerminalWindow {
         );
 
         let mut subscriptions = Vec::new();
+        let mode = picker_state(
+            &MODE_WORDS,
+            MODES
+                .iter()
+                .position(|mode| *mode == saved.appearance.mode)
+                .unwrap_or_default(),
+            window,
+            cx,
+        );
+        subscriptions.push(cx.subscribe_in(&mode, window, |app, _, event, _, cx| {
+            if let SelectEvent::Confirm(Some(word)) = event
+                && let Some(index) = MODE_WORDS.iter().position(|name| *name == word.as_ref())
+            {
+                app.edit_settings_draft(cx, |settings| settings.appearance.mode = MODES[index]);
+            }
+        }));
+        let terminal_opacity = opacity_picker(
+            saved.appearance.terminal_opacity,
+            |appearance, value| appearance.terminal_opacity = value,
+            &mut subscriptions,
+            window,
+            cx,
+        );
+        let editor_opacity = opacity_picker(
+            saved.appearance.editor_opacity,
+            |appearance, value| appearance.editor_opacity = value,
+            &mut subscriptions,
+            window,
+            cx,
+        );
+        let diff_opacity = opacity_picker(
+            saved.appearance.diff_opacity,
+            |appearance, value| appearance.diff_opacity = value,
+            &mut subscriptions,
+            window,
+            cx,
+        );
         // Each picker reports the word that was chosen and nothing else; turning a word into a
         // setting belongs to the draft, which is the one thing both the panel and the file read.
         subscriptions.push(cx.subscribe_in(&cursor, window, |app, _, event, _, cx| {
@@ -815,6 +911,10 @@ impl TerminalWindow {
             terminal_font_size,
             editor_font_size,
             indent_size,
+            mode,
+            terminal_opacity,
+            editor_opacity,
+            diff_opacity,
             cursor,
             scrollbar,
             indent_with,
@@ -908,6 +1008,19 @@ impl TerminalWindow {
             input.update(cx, |input, cx| input.set_value(value, window, cx));
         }
         let picks = [
+            (&draft.mode, 0),
+            (
+                &draft.terminal_opacity,
+                opacity_row(defaults.appearance.terminal_opacity),
+            ),
+            (
+                &draft.editor_opacity,
+                opacity_row(defaults.appearance.editor_opacity),
+            ),
+            (
+                &draft.diff_opacity,
+                opacity_row(defaults.appearance.diff_opacity),
+            ),
             (&draft.cursor, 0usize),
             (&draft.scrollbar, 0usize),
             (&draft.indent_with, 0usize),
@@ -1001,6 +1114,7 @@ impl TerminalWindow {
                         ] {
                             input.update(cx, |input, cx| input.set_value(value, window, cx));
                         }
+                        app.apply_appearance(next.appearance, window, cx);
                         app.set_follow_worktree(next.terminal.follow_worktree);
                         app.dialogs.settings = None;
                         if storage != app.navigation.review_storage {
@@ -1143,17 +1257,32 @@ impl TerminalWindow {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .children(SECTIONS.iter().enumerate().map(|(section, (title, id))| {
+            .children((0..SECTIONS.len()).map(|section| {
                 let selected = section == draft.selected_section;
                 settings_section_row(
                     view.clone(),
                     section,
-                    id,
-                    title,
                     if selected { on_screen } else { other },
                     selected,
                 )
             }))
+            .child(div().flex_1())
+            .child(
+                Button::new("settings-show-shortcuts")
+                    .ghost()
+                    .small()
+                    .label("Keyboard shortcuts")
+                    .disabled(draft.saving)
+                    .on_click(|_, window, cx| {
+                        window.open_dialog(cx, |dialog, _, _| {
+                            dialog
+                                .title("Keyboard shortcuts")
+                                .content(|content, _, cx| {
+                                    content.child(settings_shortcuts(Roles::of(cx)))
+                                })
+                        });
+                    }),
+            )
             .into_any_element()
     }
 
@@ -1182,9 +1311,25 @@ impl TerminalWindow {
             .overflow_y_scroll()
             .child(
                 div()
-                    .text_size(px(11.))
-                    .text_color(roles.text_muted)
-                    .child("Saved to ~/.muster/settings.json"),
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .text_color(roles.text)
+                            .child(SECTIONS[draft.selected_section].0),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(roles.text_muted)
+                            .child(format!(
+                                "~/{}/settings.json",
+                                muster_core::profile::Profile::active().directory()
+                            )),
+                    ),
             )
             .child(
                 div()
@@ -1201,26 +1346,6 @@ impl TerminalWindow {
                         .line_height(px(16.))
                         .text_color(roles.status.danger_text)
                         .child(error),
-                )
-            })
-            .when(draft.selected_section == 0, |content| {
-                content.child(
-                    div().mt_3().flex().child(
-                        Button::new("settings-show-shortcuts")
-                            .ghost()
-                            .small()
-                            .label("Keyboard shortcuts")
-                            .disabled(draft.saving)
-                            .on_click(|_, window, cx| {
-                                window.open_dialog(cx, |dialog, _, _| {
-                                    dialog
-                                        .title("Keyboard shortcuts")
-                                        .content(|content, _, cx| {
-                                            content.child(settings_shortcuts(Roles::of(cx)))
-                                        })
-                                });
-                            }),
-                    ),
                 )
             })
             .into_any_element()
@@ -1242,21 +1367,76 @@ impl TerminalWindow {
         let terminal = draft.draft.terminal;
         let editor = draft.draft.editor;
         let sticky = draft.draft.ui.tree_sticky_scroll;
+        let graphite = draft.draft.appearance.mode == PanelAppearance::Graphite;
+        let mode_help = if graphite {
+            "Opaque window. Your opacity values are kept."
+        } else if !cfg!(target_os = "macos") {
+            "Graphite on this platform. Native blur requires macOS."
+        } else if self.frame.system_material == crate::material::Material::Graphite {
+            "Using Graphite. Native blur is unavailable."
+        } else {
+            "Glass uses native macOS blur."
+        };
         match draft.selected_section {
             0 => vec![
+                select_row(
+                    "settings-appearance",
+                    "Appearance",
+                    mode_help,
+                    None,
+                    roles,
+                    &draft.mode,
+                    saving,
+                ),
+                appearance::previews(draft, self.frame.system_material, roles, cx),
+                div()
+                    .id("settings-opacity-help")
+                    .test_support()
+                    .aria_label(OPACITY_HELP)
+                    .text_xs()
+                    .text_color(roles.text_muted)
+                    .child(OPACITY_HELP)
+                    .into_any_element(),
+                select_row(
+                    "settings-terminal-opacity",
+                    "Terminal opacity",
+                    "",
+                    None,
+                    roles,
+                    &draft.terminal_opacity,
+                    saving || graphite,
+                ),
+                select_row(
+                    "settings-editor-opacity",
+                    "Editor opacity",
+                    "",
+                    None,
+                    roles,
+                    &draft.editor_opacity,
+                    saving || graphite,
+                ),
+                select_row(
+                    "settings-diff-opacity",
+                    "Diff opacity",
+                    "",
+                    None,
+                    roles,
+                    &draft.diff_opacity,
+                    saving || graphite,
+                ),
                 size_row(
                     "settings-ui-font-size",
                     "Font size",
-                    "Scales every size the interface draws itself in.",
+                    "",
                     roles,
                     &draft.ui_font_size,
                     saving,
                 ),
                 toggle_row(
-                    view,
+                    view.clone(),
                     "settings-ui-sticky",
                     "Sticky folder rows",
-                    "Keep parent folders visible while scrolling the Files tree.",
+                    "Keep parent folders visible while scrolling.",
                     roles,
                     sticky,
                     |settings, checked| settings.ui.tree_sticky_scroll = checked,

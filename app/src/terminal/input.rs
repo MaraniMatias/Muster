@@ -436,6 +436,25 @@ mod tests {
     }
 
     #[test]
+    fn neovim_split_and_completion_keys_retain_control_in_the_encoder() {
+        for key in ['w', 'n', 'p'] {
+            let input = keystroke(
+                &key.to_string(),
+                None,
+                Modifiers {
+                    control: true,
+                    ..Modifiers::none()
+                },
+            );
+            let Input::Press(typed) = press(&input) else {
+                panic!("Ctrl+{key} was lost in the terminal input layer");
+            };
+            assert!(typed.ctrl);
+            assert_eq!(typed.key, Key::Char(key));
+        }
+    }
+
+    #[test]
     fn ctrl_punctuation_reaches_the_terminal_as_the_character_it_types() {
         // The other half of the encoder's Ctrl punctuation table: an encoder
         // test cannot prove that the platform reports these as characters at

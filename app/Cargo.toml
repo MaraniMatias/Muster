@@ -133,6 +133,19 @@ image = { version = "0.25", default-features = false, features = [
 # outlive the spawn and disappear with the session; nothing else owns that.
 tempfile = "3"
 
+# Observe display accessibility changes on the workspace notification center.
+# These packages are already in the locked GPUI graph.
+[target.'cfg(target_os = "macos")'.dependencies]
+async-channel = "2.5"
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSNotification", "NSOperation", "NSString", "block2"] }
+
+# Use the locked renderer's font system without starting AppKit on a test thread.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_apple = { package = "gpui-pre-apple", version = "=0.3.16", features = ["font-kit"] }
+
 [dev-dependencies]
 # Same crate, test-support on: unit tests build the same type universe as the app.
 gpui-kit = { version = "0.13.0", features = ["component", "test-support"] }

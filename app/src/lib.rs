@@ -7,6 +7,9 @@ pub mod app;
 
 mod command_palette;
 
+/// Workspace chrome and platform display preferences.
+pub mod material;
+
 /// The About panel the macOS app menu's first item opens.
 pub mod about;
 

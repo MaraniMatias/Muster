@@ -20,6 +20,7 @@ use crate::{
     app::{
         measured_width, ButtonA11y, InspectorTab, TerminalWindow, ViewKind, ViewPin, WidthCache,
     },
+    command_palette::PaletteAction,
     document::{raster_image_from_bytes, DocumentPreview},
     file_icons,
     theme::Roles,
@@ -79,7 +80,7 @@ fn row_chrome(
     // Every row is a fixed height, and a flex column will otherwise shrink them to
     // fit: the tree then scrolls by less than it claims and the last rows are
     // unreachable. The height has to be the row's own.
-    let row = row.flex_none();
+    let row = row.flex_none().rounded(px(4.));
     row.hover(|style| style.bg(roles.row_hover(selected)).text_color(roles.text))
         .when(selected, |row| {
             row.bg(roles.row_rest(true)).text_color(roles.text)
@@ -246,10 +247,8 @@ fn fold_control(
 
 /// One tab of the inspector's strip.
 ///
-/// Legacy's tab is a label on the strip's own hairline: 11px in the secondary
-/// ink, the open one lifted to primary ink with the accent under it, and
-/// nothing painted behind either. The negative margin puts that underline on
-/// the strip's rule, so an open tab is one line and not two.
+/// Keep the active mark inside the tab. A negative margin put the
+/// underline behind the strip's divider on Metal.
 fn inspector_tab(
     id: &'static str,
     label: String,
@@ -270,13 +269,6 @@ fn inspector_tab(
                 .gap_1()
                 .px_1()
                 .py(px(7.))
-                .mb(px(-1.))
-                .border_b_1()
-                .border_color(if selected {
-                    roles.accent
-                } else {
-                    gpui_kit::transparent_black()
-                })
                 .text_size(px(11.))
                 .text_color(if selected {
                     roles.text
@@ -298,6 +290,18 @@ fn inspector_tab(
                     )
                 }),
         )
+        .when(selected, |tab| {
+            tab.child(
+                div()
+                    .absolute()
+                    .bottom(px(1.))
+                    .left_1()
+                    .right_1()
+                    .h(px(2.))
+                    .rounded(px(1.))
+                    .bg(roles.accent),
+            )
+        })
         .child(
             Button::new(id)
                 .text()
@@ -1455,6 +1459,25 @@ impl TerminalWindow {
         let hide_label = "Hide Files and Changes";
         tabs = tabs
             .child(div().flex_1().min_w_0())
+            .when(
+                files_tab && PaletteAction::FindFiles.target(self).is_some(),
+                |tabs| {
+                    tabs.child(
+                        Button::new("inspector-find-files")
+                            .ghost()
+                            .xsmall()
+                            .compact()
+                            .icon(IconName::Search)
+                            .accessibility_label("Find files")
+                            .resting_tooltip("Find files…")
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                if app.commands_available(window, cx) {
+                                    PaletteAction::FindFiles.run_shortcut(app, window, cx);
+                                }
+                            })),
+                    )
+                },
+            )
             .child(
                 Button::new("inspector-layout")
                     .ghost()
@@ -1657,12 +1680,213 @@ impl TerminalWindow {
         .w_full();
         div()
             .flex_1()
-            .min_h_0()
+            .min_h(px(ROW_HEIGHT + 8.))
             .flex()
             .flex_col()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .py(px(4.))
             .child(list)
             .into_any_element()
+    }
+
+    fn review_entry(
+        note: &muster_core::review::ReviewNote,
+        checkout: &str,
+        view: &gpui_kit::WeakEntity<TerminalWindow>,
+        roles: Roles,
+    ) -> AnyElement {
+        let name = note.path.rsplit('/').next().unwrap_or(&note.path);
+        let side = note.side.as_str();
+        let mut location = format!("{side} {}", note.line_start);
+        if let Some(end) = note.line_end {
+            location.push_str(&format!("–{end}"));
+        }
+        if note.outdated {
+            location.push_str(" · Outdated");
+        }
+        let snippet: String = note
+            .content
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(96)
+            .collect();
+        let label = format!("{} · {location}: {snippet}", note.path);
+        let checkout = checkout.to_owned();
+        let weak = view.clone();
+        let id = note.id.clone();
+        div()
+            .id(format!("review-entry-{id}"))
+            .relative()
+            .w_full()
+            .h(px(Self::REVIEW_ROW_HEIGHT))
+            .px_2()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .hover(|style| style.bg(roles.hover))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .text_color(roles.text)
+                            .child(name.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(if note.outdated {
+                                roles.status.warning
+                            } else {
+                                roles.text_muted
+                            })
+                            .child(location),
+                    ),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .text_xs()
+                    .text_color(roles.text_muted)
+                    .child(snippet),
+            )
+            .child(row_control(
+                format!("review-entry-open-{id}"),
+                label.clone(),
+                Some(label),
+                false,
+                None,
+                move |_, window, cx| {
+                    let _ = weak.update(cx, |app, cx| {
+                        if app.navigation.active_checkout.as_deref() != Some(&checkout) {
+                            return;
+                        }
+                        let path = app
+                            .review
+                            .notes
+                            .get(&checkout)
+                            .and_then(|notes| notes.iter().find(|note| note.id == id))
+                            .map(|note| note.path.clone());
+                        if let Some(path) = path {
+                            app.request_open_changes(&checkout, Some(path), window, cx);
+                        }
+                    });
+                },
+            ))
+            .into_any_element()
+    }
+
+    const REVIEW_ROW_HEIGHT: f32 = 46.;
+
+    /// Project saved notes, including outdated anchors, without creating a second
+    /// delivery route. The diff remains the owner of editing and export.
+    fn changes_review_notes(
+        &self,
+        checkout_id: &str,
+        roles: Roles,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let notes = self
+            .review
+            .notes
+            .get(checkout_id)
+            .filter(|notes| !notes.is_empty())?;
+        let saved = notes.len();
+        let included = self.review.notes_for(checkout_id, None);
+        let summary = crate::diff::review_note_summary(saved, included);
+        let collapsed = self.files_panel.review_notes_collapsed;
+        let header = Button::new("changes-review-toggle")
+            .ghost()
+            .xsmall()
+            .compact()
+            .icon(if collapsed {
+                IconName::ChevronRight
+            } else {
+                IconName::ChevronDown
+            })
+            .max_w_full()
+            .aria_expanded(!collapsed)
+            .accessibility_label(format!("Review notes: {summary}"))
+            .label(summary)
+            .resting_tooltip(if collapsed {
+                "Show review notes"
+            } else {
+                "Hide review notes"
+            })
+            .on_click(cx.listener(|app, _, _, cx| {
+                app.files_panel.review_notes_collapsed = !app.files_panel.review_notes_collapsed;
+                if !app.files_panel.review_notes_collapsed {
+                    // At the minimum split the header fits but the first
+                    // note would otherwise open below the visible panel.
+                    app.frame.changes_scroll.scroll_to_bottom();
+                }
+                cx.notify();
+            }));
+        let min_list_height = if collapsed {
+            0.
+        } else {
+            Self::REVIEW_ROW_HEIGHT
+        };
+        let mut section = div()
+            .border_t_1()
+            .border_color(roles.border)
+            .flex()
+            .flex_col()
+            .max_h(gpui_kit::relative(0.45))
+            .min_h(px(29. + min_list_height))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .pl_1()
+                    .h(px(28.))
+                    .child(
+                        Icon::new(IconName::MessageSquare)
+                            .size_3()
+                            .text_color(roles.accent),
+                    )
+                    .child(div().min_w_0().child(header)),
+            );
+        if !collapsed {
+            let checkout = checkout_id.to_owned();
+            let view = cx.weak_entity();
+            let list = gpui_kit::uniform_list(
+                format!("review-notes-{checkout_id}"),
+                saved,
+                move |range, _, cx| {
+                    let Some(app) = view.upgrade() else {
+                        return Vec::new();
+                    };
+                    let Some(notes) = app.read(cx).review.notes.get(&checkout) else {
+                        return Vec::new();
+                    };
+                    range
+                        .filter_map(|index| notes.get(index))
+                        .map(|note| Self::review_entry(note, &checkout, &view, roles))
+                        .collect::<Vec<_>>()
+                },
+            )
+            .w_full()
+            .min_h_0()
+            .h(px(Self::REVIEW_ROW_HEIGHT * saved.min(3) as f32));
+            section = section.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                    .child(list),
+            );
+        }
+        Some(section.into_any_element())
     }
 
     fn changes_body(
@@ -1685,7 +1909,13 @@ impl TerminalWindow {
             self.request_git_status(checkout_id, cx);
         }
         let all_changes = self.all_changes_row(checkout_id, roles, cx);
+        // A short stack may not fit a single row of each list. Keep the tabs
+        // fixed and let the body scroll between sections. Each list consumes
+        // its own wheel events so scrolling files doesn't also move the notes.
         let mut body = div()
+            .id("changes-body")
+            .overflow_y_scroll()
+            .track_scroll(&self.frame.changes_scroll)
             .flex_1()
             .min_h_0()
             .flex()
@@ -1733,7 +1963,8 @@ impl TerminalWindow {
                     .child("Loading changes…"),
             );
         }
-        body.into_any_element()
+        body.children(self.changes_review_notes(checkout_id, roles, cx))
+            .into_any_element()
     }
 
     fn entry_row_element(
@@ -2147,7 +2378,7 @@ impl TerminalWindow {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(roles.surface)
+            .bg(self.frame.material.panel(&roles))
             .text_size(px(ROW_TEXT_PX));
         // The panel's own edge is drawn only where the panel is beside the
         // body: under the sidebar the divider between them is the group's

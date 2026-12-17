@@ -1,6 +1,6 @@
 //! The central document: read as a reading, edited as its source.
 use crate::app::TerminalWindow;
-use crate::table::{grid_element, Grid, GridMode, GridRow, RowTone};
+use crate::table::{grid_element, Grid, GridMode};
 use crate::theme::Roles;
 use crate::tooltip::RestingTooltip;
 use gpui_kit::assets::IconName;
@@ -1269,7 +1269,10 @@ fn document_body(
                         // only thing that has the height of the document to
                         // measure it against.
                         .scrollable(true)
+                        .selectable(true)
                         .size_full()
+                        .px_4()
+                        .py_3()
                         // Legacy's front matter was a collapsible tree above
                         // the document, drawn from the YAML rather than shown
                         // as a wall of keys. This is the toolkit's rendering
@@ -1299,32 +1302,33 @@ fn document_body(
         // much of the file it kept, so a file too long to draw whole says so
         // rather than looking like a file that ends where the grid does.
         Some(Reading::Table { table, grid, focus }) => {
-            let rows = table
-                .rows
-                .iter()
-                .map(|cells| GridRow {
-                    cells,
-                    tone: RowTone::Plain,
-                    changed: &[],
-                })
-                .collect::<Vec<_>>();
-            let notice = table.truncated.then(|| {
-                format!(
+            let notice = if table.is_empty() {
+                Some("Empty file. Switch to Source to add data.".to_owned())
+            } else if table.rows.is_empty() {
+                Some("Only column names. Switch to Source to add rows.".to_owned())
+            } else if table.truncated {
+                Some(format!(
                     "Showing the first {} of {} records. Read the source for the whole file.",
                     table.rows.len(),
                     table.total_rows
-                )
-            });
+                ))
+            } else {
+                None
+            };
             div()
                 .id("document-table")
                 .test_support()
                 .size_full()
                 .track_focus(&focus)
+                .on_key_down({
+                    let grid = grid.clone();
+                    move |event, window, cx| grid.on_key_down(event, window, cx)
+                })
                 .child(grid_element(
                     GridMode::Preview,
                     &grid,
                     &table.columns,
-                    &rows,
+                    &table.rows,
                     notice,
                     window,
                     cx,
@@ -1332,6 +1336,7 @@ fn document_body(
                 .into_any_element()
         }
         None => Editor::new(state)
+            .bg(gpui_kit::transparent_black())
             .readonly(false)
             .bordered(false)
             // The document's rows are the grid's rows: the same ratio of the same
@@ -1405,7 +1410,9 @@ impl TerminalWindow {
         Some((repo, self.navigation.checkout(checkout)?.clone()))
     }
 
-    /// Keep one destructive destination until its Save / Discard / Cancel decision resolves.
+    /// Keep one destination until Save / Discard / Cancel resolves. The
+    /// destination must check that it can still open before clearing the
+    /// document: a terminal can exit while the prompt is on screen.
     pub(crate) fn request_document_transition(
         &mut self,
         transition: crate::app::PendingDocumentTransition,
@@ -1473,9 +1480,9 @@ impl TerminalWindow {
                     match choice {
                         1 => app.save_document(window, cx),
                         2 => {
-                            let transition = app.document_pane.pending_document_transition.take();
-                            app.clear_document(cx);
-                            if let Some(transition) = transition {
+                            if let Some(transition) =
+                                app.document_pane.pending_document_transition.take()
+                            {
                                 transition(app, window, cx);
                             }
                         }
@@ -2068,6 +2075,18 @@ impl TerminalWindow {
             self.document_pane.document_request
         );
         let code_footer = self.document_code_footer(&identity, rendered);
+        let source = !rendered
+            && matches!(
+                &self.document_pane.open_document,
+                Some((id, DocumentPreview::Text(preview))) if id == &checkout_id && preview.path == path
+            );
+        let background = if source {
+            self.frame
+                .material
+                .work_surface(roles.content, self.frame.appearance.editor_opacity)
+        } else {
+            roles.surface_base
+        };
         let format_language = self
             .document_pane
             .document_format_language(&grammar_key, &path);
@@ -2082,7 +2101,7 @@ impl TerminalWindow {
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .bg(roles.surface_base)
+                .bg(background)
                 .child(self.document_header(cx, roles, &path, &checkout_id, grammar_selector))
                 .child(div().flex_1().min_w_0().min_h_0().child(body))
                 .when_some(code_footer, |pane, footer| {
@@ -2351,15 +2370,8 @@ impl TerminalWindow {
         self.files_panel
             .git_status
             .get(checkout_id)
-            .filter(|status| status.files.iter().any(|file| file.path == path))
-            .map(|status| {
-                let file = status
-                    .files
-                    .iter()
-                    .find(|file| file.path == path)
-                    .expect("asked for");
-                (file.additions, file.deletions)
-            })
+            .and_then(|status| status.files.iter().find(|file| file.path == path))
+            .map(|file| (file.additions, file.deletions))
     }
 
     /// Code always has its Format footer.
@@ -2536,9 +2548,30 @@ impl TerminalWindow {
             .as_ref()
             .is_some_and(DocumentView::is_rendered);
         let other_reading = Self::document_other_reading(reading, rendered);
+        let mode = reading.map(|reading| match reading {
+            _ if !rendered => "Source".to_owned(),
+            Reading::Markdown(_) => "Markdown".to_owned(),
+            Reading::Picture { .. } => "Preview".to_owned(),
+            Reading::Table { table, .. } => {
+                let rows = table.rows.len();
+                let width = table.columns.len();
+                let count = if table.truncated {
+                    format!("{rows} of {}", table.total_rows)
+                } else {
+                    rows.to_string()
+                };
+                format!(
+                    "Table · {count} {} · {width} {}",
+                    if table.total_rows == 1 { "row" } else { "rows" },
+                    if width == 1 { "column" } else { "columns" }
+                )
+            }
+        });
         let changes = self.document_changes(checkout_id, path);
         let copy_path = self.document_copy_path(checkout_id, path);
+        let path_label = SharedString::from(path.to_owned());
         div()
+            .bg(roles.surface_base)
             .flex()
             .flex_none()
             .items_center()
@@ -2558,11 +2591,13 @@ impl TerminalWindow {
                         div()
                             .id("document-path")
                             .test_support()
+                            .aria_label(path_label.clone())
+                            .resting_tooltip(path_label.clone())
                             .min_w_0()
                             .truncate()
                             .text_xs()
                             .text_color(roles.text_muted)
-                            .child(path.to_owned()),
+                            .child(path_label),
                     )
                     // The icon that puts the file's path on the
                     // clipboard, beside the name that says which
@@ -2586,6 +2621,19 @@ impl TerminalWindow {
                         )
                     }),
             )
+            .when_some(mode, |header, mode| {
+                header.child(
+                    div()
+                        .id("document-reading-mode")
+                        .test_support()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(roles.accent)
+                        .aria_label(mode.clone())
+                        .child(mode),
+                )
+            })
             .when_some(grammar_selector, |header, selector| header.child(selector))
             .when_some(other_reading, |header, (label, accessibility, tooltip)| {
                 header.child(
@@ -2879,9 +2927,16 @@ mod tests {
     }
 
     fn open(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<Harness>) {
+        open_with_theme(cx, crate::theme::install)
+    }
+
+    fn open_with_theme(
+        cx: &mut TestAppContext,
+        install: fn(&mut App),
+    ) -> (gpui_kit::AnyWindowHandle, Entity<Harness>) {
         cx.update(|cx| {
             gpui_kit::init(cx);
-            crate::theme::install(cx);
+            install(cx);
         });
         let task = cx.update(|cx| {
             let bounds = gpui_kit::Bounds {
@@ -2928,11 +2983,57 @@ mod tests {
         }
     }
 
+    #[gpui_kit::test]
+    fn a_wide_table_pages_to_the_last_record_under_the_same_header(cx: &mut TestAppContext) {
+        let (window, harness) = open_with_theme(cx, |cx| crate::theme::install_palette(cx, 14.));
+        let records = "123456789012345678901234567890,".repeat(5);
+        let source = format!("a,b,c,d,e,f\n{}", format!("{records}end\n").repeat(300));
+        harness.update(cx, |harness, cx| {
+            harness.document = Some(("values.csv".into(), source));
+            cx.notify();
+        });
+        settle(cx, window);
+        cx.update_window(window, |_, window, cx| {
+            let view = harness.read(cx).view.as_ref().unwrap();
+            let Some(Reading::Table { grid, focus, .. }) = view.reading.clone() else {
+                panic!("expected table preview");
+            };
+            focus.focus(window, cx);
+            window.render_frame(cx);
+            let header = "document-table-grid-header";
+            let initial = window.find(header).bounds();
+            assert!(window.try_find("document-table-grid-row-299").is_none());
+            window.press("pagedown", cx);
+            window.render_frame(cx);
+            assert!(grid.vertical.offset().y < px(0.));
+            assert_eq!(window.find(header).bounds(), initial);
+            window.press("end", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("document-table-grid-row-0").is_none());
+            assert!(window.try_find("document-table-grid-row-299").is_some());
+            window.press("right", cx);
+            window.render_frame(cx);
+            let shifted = window.find(header).bounds();
+            assert!(shifted.origin.x < initial.origin.x);
+            assert_eq!(shifted.origin.y, initial.origin.y);
+            assert_eq!(
+                shifted.origin.x,
+                window.find("document-table-grid-row-299").bounds().origin.x
+            );
+            window.press("home", cx);
+            window.render_frame(cx);
+            assert_eq!(grid.vertical.offset().y, px(0.));
+            assert_eq!(window.find(header).bounds(), shifted);
+            assert!(window.try_find("document-table-grid-row-0").is_some());
+        })
+        .unwrap();
+    }
+
     /// A document taller than the pane is read from the middle of it, whichever
     /// reading is on screen.
     #[gpui_kit::test]
     fn a_document_taller_than_the_pane_scrolls_in_both_readings(cx: &mut TestAppContext) {
-        let (window, harness) = open(cx);
+        let (window, harness) = open_with_theme(cx, |cx| crate::theme::install_palette(cx, 14.));
         // Its source: the editor keeps a viewport onto a file taller than the pane.
         let source = (0..400)
             .map(|line| format!("let line_{line} = {line};\n"))

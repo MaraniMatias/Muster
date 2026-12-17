@@ -1250,7 +1250,7 @@ impl TerminalWindow {
                 .content(|content: DialogContent, _, _| {
                     content.child(
                         div().text_size(px(12.)).child(
-                            "This deletes only timestamped Markdown exports with Muster's ownership marker in ~/.muster/tmp/reviews. Every checkout writes there, so this clears the cache for all of them. Exports inside a checkout are never cleared here.",
+                            format!("This deletes only timestamped Markdown exports with Muster's ownership marker in ~/{}/tmp/reviews. Every checkout writes there, so this clears the cache for all of them. Exports inside a checkout are never cleared here.", muster_core::profile::Profile::active().directory()),
                         ),
                     )
                 })

@@ -1,17 +1,16 @@
 //! The native build's entry point.
 //!
-//! Three of gpui-kit's real entry points and nothing else: `application` opens
-//! the platform, `init` initialises the layers, and `open_window` builds a
-//! window over a [`TerminalWindow`].
-//!
-//! [`TerminalWindow`]: muster_native::app::TerminalWindow
+//! The workspace supplies its own per-window background to GPUI Kit's root.
 
-use gpui_kit::{App, AppContext, Window};
-
-use muster_native::app::{self, TerminalWindow};
+use muster_native::app;
 
 /// The lock is acquired before GPUI starts, so no application window can own this alert.
 fn report_startup_error(error: &str) {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let title = match muster_core::profile::Profile::active() {
+        muster_core::profile::Profile::Standard => "Muster couldn’t start",
+        muster_core::profile::Profile::Dev => "Muster Dev couldn’t start",
+    };
     eprintln!("muster: {error}");
     #[cfg(target_os = "macos")]
     {
@@ -21,17 +20,17 @@ fn report_startup_error(error: &str) {
                 "-e",
                 "on run argv",
                 "-e",
-                "display alert \"Muster couldn’t start\" message (item 1 of argv) as critical",
+                "display alert (item 1 of argv) message (item 2 of argv) as critical",
                 "-e",
                 "end run",
                 "--",
+                title,
                 error,
             ])
             .status();
     }
     #[cfg(target_os = "linux")]
     {
-        let title = "Muster couldn’t start";
         if std::process::Command::new("/usr/bin/zenity")
             .args(["--error", "--no-markup", "--title", title, "--text", error])
             .status()
@@ -45,6 +44,10 @@ fn report_startup_error(error: &str) {
 }
 
 fn main() {
+    if let Err(error) = app::launch_profile(std::env::args_os()).activate() {
+        report_startup_error(error);
+        std::process::exit(1);
+    }
     // This stack guard outlives GPUI's quit callbacks and their final writer
     // flush. OS process death also releases it, without stale PID recovery.
     // Before anything that can log: without a sink installed, every record
@@ -82,16 +85,7 @@ fn main() {
             // The window's own size, as its own file keeps it: the window opens
             // at it, and it is the size the window comes back to.
             let geometry = app::restored_geometry();
-            let window = gpui_kit::open_window(
-                app::window_bounds(geometry, cx),
-                cx,
-                move |window: &mut Window, cx: &mut App| {
-                    // Before the window exists: a quit that arrives while the shell
-                    // is spawning has to find somebody already holding it.
-                    app::install_quit_path(cx);
-                    cx.new(|cx| TerminalWindow::new(window, geometry, cx))
-                },
-            );
+            let window = muster_native::material::open_workspace(geometry, cx);
             // The window opens on a later tick, so its failure cannot be
             // answered here by an `expect`. A window that never opens leaves
             // an app nobody can see and nobody can quit, so the failure is

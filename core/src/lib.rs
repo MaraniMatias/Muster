@@ -3,6 +3,9 @@
 //! This crate has no GUI dependency, so backend checks can run without compiling
 //! the toolkit. The application crate owns windows, widgets and the VT parser.
 
+/// Per-process namespace for Muster-owned files and locks.
+pub mod profile;
+
 /// PTY process lifetime, bounded writes, group-safe shutdown and process introspection.
 pub mod pty;
 

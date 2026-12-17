@@ -44,6 +44,30 @@ use crate::tooltip::RestingTooltip;
 pub(crate) const SIDEBAR_DRAG_THRESHOLD: f32 = 5.0;
 pub(crate) const SIDEBAR_SCROLL_EDGE: f32 = 36.0;
 
+/// Never clip a shortcut or take space from the action it describes.
+pub(crate) fn shortcut_hint(
+    window: &Window,
+    id: &'static str,
+    shortcut: &'static str,
+    room: f32,
+    ink: Hsla,
+) -> Option<AnyElement> {
+    const SIZE: f32 = 11.;
+    if room <= 0. || sidebar_text_width(window, shortcut, SIZE) > px(room) {
+        return None;
+    }
+    Some(
+        div()
+            .id(id)
+            .test_support()
+            .whitespace_nowrap()
+            .text_size(px(SIZE))
+            .text_color(ink)
+            .child(shortcut)
+            .into_any_element(),
+    )
+}
+
 /// The sizes the repository heading's name and path are drawn at.
 ///
 /// The two are one line of text, so their baselines have to meet: the sizes
@@ -154,13 +178,25 @@ pub(crate) fn session_row_label(
     said
 }
 
-/// What a terminal row wearing Pi's glyph says about the task in front of it.
-///
-/// Three answers and two inks: a turn that is running moves and wears the
-/// accent, a turn that failed wears the danger ink, and everything else is
-/// neutral. A turn that stopped to ask something is neutral too: the panel has
-/// no shape for a question this program asked, so the row says nothing about
-/// it rather than inventing a state.
+/// A short status for verified Pi sessions. Never infer why a turn is blocked.
+pub(crate) fn pi_badge(status: &crate::terminal::SessionStatus) -> Option<&'static str> {
+    if status.poll_error.is_some()
+        || status.shell != ShellState::Running
+        || crate::navigation::foreground_program(status.foreground.app.as_deref())
+            != Some(ForegroundProgram::Pi)
+    {
+        return None;
+    }
+    match status.pi_task? {
+        PiTaskState::Working => Some("Working"),
+        PiTaskState::Blocked => Some("Blocked"),
+        PiTaskState::Done => Some("Done"),
+        PiTaskState::Error => Some("Failed"),
+        PiTaskState::Idle => None,
+    }
+}
+
+/// Detailed task wording and motion for the Pi glyph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PiRowState {
     /// The words the row says beside its name.
@@ -361,11 +397,9 @@ impl TerminalWindow {
         if item.shown_by(self) {
             return;
         }
-        self.request_document_transition(
-            Box::new(move |app, window, cx| app.open_item_now(item, window, cx)),
-            window,
-            cx,
-        );
+        // Both targets already request the document decision. Wrapping
+        // them in another transition would prompt twice on Discard.
+        self.open_item_now(item, window, cx);
     }
 
     /// Open the view the row names.
@@ -589,13 +623,13 @@ pub(crate) fn sidebar_drag_dispatcher(
 }
 
 impl TerminalWindow {
-    fn select_session_after_document_decision(
+    pub(crate) fn select_session_after_document_decision(
         &mut self,
         id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.navigation.select_session(id) {
+        if !self.interaction.closing_sessions.contains(id) && self.navigation.select_session(id) {
             self.clear_document(cx);
             self.diff_pane.open_diff = None;
             self.persist();
@@ -1042,7 +1076,7 @@ impl TerminalWindow {
             );
         }
         let ghost = self.sidebar_drag_ghost();
-        self.sidebar_panel(cx, rows, drag_dispatcher, ghost, dragging)
+        self.sidebar_panel(window, cx, rows, drag_dispatcher, ghost, dragging)
     }
 
     fn sidebar_drag_dispatcher_element(
@@ -1153,7 +1187,7 @@ impl TerminalWindow {
             .w_full()
             .hover(|style| style.bg(roles.hover))
             .pl(px(10.))
-            .pr(px(8.))
+            .pr(px(if has_menu { 36. } else { 8. }))
             .pt(px(8.))
             .pb(px(4.))
             // The workdir that is being carried is still on the panel, and
@@ -1256,6 +1290,8 @@ impl TerminalWindow {
                         div()
                             .id(SharedString::from(format!("repo-path-{id}")))
                             .test_support()
+                            // Give the name its natural width before allocating the path.
+                            .flex_1()
                             .min_w_0()
                             .overflow_hidden()
                             .text_ellipsis()
@@ -1469,11 +1505,33 @@ impl TerminalWindow {
             };
             sidebar_text_width(window, &text, 11.).as_f32()
         });
-        let name = sidebar_name(
-            window,
-            &title,
-            self.navigation.sidebar_width - 57. - figures_width - if has_close { 28. } else { 0. },
-        );
+        let room =
+            self.navigation.sidebar_width - 57. - figures_width - if has_close { 28. } else { 0. };
+        let blocked = if folded && !checkout.is_missing {
+            checkout
+                .sessions
+                .iter()
+                .filter(|session| {
+                    !self.interaction.closing_sessions.contains(&session.id)
+                        && self
+                            .terminals_state
+                            .terminals
+                            .get(&session.id)
+                            .is_some_and(|live| {
+                                live.checkout_id == id && live.shell.session.pi_blocked()
+                            })
+                })
+                .count()
+        } else {
+            0
+        };
+        let summary = (blocked > 0).then(|| format!("{blocked} blocked"));
+        let badge = summary.as_deref().and_then(|label| {
+            let width = sidebar_text_width(window, label, 11.).as_f32() + 7.;
+            // Keep room for a useful branch name, counts and hover actions.
+            (room - width >= 56.).then_some((label, width))
+        });
+        let name = sidebar_name(window, &title, room - badge.map_or(0., |(_, width)| width));
         let icon = if checkout.is_missing {
             IconName::FolderX
         } else if self.navigation.home.as_deref() == Some(&id) {
@@ -1494,6 +1552,7 @@ impl TerminalWindow {
             .flex()
             .items_center()
             .relative()
+            .rounded(px(4.))
             .h(px(26.))
             .gap(px(7.))
             .px(px(8.))
@@ -1555,10 +1614,15 @@ impl TerminalWindow {
                     .aria_selected(selected)
                     .accessibility_label(if checkout.is_missing {
                         format!("Unavailable worktree {title}")
+                    } else if let Some(label) = &summary {
+                        format!("Select worktree {title}, Pi: {label}")
                     } else {
                         format!("Select worktree {title}")
                     })
-                    .resting_tooltip(format!("{title} — {}", checkout.path))
+                    .resting_tooltip(match &summary {
+                        Some(label) => format!("{title} — {} · Pi: {label}", checkout.path),
+                        None => format!("{title} — {}", checkout.path),
+                    })
                     .disabled(checkout.is_missing)
                     .when(dragging && !checkout.is_missing, |button| button.cursor(gpui_kit::CursorStyle::ClosedHand))
                     .when(checkout.is_missing, |button| button.cursor(gpui_kit::CursorStyle::OperationNotAllowed))
@@ -1595,6 +1659,16 @@ impl TerminalWindow {
                     })
                     .child(name),
             )
+            .when_some(badge, |row, (label, _)| {
+                let reserve_close = has_close && line_slot.is_none();
+                row.child(
+                    div().id(format!("folded-pi-{id}")).test_support()
+                        .flex_none().text_size(px(11.)).text_color(roles.status.warning)
+                        .when(reserve_close && row_focused, |badge| badge.mr(px(28.)))
+                        .when(reserve_close, |badge| badge.group_hover(row_group.clone(), |style| style.mr(px(28.))))
+                        .child(label.to_owned())
+                )
+            })
             .when(repo.kind == RepoKind::Git && !checkout.is_missing, |row| {
                 match line_slot {
                     Some(counts) => row.child(Self::checkout_line_counts(&id, counts, &row_group, row_focused, has_close, cx)),
@@ -1778,11 +1852,14 @@ impl TerminalWindow {
             }
             (!parts.is_empty()).then(|| parts.join(" · "))
         });
+        let badge = pi_badge(&status);
+        let suffix = badge.or(agent_suffix.as_deref());
+        let blocked = badge.is_some() && status.pi_task == Some(PiTaskState::Blocked);
         // The trailing slot takes its room from the name, so a long name
         // is cut rather than pushed under the slot.
         let name_room = (self.navigation.sidebar_width
             - 73.
-            - agent_suffix.as_ref().map_or(0., |suffix| {
+            - suffix.map_or(0., |suffix| {
                 sidebar_text_width(window, suffix, 10.).as_f32() + 10.
             }))
         .max(24.);
@@ -1790,7 +1867,7 @@ impl TerminalWindow {
         // the shell: a report left over from a process that is gone
         // is not a report about this row.
         let pi = program == Some(ForegroundProgram::Pi);
-        let pi_task = pi.then_some(status.pi_task).flatten();
+        let pi_task = badge.and(status.pi_task);
         let pi_state = pi_row_state(pi_task);
         let pi_note = pi_state.note;
         let failed = !agent
@@ -1811,10 +1888,9 @@ impl TerminalWindow {
             "last command failed"
         } else if matches!(status.shell, ShellState::Exited { .. }) {
             "shell exited"
+        } else if blocked {
+            "blocked"
         } else if !pi_note.is_empty() {
-            // What Pi is doing. A blocked turn says nothing here:
-            // the panel has no shape for a question this program
-            // asked, so the row stays neutral.
             pi_note
         } else if let Some(state) = agent_state.as_ref() {
             state.note.as_str()
@@ -1865,7 +1941,7 @@ impl TerminalWindow {
                 .min_w_0()
                 .gap(px(7.))
                 .child({
-                    let color = if unknown {
+                    let color = if unknown || blocked {
                         roles.status.warning
                     } else if pi {
                         // What Pi is doing, in the panel's own
@@ -1907,15 +1983,21 @@ impl TerminalWindow {
                         .whitespace_nowrap()
                         .child(sidebar_name(window, &title, name_room)),
                 )
-                .when_some(agent_suffix, |row, suffix| {
+                .when_some(suffix, |row, suffix| {
                     row.child(
                         div()
                             .id(SharedString::from(format!("session-agent-{id}")))
                             .test_support()
                             .flex_shrink_0()
                             .text_size(px(10.))
-                            .text_color(roles.text_muted)
-                            .child(suffix),
+                            .text_color(if blocked {
+                                roles.status.warning
+                            } else if pi_state.failed {
+                                roles.status.danger_text
+                            } else {
+                                roles.text_muted
+                            })
+                            .child(suffix.to_owned()),
                     )
                 })
                 .into_any_element()
@@ -1978,6 +2060,7 @@ impl TerminalWindow {
             .relative()
             .pl(px(12.))
             .pr(px(8.))
+            .rounded(px(4.))
             .when(
                 self.interaction
                     .sidebar_drag
@@ -2205,6 +2288,7 @@ impl TerminalWindow {
                     .pl(px(12.))
                     .pr(px(8.))
                     .gap(px(7.))
+                    .rounded(px(4.))
                     // The same retained-while-hovered selection the
                     // terminal rows wear, and for the same reason:
                     // this row is what the pane is showing.
@@ -2306,6 +2390,7 @@ impl TerminalWindow {
             .pl(px(12.))
             .pr(px(8.))
             .gap(px(7.))
+            .rounded(px(4.))
             // The same retained-while-hovered selection the
             // terminal rows wear, and for the same reason: this
             // row is what the pane is showing, so the pointer
@@ -2486,8 +2571,17 @@ impl TerminalWindow {
             })
     }
 
-    fn sidebar_footer(&self, cx: &mut Context<Self>, dragging: bool) -> AnyElement {
+    fn sidebar_footer(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        dragging: bool,
+    ) -> AnyElement {
         let roles = Roles::of(cx);
+        // Leave room for the compact button's icon, padding and both gaps.
+        let label = "Open directory";
+        let room =
+            self.navigation.sidebar_width - 48. - sidebar_text_width(window, label, 14.).as_f32();
         div()
             .border_t_1()
             .border_color(roles.border)
@@ -2501,9 +2595,16 @@ impl TerminalWindow {
                     .w_full()
                     .h(px(26.))
                     .icon(IconName::FolderPlus)
-                    .label("Open directory")
-                    .accessibility_label("Open directory")
-                    .resting_tooltip("Open directory")
+                    .label(label)
+                    .children(shortcut_hint(
+                        window,
+                        "open-directory-hint",
+                        crate::app::OPEN_DIRECTORY_HINT,
+                        room,
+                        roles.text_muted,
+                    ))
+                    .accessibility_label(label)
+                    .resting_tooltip(format!("{label} — {}", crate::app::OPEN_DIRECTORY_HINT))
                     .disabled(self.interaction.opening || self.interaction.closing)
                     .when(
                         dragging && !self.interaction.opening && !self.interaction.closing,
@@ -2516,6 +2617,7 @@ impl TerminalWindow {
 
     fn sidebar_panel(
         &self,
+        window: &Window,
         cx: &mut Context<Self>,
         rows: Vec<AnyElement>,
         drag_dispatcher: Option<AnyElement>,
@@ -2540,7 +2642,7 @@ impl TerminalWindow {
             .when(dragging, |panel| {
                 panel.cursor(gpui_kit::CursorStyle::ClosedHand)
             })
-            .bg(roles.surface)
+            .bg(self.frame.material.panel(&roles))
             .child(
                 div()
                     .id("navigation-scroll")
@@ -2552,10 +2654,44 @@ impl TerminalWindow {
                     .flex_col()
                     .overflow_y_scroll()
                     .track_scroll(&self.frame.scroll)
+                    // Scroll away with the tree. A fixed header would take
+                    // another row from the shortest stacked layout.
+                    .child(
+                        div()
+                            .id("workspaces-heading")
+                            .test_support()
+                            .h(px(32.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pl(px(10.))
+                            .pr(px(6.))
+                            .text_size(px(12.))
+                            .text_color(roles.text_muted)
+                            .child("Workspaces")
+                            .child(
+                                Button::new("add-workspace")
+                                    .text()
+                                    .small()
+                                    .compact()
+                                    .icon(IconName::Plus)
+                                    .accessibility_label("Open directory")
+                                    .resting_tooltip("Open directory")
+                                    .disabled(
+                                        self.interaction.opening
+                                            || self.interaction.closing
+                                            || dragging,
+                                    )
+                                    .on_click(cx.listener(|app, _, window, cx| {
+                                        app.choose_directory(window, cx);
+                                    })),
+                            ),
+                    )
                     .children(rows)
                     .vertical_scrollbar(&self.frame.scroll),
             )
-            .child(self.sidebar_footer(cx, dragging))
+            .child(self.sidebar_footer(window, cx, dragging))
             .when_some(drag_dispatcher, |panel, dispatcher| panel.child(dispatcher))
             .when_some(ghost, |panel, (position, name, terminal)| {
                 panel.child(

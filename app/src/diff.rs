@@ -29,7 +29,7 @@ use muster_core::navigation::DiffOrigin;
 use muster_core::review::{self, AnchorOutcome, ReviewSide};
 use muster_core::workspace::{Repo, RepoKind};
 
-use crate::table::{grid_element, Grid, GridMode, GridRow, RowTone};
+use crate::table::{grid_element, Grid, GridMode};
 
 pub(crate) const MAX_RETAINED_PATCH_BYTES: usize = 32 * 1024 * 1024;
 
@@ -463,6 +463,9 @@ fn diff_file_header_row(
     div()
         .id(format!("diff-{copy}file-{path}"))
         .test_support()
+        // The toolkit reuses the patch fill for its sticky copy. Shield
+        // the pinned label from source text scrolling underneath it.
+        .when(pinned, |row| row.bg(roles.content))
         // The row is the file's collapse control, the way the
         // chevron beside it is: one gesture and one meaning, on
         // every pixel of the row rather than on sixteen of them.
@@ -549,7 +552,7 @@ fn diff_file_header_row(
 fn review_composer_card(
     composer_input: Option<&Entity<gpui_kit::component::input::TextareaState>>,
     composer_picker: Option<&Entity<gpui_kit::component::select::SelectState<Vec<SharedString>>>>,
-    composer_start: usize,
+    composer_lines: (usize, usize),
     composer_side: &str,
     composer_can_save: bool,
     annotation_weak: &gpui_kit::WeakEntity<TerminalWindow>,
@@ -560,8 +563,12 @@ fn review_composer_card(
     };
     let save = annotation_weak.clone();
     let cancel = annotation_weak.clone();
-    let start = composer_start;
-    let side = composer_side;
+    let (start, end) = composer_lines;
+    let range = if start == end {
+        format!("{composer_side} line {start}")
+    } else {
+        format!("{composer_side} lines {start}–{end}")
+    };
     let save_shortcut_hint = if cfg!(target_os = "macos") {
         "Cmd+Return to save"
     } else {
@@ -581,7 +588,7 @@ fn review_composer_card(
         // below it.
         .m_neg_3()
         .border_1()
-        .border_color(roles.border)
+        .border_color(roles.accent)
         .bg(roles.surface)
         // What is inside the box is Legacy's: the field has room
         // to write in and the buttons are not glued to it.
@@ -606,7 +613,8 @@ fn review_composer_card(
                         .test_support()
                         .min_w_0()
                         .flex_shrink_0()
-                        .child(format!("{side} line {start}")),
+                        .aria_label(range.clone())
+                        .child(range),
                 )
                 .child(
                     // The select fills whatever the wrapper is,
@@ -620,6 +628,14 @@ fn review_composer_card(
                             .menu_width(px(96.))
                             .accessibility_label("First line of the range"),
                     ),
+                )
+                .child(
+                    div()
+                        .id("review-draft-hint")
+                        .test_support()
+                        .min_w_0()
+                        .text_color(roles.accent)
+                        .child("Draft · Unsaved edits aren’t included"),
                 ),
         )
         .child(
@@ -680,6 +696,7 @@ fn review_composer_card(
 fn review_note_card(
     note: &muster_core::review::ReviewNote,
     outcome: AnchorOutcome,
+    include_outdated: bool,
     annotation_weak: &gpui_kit::WeakEntity<TerminalWindow>,
     checkout_id: &str,
     roles: Roles,
@@ -770,10 +787,18 @@ fn review_note_card(
         )
         .child(div().py_1().child(note.content.clone()));
     if note.outdated {
+        let message = if include_outdated {
+            "Outdated · Included in review"
+        } else {
+            "Outdated · Excluded from review"
+        };
         card = card.child(
             div()
+                .id(format!("review-anchor-status-{}", note.id))
+                .test_support()
+                .aria_label(message)
                 .text_color(roles.status.warning)
-                .child("This anchor changed; it is excluded from export unless included."),
+                .child(message),
         );
     } else if let Some(message) = match outcome {
         AnchorOutcome::Changed => Some("This anchor changed."),
@@ -845,14 +870,14 @@ type ComposerPickerRef<'a> =
 type ComposerInputs<'a, 'b, 'c> = (
     ComposerInputRef<'a>,
     ComposerPickerRef<'b>,
-    usize,
+    (usize, usize),
     &'c str,
     bool,
 );
 type ReviewNoteViews<'a> =
     &'a std::collections::HashMap<String, (muster_core::review::ReviewNote, AnchorOutcome)>;
 type ReviewNotices<'a> = &'a std::collections::HashMap<String, (String, bool)>;
-type AnnotationNotes<'a, 'b> = (ReviewNoteViews<'a>, ReviewNotices<'b>);
+type AnnotationNotes<'a, 'b> = (ReviewNoteViews<'a>, ReviewNotices<'b>, bool);
 
 fn diff_annotation_element(
     annotation: &DiffAnnotation,
@@ -862,16 +887,16 @@ fn diff_annotation_element(
     notes: AnnotationNotes<'_, '_>,
     context: (&str, &str, &gpui_kit::WeakEntity<TerminalWindow>),
 ) -> AnyElement {
-    let (composer_input, composer_picker, composer_start, composer_side, composer_can_save) =
+    let (composer_input, composer_picker, composer_lines, composer_side, composer_can_save) =
         composer;
-    let (note_views, notices) = notes;
+    let (note_views, notices, include_outdated) = notes;
     let (checkout_id, id, annotation_weak) = context;
     let annotation_id = annotation.id().to_string();
     if annotation_id == "review-composer" {
         return review_composer_card(
             composer_input,
             composer_picker,
-            composer_start,
+            composer_lines,
             composer_side,
             composer_can_save,
             annotation_weak,
@@ -879,7 +904,14 @@ fn diff_annotation_element(
         );
     }
     if let Some((note, outcome)) = note_views.get(&annotation_id) {
-        return review_note_card(note, *outcome, annotation_weak, checkout_id, roles);
+        return review_note_card(
+            note,
+            *outcome,
+            include_outdated,
+            annotation_weak,
+            checkout_id,
+            roles,
+        );
     }
     let path = annotation.path().to_string();
     let (message, retry) = notices.get(&path).cloned().unwrap_or_default();
@@ -897,24 +929,23 @@ fn review_title_row(
         gpui_kit::WeakEntity<TerminalWindow>,
     ),
     roles: Roles,
-    state: (usize, bool, bool, bool, bool, bool),
+    review: &crate::review::ReviewState,
+    note_count: usize,
     suggest: (bool, &'static str),
 ) -> AnyElement {
     let (title, selected, source) = heading;
     let (weak, close) = entities;
-    let (
-        note_count,
-        exporting_review,
-        destination_busy,
-        opencode_loading,
-        opencode_selected,
-        has_pending_opencode,
-    ) = state;
+    let exporting_review = review.exporting;
+    let destination_busy = review.destination_busy;
+    let opencode_loading = review.opencode_loading;
+    let opencode_selected = review.opencode_selected();
+    let has_pending_opencode = !crate::review::can_start_opencode_round(&review.opencode_rounds);
     let (suggest_disabled, suggest_help) = suggest;
     div()
         .id("review-title-row")
         .test_support()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap_2()
         .min_w_0()
@@ -938,8 +969,7 @@ fn review_title_row(
                 // The copy is of the very path the title names,
                 // and a whole change set names no file, so it
                 // has nothing to copy.
-                .when_some(selected.clone(), |row, path| {
-                    let copy = path.clone();
+                .when_some(selected, |row, path| {
                     let copied = weak.clone();
                     row.child(
                         Button::new("copy-diff-path")
@@ -954,7 +984,7 @@ fn review_title_row(
                             .resting_tooltip(format!("Copy the path of {path}"))
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
-                                    copy.clone(),
+                                    path.clone(),
                                 ));
                                 let _ = copied.update(cx, |app, cx| {
                                     app.push_info("Path copied to clipboard", cx)
@@ -998,7 +1028,7 @@ fn review_title_row(
                         .disabled(unavailable || (opencode_selected && has_pending_opencode))
                         .when(!opencode_selected, |button| {
                             button.resting_tooltip(
-                                "Copy the review as Markdown and clear the copied notes",
+                                "Copy review as Markdown. Only included notes are completed.",
                             )
                         })
                         .on_click(move |_, window, cx| {
@@ -1130,44 +1160,58 @@ fn review_title_row(
         .into_any_element()
 }
 
-type ReviewOpencode = (
-    bool,
-    Vec<muster_core::opencode::AgentSession>,
-    usize,
-    Option<Entity<gpui_kit::component::input::InputState>>,
-    String,
-    Option<String>,
-    Option<String>,
-);
+pub(crate) fn review_note_summary(saved: usize, included: usize) -> String {
+    format!("{saved} saved · {included} included")
+}
 
 fn review_secondary_row(
     weak: &gpui_kit::WeakEntity<TerminalWindow>,
     roles: Roles,
-    notes: (usize, bool, bool),
+    review: &crate::review::ReviewState,
+    summary: Option<String>,
+    has_outdated: bool,
     exported: Option<String>,
-    opencode: ReviewOpencode,
-    destination: (
-        Option<String>,
-        &[muster_core::opencode::ReviewRound],
-        bool,
-        bool,
-    ),
 ) -> AnyElement {
-    let (note_count, has_outdated, include_outdated) = notes;
-    let (
-        opencode_selected,
-        opencode_choices,
-        opencode_total,
-        opencode_search,
-        opencode_target_label,
-        opencode_session,
-        opencode_status,
-    ) = opencode;
-    let (destination_error, opencode_rounds, destination_busy, opencode_loading) = destination;
+    let include_outdated = review.include_outdated;
+    let destination_busy = review.destination_busy;
+    let opencode_loading = review.opencode_loading;
+    let opencode_selected = review.opencode_selected();
+    let destination_error = opencode_selected
+        .then(|| review.destination_error.clone())
+        .flatten();
+    let opencode_rounds = &review.opencode_rounds;
+    let opencode_total = review.opencode_sessions.len();
+    let opencode_target_label = match &review.destination {
+        Some(muster_core::opencode::Destination::Opencode { session_id }) => review
+            .opencode_sessions
+            .iter()
+            .find(|session| &session.id == session_id)
+            .map(|session| session.display_title().to_string())
+            .unwrap_or_else(|| "Selected session".into()),
+        Some(muster_core::opencode::Destination::OpencodeNew) => "New session".into(),
+        _ => String::new(),
+    };
+    let opencode_search = review.opencode_search.clone();
+    let opencode_status = opencode_selected
+        .then(|| opencode_rounds.last())
+        .flatten()
+        .map(|round| {
+            format!(
+                "Review · {}",
+                crate::review::opencode_round_state(round.status)
+            )
+        });
+    let opencode_session = match (&review.destination, opencode_selected) {
+        (Some(muster_core::opencode::Destination::Opencode { session_id }), true) => {
+            Some(session_id.clone())
+        }
+        _ => None,
+    };
     div().id("review-secondary-row").test_support()
-                            .flex().items_center().gap_2().min_w_0().text_size(px(11.))
-                            .when(note_count > 0, |row| row.child(div().id("review-note-count").test_support()
-                                .text_color(roles.text_muted).child(format!("{note_count} {}", if note_count == 1 { "note" } else { "notes" }))))
+                            .flex().flex_wrap().items_center().gap_2().min_w_0().text_size(px(11.))
+                            .when_some(summary, |row, summary| row.child(div().id("review-note-count").test_support()
+                                .aria_label(format!("Review notes: {summary}"))
+                                .text_color(roles.text_muted).child(summary)))
                             .when(has_outdated, |row| {
                                 let toggle = weak.clone();
                                 row.child(Checkbox::new("review-outdated")
@@ -1205,7 +1249,6 @@ fn review_secondary_row(
                             })
                             .when(opencode_selected, |row| {
                                 let choose = weak.clone();
-                                let choices = opencode_choices.clone();
                                 // The search comes first: it is what narrows the
                                 // list the chooser below offers. It is only here
                                 // when the list is long enough to need one.
@@ -1231,9 +1274,14 @@ fn review_secondary_row(
                                         .dropdown_caret(true)
                                         .dropdown_menu_with_anchor(
                                             Anchor::TopRight,
-                                            move |menu, _, _| {
+                                            move |menu, _, cx| {
                                                 let mut menu = menu.min_w(px(260.));
-                                                for session in &choices {
+                                                // Filter the latest sessions only when this menu opens,
+                                                // never during ordinary diff repaints.
+                                                let Some(view) = choose.upgrade() else {
+                                                    return menu;
+                                                };
+                                                for session in view.read(cx).opencode_session_choices() {
                                                     let id = session.id.clone();
                                                     let title =
                                                         session.display_title().to_string();
@@ -1561,6 +1609,7 @@ impl TerminalWindow {
         div()
             .id("diff-table-strip")
             .test_support()
+            .bg(roles.surface_base)
             .flex_none()
             .flex()
             .items_center()
@@ -1639,28 +1688,10 @@ impl TerminalWindow {
             self.diff_pane.diff_table_key = key;
             self.diff_pane.diff_table_grid = Grid::new();
         }
-        let Some((columns, compared)) = self.diff_pane.diff_table_comparison.clone() else {
+        let Some((columns, compared)) = &self.diff_pane.diff_table_comparison else {
             return div().into_any_element();
         };
-        let rows = compared
-            .rows
-            .iter()
-            .map(|row| GridRow {
-                cells: row
-                    .new
-                    .as_ref()
-                    .or(row.old.as_ref())
-                    .map(Vec::as_slice)
-                    .unwrap_or_default(),
-                tone: match row.change {
-                    csv::RowChange::Unchanged => RowTone::Plain,
-                    csv::RowChange::Modified => RowTone::Modified,
-                    csv::RowChange::Added => RowTone::Added,
-                    csv::RowChange::Removed => RowTone::Removed,
-                },
-                changed: &row.changed_columns,
-            })
-            .collect::<Vec<_>>();
+
         let mut notice = compared.truncated.then(|| {
             format!(
                 "Compared the first {rows} records of each side. Read the patch for the whole change.",
@@ -1673,10 +1704,10 @@ impl TerminalWindow {
                     .into(),
             );
         }
-        let grid = self.diff_pane.diff_table_grid.clone();
         div()
             .id("diff-table")
             .test_support()
+            .bg(Roles::of(cx).surface_base)
             .size_full()
             .min_h_0()
             .flex()
@@ -1684,9 +1715,9 @@ impl TerminalWindow {
             .child(self.table_toggle_strip(path, true, cx))
             .child(div().flex_1().min_h_0().child(grid_element(
                 GridMode::Diff,
-                &grid,
-                &columns,
-                &rows,
+                &self.diff_pane.diff_table_grid,
+                columns,
+                &compared.rows,
                 notice,
                 window,
                 cx,
@@ -1810,7 +1841,24 @@ impl TerminalWindow {
             let mut files = Vec::with_capacity(paths.len());
             let mut parse_errors = std::collections::HashMap::new();
             let mut ready = std::collections::HashSet::new();
-            for path in paths {
+            // A checkout refresh often changes just one file. Reuse only a
+            // ready, unchanged slot of this exact viewer. DiffFile shares its
+            // parsed representation; placeholders and errors are not cached.
+            let previous = self
+                .diff_pane
+                .diff_view
+                .as_ref()
+                .filter(|view| view.owner == *owner);
+            for (index, slot @ (path, _)) in revisions.iter().enumerate() {
+                if let Some(view) = previous
+                    && view.revisions.get(index) == Some(slot)
+                    && view.ready.contains(path)
+                    && let Some(file) = view.state.read(cx).files().get(index)
+                {
+                    ready.insert(path.clone());
+                    files.push(file.clone());
+                    continue;
+                }
                 let parsed = self
                     .files_panel
                     .git_diff
@@ -1933,10 +1981,10 @@ impl TerminalWindow {
             .review
             .notes
             .get(checkout)
-            .cloned()
-            .unwrap_or_default()
             .into_iter()
+            .flatten()
             .filter(|note| paths.contains(&note.path))
+            .cloned()
             .collect::<Vec<_>>();
         self.review
             .anchor_hashes
@@ -1946,7 +1994,7 @@ impl TerminalWindow {
         let mut note_lines = std::collections::HashMap::new();
         let mut complete_diffs = std::collections::HashMap::new();
         for note in &notes_for_checkout {
-            if note_lines.contains_key(&note.path) {
+            if complete_diffs.contains_key(&note.path) {
                 continue;
             }
             let key = (checkout.to_owned(), note.path.clone());
@@ -1974,29 +2022,14 @@ impl TerminalWindow {
                 ),
             );
         }
-        if let Some(notes) = self.review.notes.get_mut(checkout) {
-            for note in notes.iter_mut().filter(|note| paths.contains(&note.path)) {
-                if let Some(current_hash) = note_lines
-                    .get(&note.path)
-                    .and_then(|hashes| hashes.get(&(note.side, note.line_start)))
-                    .and_then(Option::as_ref)
-                    && current_hash != &note.code_hash
-                {
-                    note.outdated = true;
-                }
-            }
-        }
-        let notes_for_checkout = self
-            .review
-            .notes
-            .get(checkout)
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|note| paths.contains(&note.path))
-            .collect::<Vec<_>>();
-        let mut note_views = std::collections::HashMap::new();
-        for note in notes_for_checkout {
+        let mut note_views = std::collections::HashMap::with_capacity(notes_for_checkout.len());
+        let Some(notes) = self.review.notes.get_mut(checkout) else {
+            return note_views;
+        };
+        for note in notes {
+            let Some(&complete) = complete_diffs.get(&note.path) else {
+                continue;
+            };
             let position = DiffLinePosition::new(
                 note.path.clone(),
                 match note.side {
@@ -2006,13 +2039,16 @@ impl TerminalWindow {
                 note.line_end.unwrap_or(note.line_start),
             );
             let outcome = review::anchor_outcome_hash(
-                &note,
+                note,
                 note_lines
                     .get(&note.path)
                     .and_then(|hashes| hashes.get(&(note.side, note.line_start)))
                     .and_then(Option::as_deref),
-                complete_diffs.get(&note.path).copied().unwrap_or(false),
+                complete,
             );
+            if outcome == AnchorOutcome::Changed {
+                note.outdated = true;
+            }
             let annotation_id = format!("review-note-{}", note.id);
             if matches!(outcome, AnchorOutcome::Missing | AnchorOutcome::Unknown) {
                 // A line annotation has no row to attach to when an anchor has disappeared.
@@ -2024,7 +2060,7 @@ impl TerminalWindow {
             } else {
                 annotations.push(DiffAnnotation::line(annotation_id.clone(), position));
             }
-            note_views.insert(format!("review-note-{}", note.id), (note, outcome));
+            note_views.insert(annotation_id, (note.clone(), outcome));
         }
         note_views
     }
@@ -2055,7 +2091,6 @@ impl TerminalWindow {
         // Every note in the round, and not only the ones on screen: a save sends
         // the review, not the file that happens to be open in it.
         let note_count = self.review.notes_for(checkout, None);
-        let exporting_review = self.review.exporting;
         // Name the last export only for its checkout and the files it covered.
         // All changes keeps the checkout-wide receipt; file navigation only hides it.
         let exported = self
@@ -2067,55 +2102,21 @@ impl TerminalWindow {
                     && selected.is_none_or(|path| export.note_paths.contains(path))
             })
             .map(|export| export.path.display().to_string());
-        let has_pending_opencode =
-            !crate::review::can_start_opencode_round(&self.review.opencode_rounds);
-        let include_outdated = self.review.include_outdated;
-        let destination_busy = self.review.destination_busy;
-        let opencode_loading = self.review.opencode_loading;
-        let opencode_selected = self.review.opencode_selected();
-        let destination_error = opencode_selected
-            .then(|| self.review.destination_error.clone())
-            .flatten();
-        let opencode_rounds = self.review.opencode_rounds.clone();
-        let opencode_choices = self.opencode_session_choices();
-        let opencode_total = self.review.opencode_sessions.len();
-        let opencode_target_label = match &self.review.destination {
-            Some(muster_core::opencode::Destination::Opencode { session_id }) => self
-                .review
-                .opencode_sessions
-                .iter()
-                .find(|session| &session.id == session_id)
-                .map(|session| session.display_title().to_string())
-                .unwrap_or_else(|| "Selected session".into()),
-            Some(muster_core::opencode::Destination::OpencodeNew) => "New session".into(),
-            _ => String::new(),
-        };
-        let opencode_search = self.review.opencode_search.clone();
-        let opencode_status = opencode_selected
-            .then(|| opencode_rounds.last())
-            .flatten()
-            .map(|round| {
-                format!(
-                    "Review · {}",
-                    crate::review::opencode_round_state(round.status)
-                )
-            });
-        let opencode_session = match (&self.review.destination, opencode_selected) {
-            (Some(muster_core::opencode::Destination::Opencode { session_id }), true) => {
-                Some(session_id.clone())
-            }
-            _ => None,
-        };
-        let has_outdated = self
+
+        let notes = self
             .review
             .notes
             .get(checkout)
-            .is_some_and(|notes| notes.iter().any(|note| note.outdated));
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let summary = (!notes.is_empty()).then(|| review_note_summary(notes.len(), note_count));
+        let has_outdated = notes.iter().any(|note| note.outdated);
         let weak = cx.weak_entity();
         let close = weak.clone();
         div()
             .id("review-toolbar")
             .test_support()
+            .bg(roles.surface_base)
             .flex()
             .flex_col()
             .gap_1()
@@ -2130,36 +2131,17 @@ impl TerminalWindow {
                 (title, selected.cloned(), source),
                 (&weak, close),
                 roles,
-                (
-                    note_count,
-                    exporting_review,
-                    destination_busy,
-                    opencode_loading,
-                    opencode_selected,
-                    has_pending_opencode,
-                ),
+                &self.review,
+                note_count,
                 (suggest_disabled, suggest_help),
             ))
             .child(review_secondary_row(
                 &weak,
                 roles,
-                (note_count, has_outdated, include_outdated),
+                &self.review,
+                summary,
+                has_outdated,
                 exported,
-                (
-                    opencode_selected,
-                    opencode_choices,
-                    opencode_total,
-                    opencode_search,
-                    opencode_target_label,
-                    opencode_session,
-                    opencode_status,
-                ),
-                (
-                    destination_error,
-                    &opencode_rounds,
-                    destination_busy,
-                    opencode_loading,
-                ),
             ))
             .into_any_element()
     }
@@ -2231,6 +2213,7 @@ impl TerminalWindow {
             .map(|path| DiffAnnotation::file(format!("diff-notice-{path}"), path.clone()))
             .collect::<Vec<_>>();
         let note_views = self.review_annotations(checkout, &paths, &ready_paths, &mut annotations);
+        let include_outdated = self.review.include_outdated;
         let composer =
             self.review.composer.as_ref().filter(|composer| {
                 composer.checkout_id == *checkout && paths.contains(&composer.path)
@@ -2248,7 +2231,9 @@ impl TerminalWindow {
         } else {
             "Insert the note's highlighted code as editable comment text."
         };
-        let composer_start = composer.map(|composer| composer.line_start).unwrap_or(1);
+        let composer_lines = composer
+            .map(|composer| (composer.line_start, composer.line_end))
+            .unwrap_or_default();
         let composer_side = composer
             .map(|composer| composer.side.as_str())
             .unwrap_or("new");
@@ -2362,16 +2347,19 @@ impl TerminalWindow {
                     (
                         composer_input.as_ref(),
                         composer_picker.as_ref(),
-                        composer_start,
+                        composer_lines,
                         composer_side,
                         composer_can_save,
                     ),
-                    (&note_views, &notices),
+                    (&note_views, &notices, include_outdated),
                     (&checkout_id, &id, &annotation_weak),
                 )
             })
             .size_full()
-            .bg(roles.content)
+            .bg(self
+                .frame
+                .material
+                .work_surface(roles.content, self.frame.appearance.diff_opacity))
             .text_color(roles.content_text);
         let body = if paths.is_empty() {
             self.diff_empty_change_set_element(checkout, cx)
@@ -2385,7 +2373,7 @@ impl TerminalWindow {
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .bg(roles.surface_base)
+                .when(paths.is_empty(), |pane| pane.bg(roles.surface_base))
                 .text_color(roles.text)
                 .child(self.review_toolbar_element(
                     &owner,

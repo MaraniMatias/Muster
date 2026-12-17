@@ -22,13 +22,14 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, prelude::FluentBuilder, px, AnyElement, Context, Entity, InteractiveElement, IntoElement,
-    ParentElement, Styled, Subscription, TestSupportExt,
+    ParentElement, StatefulInteractiveElement, Styled, Subscription, TestSupportExt,
 };
 use muster_core::navigation::WorktreeRemovalInfo;
 use muster_core::workspace::RepoKind;
 
 use crate::app::TerminalWindow;
 use crate::theme::Roles;
+use crate::tooltip::RestingTooltip;
 
 /// The one worktree this window is removing, if it is removing one.
 pub(crate) struct WorktreeRemovalDraft {
@@ -134,10 +135,14 @@ impl TerminalWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let roles = Roles::of(cx);
-        let ready = draft.location.is_some()
+        let task_name = draft.task.read(cx).value();
+        let destination = draft
+            .location
+            .as_deref()
+            .map(|location| muster_core::navigation::worktree_destination(location, &task_name));
+        let ready = matches!(destination, Some(Ok(_)))
             && !draft.busy
             && !draft.loading_defaults
-            && !draft.task.read(cx).value().trim().is_empty()
             && !draft.branch.read(cx).value().trim().is_empty()
             && !draft.base.read(cx).value().trim().is_empty();
         // The content builder is called again on every repaint, so it holds the
@@ -146,10 +151,7 @@ impl TerminalWindow {
         let task = draft.task.clone();
         let branch = draft.branch.clone();
         let base = draft.base.clone();
-        let origin = draft
-            .location
-            .as_ref()
-            .map(|location| format!("Worktrees are created under {}", location.display()));
+        let busy = draft.busy;
         let error = draft.error.clone();
         let loading_defaults = draft.loading_defaults;
         let context = self
@@ -170,7 +172,7 @@ impl TerminalWindow {
         Dialog::new(cx)
             .bg(roles.surface_raised)
             .border_color(roles.border_strong)
-            .width(px(440.))
+            .width(px(496.))
             .title("Create worktree")
             .content(move |content: DialogContent, _, _| {
                 let content = content.when_some(context.clone(), |content, context| {
@@ -193,24 +195,22 @@ impl TerminalWindow {
                     .child(div().text_size(px(12.)).child("Task name"))
                     .child(
                         Input::new(&task)
+                            .disabled(busy)
                             .small()
                             .bg(roles.surface_base)
                             .aria_label("Task name")
                             .w_full(),
                     )
-                    // Legacy says this under the field, and the native dialog
-                    // had dropped it: the task name is the directory on disk,
-                    // and a person who does not know that will not predict the
-                    // path their worktree lands in.
                     .child(
                         div()
                             .text_size(px(11.))
                             .text_color(roles.text_muted)
-                            .child("Used as directory name; unsafe characters are cleaned by Git."),
+                            .child("The task name determines the folder, not the branch."),
                     )
                     .child(div().mt_3().text_size(px(12.)).child("New branch"))
                     .child(
                         Input::new(&branch)
+                            .disabled(busy)
                             .small()
                             .bg(roles.surface_base)
                             .aria_label("New branch")
@@ -224,18 +224,38 @@ impl TerminalWindow {
                     )
                     .child(
                         Input::new(&base)
+                            .disabled(busy)
                             .small()
                             .bg(roles.surface_base)
                             .aria_label("Starting from branch")
                             .w_full(),
                     );
-                if let Some(origin) = origin.clone() {
+                if let Some(preview) = &destination {
+                    let (label, color) = match preview {
+                        Ok(path) => (escape_git_path(&path.to_string_lossy()), roles.text),
+                        Err(reason) => (reason.clone(), roles.status.warning),
+                    };
                     content = content.child(
                         div()
                             .mt_2()
-                            .text_size(px(11.))
-                            .text_color(roles.text_muted)
-                            .child(origin),
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(roles.text_muted)
+                                    .child("New directory"),
+                            )
+                            .child(
+                                div()
+                                    .id("worktree-destination")
+                                    .test_support()
+                                    .text_size(px(12.))
+                                    .text_color(color)
+                                    .truncate()
+                                    .aria_label(label.clone())
+                                    .child(label.clone())
+                                    .resting_tooltip(label),
+                            ),
                     );
                 }
                 if let Some(error) = error.clone() {
@@ -251,14 +271,17 @@ impl TerminalWindow {
             })
             .footer(
                 DialogFooter::new()
-                    .child(Button::new("worktree-cancel").label("Cancel").on_click(
-                        move |_, _window, cx| {
-                            let _ = cancel_button.update(cx, |app, cx| {
-                                close_worktree_dialog(app, cx);
-                                cx.notify();
-                            });
-                        },
-                    ))
+                    .child(
+                        Button::new("worktree-cancel")
+                            .label("Cancel")
+                            .disabled(busy)
+                            .on_click(move |_, _window, cx| {
+                                let _ = cancel_button.update(cx, |app, cx| {
+                                    close_worktree_dialog(app, cx);
+                                    cx.notify();
+                                });
+                            }),
+                    )
                     .child(
                         Button::new("worktree-create")
                             .primary()

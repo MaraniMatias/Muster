@@ -61,12 +61,10 @@ impl WindowGeometry {
 
 /// Where the window's own geometry lives.
 pub fn state_path() -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME").ok_or("HOME is unavailable for the window state")?;
-    let home = PathBuf::from(home);
-    if !home.is_absolute() {
-        return Err("HOME must be an absolute directory".into());
-    }
-    Ok(home.join(".muster/native-window.json"))
+    Ok(
+        crate::profile::Profile::storage_root("HOME is unavailable for the window state")?
+            .join("native-window.json"),
+    )
 }
 
 /// Read the geometry the window was left at.

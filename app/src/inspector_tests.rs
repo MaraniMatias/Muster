@@ -2417,6 +2417,15 @@ async fn large_json_uses_one_retained_unified_view_with_real_source_coordinates(
         state
     });
     assert_ne!(all.entity_id(), first.entity_id());
+    let package_file = |cx: &App| {
+        all.read(cx)
+            .files()
+            .iter()
+            .find(|file| file.path().as_str() == "package.json")
+            .unwrap()
+            .clone()
+    };
+    let original = cx.update(|cx| package_file(cx));
 
     // Same-length content changes still replace parsed data, not the viewer entity.
     std::fs::write(fixture.root.join("other.json"), "{\"ready\": null}\n").unwrap();
@@ -2430,7 +2439,8 @@ async fn large_json_uses_one_retained_unified_view_with_real_source_coordinates(
             .files_panel
             .git_diff
             .get(&(fixture.checkout.clone(), "other.json".into()))
-            .is_some_and(|d| d.patch.contains("null"))
+            // An untracked file already has "null" in the /dev/null header.
+            .is_some_and(|d| d.patch.contains(r#"+{"ready": null}"#))
     })
     .await;
     cx.update_window(fixture.handle, |_, window, cx| window.render_frame(cx))
@@ -2440,6 +2450,24 @@ async fn large_json_uses_one_retained_unified_view_with_real_source_coordinates(
             app.diff_pane.diff_view.as_ref().unwrap().state.entity_id(),
             all.entity_id()
         )
+    });
+    cx.update(|cx| {
+        let retained = package_file(cx);
+        assert!(
+            std::ptr::eq(
+                original.source_lines().next().unwrap().1,
+                retained.source_lines().next().unwrap().1,
+            ),
+            "unaffected file was reparsed"
+        );
+        assert!(all
+            .read(cx)
+            .files()
+            .iter()
+            .find(|file| file.path().as_str() == "other.json")
+            .unwrap()
+            .source_lines()
+            .any(|(_, text)| text.as_str() == r#"{"ready": null}"#));
     });
     // Parser refusals survive subsequent frames rather than becoming a clean diff.
     fixture.view.update(cx, |app, cx| {
@@ -3537,6 +3565,10 @@ async fn a_markdown_document_opens_rendered_and_reads_as_source_on_request(
             "rendered Markdown has no source grammar selector"
         );
         assert_eq!(
+            window.find("document-reading-mode").label(),
+            Some("Markdown")
+        );
+        assert_eq!(
             window.find("document-toggle-reading").label(),
             Some("Read this document as its source"),
             "and the header offers the reading it is not on"
@@ -4097,6 +4129,10 @@ async fn a_delimited_file_opens_as_its_table_and_reads_as_source_on_request(
                 .try_find("document-table-grid-change-header")
                 .is_none(),
             "a document preview has no row-change column"
+        );
+        assert_eq!(
+            window.find("document-reading-mode").label(),
+            Some("Table · 2 rows · 2 columns")
         );
         assert_eq!(
             window.find("document-toggle-reading").label(),
@@ -7846,6 +7882,25 @@ async fn an_unknown_review_can_be_checked_again_without_authorizing_a_duplicate(
     assert!(draw_until(&fixture, cx, "recheck-unknown-opencode-round"));
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
+        window.resize(size(px(900.), px(600.)));
+        window.bounds_changed(cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let toolbar = window.find("review-toolbar").bounds();
+        for id in [
+            "review-primary-action",
+            "close-diff",
+            "review-opencode-session",
+            "copy-opencode-session-id",
+            "resolve-opencode-round",
+            "recheck-unknown-opencode-round",
+        ] {
+            let control = window.find(id).bounds();
+            assert!(
+                control.left() >= toolbar.left() && control.right() <= toolbar.right(),
+                "{id}: {control:?} outside {toolbar:?}"
+            );
+        }
         assert_eq!(
             window.find("resolve-opencode-round").label(),
             Some("Allow retry (may duplicate)")
@@ -8245,6 +8300,205 @@ async fn review_toolbar_separates_the_title_from_the_selected_action(cx: &mut Te
 }
 
 #[gpui_kit::test]
+fn saved_notes_fit_the_narrow_and_stacked_changes_inspector(cx: &mut TestAppContext) {
+    use muster_core::review::{review_anchor_hash, ReviewNote, ReviewSide};
+
+    let directory = tempfile::tempdir().unwrap();
+    let repo = Repo::plain(directory.path(), "test").unwrap();
+    let checkout = repo.checkouts[0].id.clone();
+    let (handle, view) = open_over_with(
+        navigation::OpenedDirectory {
+            repo,
+            checkout_id: checkout.clone(),
+        },
+        cx,
+        |navigation| {
+            navigation.panel_width = 200.;
+            navigation.column_sidebar_share = 0.90;
+        },
+    );
+    view.update(cx, |app, cx| {
+        app.navigation.repos[0].kind = RepoKind::Git;
+        app.files_panel.inspector_tab = InspectorTab::Changes;
+        app.files_panel
+            .git_status
+            .insert(checkout.clone(), status_of(&[("file.rs", "M")]));
+        let notes = (0..12)
+            .map(|index| ReviewNote {
+                id: format!("note-{index}"),
+                checkout_id: checkout.clone(),
+                path: "file.rs".into(),
+                side: ReviewSide::New,
+                line_start: index + 1,
+                line_end: None,
+                content: "Check the return type".into(),
+                code: "value".into(),
+                code_hash: review_anchor_hash("value"),
+                outdated: index == 0,
+            })
+            .collect();
+        app.review.notes.insert(checkout, notes);
+        cx.notify();
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.resize(size(px(900.), px(600.)));
+        window.bounds_changed(cx);
+        let scroll = gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-600.)));
+        for stacked in [false, true] {
+            if stacked {
+                window.click("inspector-layout", cx);
+            }
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let panel = window.find("inspector-panel").bounds();
+            let dock = window.find("inspector-layout").bounds();
+            let toggle = window.find("changes-review-toggle");
+            assert_eq!(toggle.label(), Some("Review notes: 12 saved · 11 included"));
+            assert_eq!(toggle.expanded(), Some(true));
+            assert!(toggle.bounds().right() <= panel.right(), "{panel:?}");
+            if stacked {
+                assert_eq!(panel.size.height, px(120.));
+                assert_eq!(panel.bottom(), window.viewport_size().height);
+                window.scroll("change-group-/", scroll, cx);
+                window.render_frame(cx);
+                let file = window.find("change-control-file.rs").bounds();
+                assert!(file.origin.y >= window.find("all-changes").bounds().bottom());
+                assert!(file.origin.y >= dock.bottom());
+                window.scroll("all-changes", scroll, cx);
+                window.render_frame(cx);
+            } else {
+                assert_eq!(panel.size.width, px(200.));
+            }
+            let row_width = window.find("all-changes").bounds().size.width;
+            let check_note = |window: &mut Window, id: &'static str| {
+                let note = window.find(id);
+                let row = note.bounds();
+                assert!(note.visible());
+                assert_eq!(row.size.width, row_width);
+                assert!(row.origin.y >= window.find("changes-review-toggle").bounds().bottom());
+                assert!(row.right() <= panel.right() && row.bottom() <= panel.bottom());
+                assert!(
+                    row.bottom() <= window.viewport_size().height,
+                    "{row:?} in {panel:?}"
+                );
+            };
+            check_note(window, "review-entry-open-note-0");
+            window.scroll("review-entry-open-note-0", scroll, cx);
+            window.render_frame(cx);
+            check_note(window, "review-entry-open-note-11");
+            assert_eq!(window.find("inspector-layout").bounds(), dock);
+            window.click("changes-review-toggle", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("review-entry-open-note-11").is_none());
+            assert_eq!(window.find("changes-review-toggle").expanded(), Some(false));
+            window.click("changes-review-toggle", cx);
+            window.render_frame(cx);
+            assert!(!view.read(cx).files_panel.review_notes_collapsed);
+            if stacked {
+                check_note(window, "review-entry-open-note-0");
+            }
+        }
+    })
+    .unwrap();
+    close_window(handle, &view, cx);
+}
+
+#[gpui_kit::test]
+async fn opening_a_saved_note_checks_its_own_worktree_and_refreshes_eligibility(
+    cx: &mut TestAppContext,
+) {
+    use muster_core::review::{review_anchor_hash, ReviewNote, ReviewSide};
+
+    let fixture = open_git(cx);
+    let (other, _) = add_worktree(&fixture, cx);
+    let path = "shared.rs";
+    std::fs::write(fixture.root.join(path), "new value\n").unwrap();
+    fixture.view.update(cx, |app, cx| {
+        app.files_panel.inspector_tab = InspectorTab::Changes;
+        for (checkout, id) in [(&fixture.checkout, "here"), (&other, "there")] {
+            app.review.notes.insert(
+                checkout.clone(),
+                vec![ReviewNote {
+                    id: id.into(),
+                    checkout_id: checkout.clone(),
+                    path: path.into(),
+                    side: ReviewSide::New,
+                    line_start: 1,
+                    line_end: None,
+                    content: id.into(),
+                    code: "old value".into(),
+                    code_hash: review_anchor_hash("old value"),
+                    outdated: false,
+                }],
+            );
+        }
+        app.diff_pane.open_diff = Some((other.clone(), Some(path.into())));
+        cx.notify();
+    });
+    assert!(draw_until(&fixture, cx, "review-entry-open-here"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        assert!(window.try_find("review-entry-open-there").is_none());
+        assert!(window.try_find("review-primary-action").is_none());
+        window.click("review-entry-open-here", cx);
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
+        let review = &fixture.view.read(cx).review;
+        !review.opencode_loading && review.notes[&fixture.checkout][0].outdated
+    })
+    .await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        let app = fixture.view.read(cx);
+        assert_eq!(
+            app.diff_pane.open_diff,
+            Some((fixture.checkout.clone(), Some(path.into())))
+        );
+        assert!(!app.review.notes[&other][0].outdated);
+        assert_eq!(
+            window.find("review-note-count").label(),
+            Some("Review notes: 1 saved · 0 included")
+        );
+        assert_eq!(
+            window.find("review-note-count").label(),
+            window.find("changes-review-toggle").label()
+        );
+        assert_eq!(
+            window.find("review-anchor-status-here").label(),
+            Some("Outdated · Excluded from review")
+        );
+        assert_eq!(window.find("review-primary-action").disabled(), Some(true));
+        window.click("review-outdated", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("review-note-count").label(),
+            Some("Review notes: 1 saved · 1 included")
+        );
+        assert_eq!(
+            window.find("review-anchor-status-here").label(),
+            Some("Outdated · Included in review")
+        );
+        for (exporting, changing, loading) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            fixture.view.update(cx, |app, cx| {
+                app.review.exporting = exporting;
+                app.review.destination_busy = changing;
+                app.review.opencode_loading = loading;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find("review-primary-action").disabled(), Some(true));
+            assert_eq!(window.find("review-destination").disabled(), Some(true));
+        }
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
 async fn copying_a_review_completes_only_the_included_notes_without_saving(
     cx: &mut TestAppContext,
 ) {
@@ -8257,6 +8511,7 @@ async fn copying_a_review_completes_only_the_included_notes_without_saving(
     std::fs::write(fixture.root.join(path), "fn first() {}\nfn second() {}\n").unwrap();
     fixture.view.update(cx, |app, cx| {
         app.navigation.review_storage = ReviewStorage::Workdir;
+        app.files_panel.inspector_tab = InspectorTab::Changes;
         app.open_changes(&fixture.checkout, Some(path.into()), cx);
     });
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
@@ -8306,6 +8561,21 @@ async fn copying_a_review_completes_only_the_included_notes_without_saving(
     let (date, _) = local_review_timestamp().unwrap();
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
+        assert_eq!(
+            window.find("changes-review-toggle").label(),
+            Some("Review notes: 2 saved · 1 included")
+        );
+        assert!(window
+            .find("review-entry-open-outdated")
+            .label()
+            .unwrap()
+            .contains("Outdated"));
+        window.click("changes-review-toggle", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("review-entry-open-outdated").is_none());
+        window.click("changes-review-toggle", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("review-entry-open-outdated").is_some());
         window.click("copy-review-outdated", cx);
         assert_eq!(
             cx.read_from_clipboard().unwrap().text().unwrap(),
@@ -8348,8 +8618,16 @@ async fn copying_a_review_completes_only_the_included_notes_without_saving(
             assert_eq!(markdown, expected(&local_review_timestamp().unwrap().0));
         }
         window.render_frame(cx);
+        assert_eq!(
+            window.find("changes-review-toggle").label(),
+            Some("Review notes: 1 saved · 0 included")
+        );
         window.click("review-outdated", cx);
         window.render_frame(cx);
+        assert_eq!(
+            window.find("changes-review-toggle").label(),
+            Some("Review notes: 1 saved · 1 included")
+        );
         window.click("review-destination", cx);
     })
     .unwrap();
@@ -8722,6 +9000,22 @@ async fn review_composer_shows_platform_save_shortcut(cx: &mut TestAppContext) {
             )
         });
         window.render_frame(cx);
+        window.resize(size(px(900.), px(600.)));
+        window.bounds_changed(cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let card = window.find("review-composer-card").bounds();
+        let patch = window.find("review-toolbar").bounds();
+        for id in [
+            "review-range-start",
+            "cancel-review-note",
+            "save-review-note",
+        ] {
+            let control = window.find(id).bounds();
+            assert!(control.left() >= patch.left() && control.right() <= patch.right());
+            assert!(control.top() >= card.top() && control.bottom() <= card.bottom());
+        }
+        assert!(window.find("review-draft-hint").visible());
         assert_eq!(
             window.find("review-composer-save-shortcut").label(),
             Some(expected_hint),
@@ -9445,6 +9739,14 @@ async fn a_note_on_an_added_line_may_start_on_a_removed_one_above_it(cx: &mut Te
             Some(DiffLineRange::new("change.txt", DiffSide::Original, 2, 3))
         );
     });
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("review-composer-range").label(),
+            Some("old lines 2–3")
+        );
+    })
+    .unwrap();
     fixture.view.update(cx, |app, cx| app.save_review_note(cx));
     fixture.view.read_with(cx, |app, _| {
         let note = &app.review.notes[&fixture.checkout][0];

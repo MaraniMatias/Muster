@@ -367,6 +367,137 @@ fn chrome_focus_shortcut_returns_to_the_terminal_without_using_tab(cx: &mut Test
     let _ = session.close().wait();
 }
 
+/// Use a single backend across waves to catch retained session entries.
+#[test]
+#[ignore = "opens six simultaneous PTYs; run separately on limited hosts"]
+fn concurrent_output_resize_and_shutdown_leave_no_live_pty() {
+    let backend = Arc::new(TerminalBackend::default());
+    for _ in 0..4 {
+        let sessions: Vec<_> = "ABCDEF".chars().map(|marker| {
+            let script = format!(
+                r#"i=0; while [ "$i" -lt 2048 ]; do printf 'line %s\n' "$i"; i=$((i+1)); done; printf '{marker}'; exec cat"#
+            );
+            (session(&backend, &script), marker)
+        }).collect();
+        for (cols, rows) in [(90, 26), (132, 40), (80, 24)] {
+            for (session, _) in &sessions {
+                session.resize(cols, rows).unwrap();
+            }
+        }
+        for (session, marker) in &sessions {
+            assert!(wait_for_grid(session, *marker));
+            session.send_text("!").unwrap();
+        }
+        let closing: Vec<_> = sessions
+            .iter()
+            .map(|(session, _)| {
+                assert!(wait_for_grid(session, '!'));
+                session.close()
+            })
+            .collect();
+        for ((session, _), close) in sessions.iter().zip(closing) {
+            let report = close.wait().unwrap();
+            assert_eq!(report.id, session.id());
+            assert!(backend.status(session.id()).is_err());
+            assert!(session.send_text("closed").is_err());
+        }
+    }
+}
+
+/// Two real PTYs, without starting an editor or contacting an agent. Verify
+/// the terminal, not just the active sidebar row, receives the first key.
+#[gpui_kit::test]
+fn switching_with_hidden_panels_routes_input_only_to_the_chosen_pty(cx: &mut TestAppContext) {
+    let fixture = crate::app::sidebar_tests::open(cx);
+    let (before, after, index) = fixture.view.read_with(cx, |app, _| {
+        let current = app.navigation.active_session.as_ref().unwrap();
+        let index = fixture
+            .sessions
+            .iter()
+            .position(|id| id != current)
+            .unwrap();
+        let session = |id: &str| app.terminals_state.terminals[id].shell.session.clone();
+        (session(current), session(&fixture.sessions[index]), index)
+    });
+    let handle = fixture.handle;
+    cx.update_window(handle, |_, window, cx| {
+        window.click("toggle-panels", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("navigation-panel").is_none());
+        window.click("titlebar-commands", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| window.input("switch session", cx))
+        .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        if index == 1 {
+            window.press("down", cx);
+        }
+        window.press("enter", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(!window.has_active_dialog(cx));
+        let active = fixture
+            .view
+            .read(cx)
+            .terminal()
+            .unwrap()
+            .read(cx)
+            .focus_handle(cx);
+        assert!(active.is_focused(window));
+        window.press("z", cx);
+    })
+    .unwrap();
+    assert!(wait_for_grid(&after, 'z'));
+    assert!(!before
+        .snapshot()
+        .rows
+        .iter()
+        .any(|row| row.cells.iter().any(|cell| cell.c == 'z')));
+    crate::app::sidebar_tests::dispose(&fixture, cx);
+}
+
+/// Alternate-buffer programs rely on retained VT state across a resize.
+/// The marker is written *after* entering the buffer, before any UI action.
+#[gpui_kit::test]
+fn alternate_screen_survives_focus_mode_and_an_appearance_change(cx: &mut TestAppContext) {
+    let backend = Arc::new(TerminalBackend::default());
+    let session = session(&backend, r"printf '\033[?1049h\033[2;2H@'; exec cat");
+    let (handle, view) = open(cx, size(px(1120.), px(720.)), &backend, &session);
+    cx.update_window(handle, |_, window, _| window.activate_window())
+        .unwrap();
+    settle(cx, handle);
+    assert!(wait_for_grid(&session, '@'));
+    for material in [
+        crate::material::Material::Glass,
+        crate::material::Material::Graphite,
+    ] {
+        cx.update_window(handle, |_, window, cx| {
+            window.click("toggle-panels", cx);
+            view.update(cx, |app, cx| material.apply(app, window, cx));
+        })
+        .unwrap();
+        settle(cx, handle);
+        let snapshot = session.snapshot();
+        assert!(snapshot.alt_screen);
+        assert!(snapshot
+            .rows
+            .iter()
+            .any(|row| row.cells.iter().any(|cell| cell.c == '@')));
+    }
+    cx.update_window(handle, |_, window, cx| window.press("x", cx))
+        .unwrap();
+    assert!(wait_for_grid(&session, 'x'));
+    session.close().wait().unwrap();
+}
+
 #[gpui_kit::test]
 fn command_palette_filters_commands_and_restores_terminal_focus(cx: &mut TestAppContext) {
     let backend = Arc::new(TerminalBackend::default());
@@ -938,6 +1069,25 @@ fn the_working_directory_is_the_first_argument_that_is_one() {
         std::env::temp_dir().join("also-not-here").into_os_string(),
     ];
     assert_eq!(directory_from(args), Some(dir));
+}
+
+#[test]
+fn dev_is_an_exact_option_not_a_directory_or_an_inherited_setting() {
+    let args = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
+    for standard in [
+        &["--dev"][..],
+        &["Muster", "--developer"],
+        &["Muster", "--", "--dev"],
+        &["Muster", "/path/--dev"],
+    ] {
+        assert_eq!(launch_profile(args(standard)), Profile::Standard);
+    }
+    let path = std::env::temp_dir();
+    let mut launch = args(&["Muster", "--dev"]);
+    launch.push(path.clone().into_os_string());
+    assert_eq!(launch_profile(launch.clone()), Profile::Dev);
+    assert_eq!(directory_from(launch), Some(path));
+    assert_eq!(directory_from(args(&["Muster", "--dev"])), None);
 }
 
 #[test]
@@ -1863,6 +2013,115 @@ fn the_workspace_panels_reach_both_edges_of_every_window_size(cx: &mut TestAppCo
     close(&fixture, cx);
 }
 
+#[gpui_kit::test]
+fn material_changes_preserve_panel_bounds(cx: &mut TestAppContext) {
+    use crate::material::Material;
+    let fixture = open_git(cx);
+    let measure = |material: Material, cx: &mut TestAppContext| {
+        cx.update_window(fixture.handle, |_, window, cx| {
+            fixture
+                .view
+                .update(cx, |app, cx| material.apply(app, window, cx));
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert_eq!(fixture.view.read(cx).frame.material, material);
+            ["navigation-panel", "inspector-panel"].map(|id| window.find(id).bounds())
+        })
+        .unwrap()
+    };
+    let before = measure(Material::Graphite, cx);
+    assert_eq!(measure(Material::Glass, cx), before);
+    assert_eq!(measure(Material::Graphite, cx), before);
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+fn accessibility_and_user_overrides_do_not_replace_each_other(cx: &mut TestAppContext) {
+    use crate::material::Material;
+    use muster_core::settings::{AppearanceSettings, PanelAppearance};
+
+    let fixture = open_git(cx);
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            let mut request = AppearanceSettings {
+                mode: PanelAppearance::Glass,
+                terminal_opacity: 92,
+                ..Default::default()
+            };
+            Material::Graphite.apply(app, window, cx);
+            app.apply_appearance(request, window, cx);
+            assert_eq!(app.frame.material, Material::Graphite);
+            Material::Glass.apply(app, window, cx);
+            assert_eq!(app.frame.material, Material::Glass);
+            request.mode = PanelAppearance::Graphite;
+            app.apply_appearance(request, window, cx);
+            Material::Graphite.apply(app, window, cx);
+            Material::Glass.apply(app, window, cx);
+            assert_eq!(app.frame.material, Material::Graphite);
+            assert_eq!(app.frame.appearance, request);
+            request.mode = PanelAppearance::Automatic;
+            app.apply_appearance(request, window, cx);
+            assert_eq!(app.frame.material, Material::Glass);
+            assert_eq!(app.frame.appearance.terminal_opacity, 92);
+        });
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+fn material_changes_preserve_the_live_terminal_grid(cx: &mut TestAppContext) {
+    use crate::material::Material;
+    let backend = Arc::new(TerminalBackend::default());
+    let session = session(&backend, "cat");
+    let (handle, view) = open(cx, size(px(1200.), px(800.)), &backend, &session);
+    settle(cx, handle);
+    let grid = |cx: &mut TestAppContext| {
+        view.read_with(cx, |app, cx| {
+            let terminal = app.terminal().unwrap();
+            (terminal.entity_id(), terminal.read(cx).applied_size())
+        })
+    };
+    let before = grid(cx);
+    for material in [Material::Glass, Material::Graphite] {
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |app, cx| material.apply(app, window, cx));
+        })
+        .unwrap();
+        settle(cx, handle);
+        assert_eq!(grid(cx), before);
+    }
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    session.close().wait().unwrap();
+}
+
+#[gpui_kit::test]
+fn chrome_search_actions_open_and_release_the_palette(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    for (width, action) in [(900., "titlebar-commands"), (1280., "inspector-find-files")] {
+        cx.update_window(fixture.handle, |_, window, cx| {
+            window.resize(size(px(width), px(600.)));
+            window.bounds_changed(cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.click(action, cx);
+        })
+        .unwrap();
+        settle(cx, fixture.handle);
+        cx.update_window(fixture.handle, |_, window, cx| {
+            assert!(window.has_active_dialog(cx), "{action}");
+            assert!(window.find("command").visible());
+            window.press("escape", cx);
+            assert!(!window.has_active_dialog(cx));
+        })
+        .unwrap();
+        settle(cx, fixture.handle);
+    }
+    close(&fixture, cx);
+}
+
 /// The Files and Changes panel can be moved under the sidebar.
 ///
 /// The window has two shapes: the sidebar and the Files panel side by side, or
@@ -1986,6 +2245,37 @@ fn the_panels_are_drawn_at_the_sizes_the_file_keeps(cx: &mut TestAppContext) {
 
 /// The column keeps the share the workspace file keeps.
 ///
+#[gpui_kit::test]
+fn stacked_panels_stay_in_bounds_at_both_split_limits(cx: &mut TestAppContext) {
+    use crate::app::sidebar_tests::open_git_with;
+
+    for share in [0.1, 0.9] {
+        let fixture = open_git_with(cx, move |navigation| {
+            navigation.panel_layout = PanelLayout::Below;
+            navigation.column_sidebar_share = share;
+        });
+        for height in [1400., 600., 884.] {
+            cx.update_window(fixture.handle, |_, window, cx| {
+                window.resize(size(px(1000.), px(height)));
+                window.bounds_changed(cx);
+            })
+            .unwrap();
+            cx.update_window(fixture.handle, |_, window, cx| {
+                for _ in 0..3 {
+                    window.render_frame(cx);
+                    let top = window.find("navigation-panel").bounds();
+                    let bottom = window.find("inspector-panel").bounds();
+                    assert!(top.size.height >= px(120.) && bottom.size.height >= px(120.));
+                    assert_eq!(top.bottom(), bottom.top());
+                    assert_eq!(bottom.bottom(), window.viewport_size().height);
+                }
+            })
+            .unwrap();
+        }
+        close(&fixture, cx);
+    }
+}
+
 /// The one-column layout divides the column between the sidebar and the Files
 /// panel, and the split is a share of the column's height, so the file keeps
 /// the share rather than a height: the column divides the way it was drawn

@@ -685,8 +685,9 @@ fn review_export_location(
     storage: ReviewStorage,
 ) -> Result<(PathBuf, PathBuf), String> {
     let checkout_root = root(repo, checkout)?;
+    let directory = Path::new(crate::profile::Profile::active().directory());
     match storage {
-        ReviewStorage::Workdir => Ok((checkout_root, PathBuf::from(".muster/reviews"))),
+        ReviewStorage::Workdir => Ok((checkout_root, directory.join("reviews"))),
         ReviewStorage::Default => {
             let home = std::env::var_os("HOME").ok_or("HOME is unavailable")?;
             let home = PathBuf::from(home);
@@ -696,7 +697,7 @@ fn review_export_location(
             let base = home
                 .canonicalize()
                 .map_err(|error| format!("could not resolve HOME: {error}"))?;
-            Ok((base, PathBuf::from(".muster/tmp/reviews")))
+            Ok((base, directory.join("tmp/reviews")))
         }
     }
 }

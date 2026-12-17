@@ -273,7 +273,7 @@ fn worktree_removal_info_with_budget(
     )?;
     let mut dirty_files = parse_worktree_dirty_files(&status.stdout)?;
     // Workdir exports are locally ignored, but removing the worktree deletes them.
-    // Include them in both the preview and the final confirmation comparison.
+    // Count both profiles in the preview and the final confirmation comparison.
     let reviews = git_success(
         &worktree.path,
         &[
@@ -284,6 +284,7 @@ fn worktree_removal_info_with_budget(
             "-z",
             "--",
             ".muster/reviews/",
+            ".muster-dev/reviews/",
         ],
         within,
     )?;
@@ -535,7 +536,7 @@ pub fn create_worktree(
         name => named_ref(root, name, within)?,
     };
     let location = root.join(".worktrees");
-    let task = sanitize_component(task_name)?;
+    let destination = worktree_destination(&location, task_name)?;
     let branch = branch.trim();
     if branch.is_empty() || branch.starts_with('-') {
         return Err("enter a valid Git branch name".into());
@@ -572,7 +573,6 @@ pub fn create_worktree(
         ));
     }
     require_worktree_parent(&location)?;
-    let destination = location.join(task);
     match fs::symlink_metadata(&destination) {
         Ok(_) => {
             return Err(format!(
@@ -630,6 +630,12 @@ pub fn create_worktree(
         "Git created the worktree at {} but discovery failed: {error}. The worktree and branch were left untouched.",
         destination.display()
     ))
+}
+
+/// Derive the candidate path without touching disk. Creation still checks the
+/// parent, destination and Git state against the primary checkout.
+pub fn worktree_destination(location: &Path, task_name: &str) -> Result<PathBuf, String> {
+    Ok(location.join(sanitize_component(task_name)?))
 }
 
 // The same name normalization and limits as Legacy's worktree service.
@@ -692,7 +698,8 @@ pub(crate) fn ensure_reviews_ignored(repo: &Repo, checkout: &Checkout) -> Result
     }
     let within = GitReadBudget::default();
     let root = super::diffs::validated_checkout_root(repo, checkout, within)?;
-    ensure_local_exclusion(&root, ".muster/reviews", within)
+    let directory = crate::profile::Profile::active().directory();
+    ensure_local_exclusion(&root, &format!("{directory}/reviews"), within)
 }
 
 // Open without following a symlink even if the file already contains the pattern,

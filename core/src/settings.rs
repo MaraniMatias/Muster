@@ -19,7 +19,7 @@
 //!
 //! ## What is not here
 //!
-//! * No theme, no accent, no editor background: one appearance, dark, chosen in the host before
+//! * No theme, no accent, no background colour: one palette, dark, chosen in the host before
 //!   the first window opens, and the palette lives in the host's `theme` module. A colour field
 //!   here would be a second authority for a decision that has one.
 //! * No interface zoom: the host scales nothing as a whole.
@@ -145,6 +145,65 @@ impl Default for UiSettings {
     }
 }
 
+/// A request, never the result of a particular platform's capability check.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PanelAppearance {
+    #[default]
+    Automatic,
+    Glass,
+    Graphite,
+}
+
+/// Requested background opacity, in whole percentages. System accessibility settings
+/// can require an opaque window without changing these preferences.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AppearanceSettings {
+    pub mode: PanelAppearance,
+    #[serde(deserialize_with = "deserialize_opacity")]
+    pub terminal_opacity: u8,
+    #[serde(deserialize_with = "deserialize_opacity")]
+    pub editor_opacity: u8,
+    #[serde(deserialize_with = "deserialize_opacity")]
+    pub diff_opacity: u8,
+}
+
+// Clamp a hand-edited integer before narrowing it to u8, including negatives and typos like 900.
+fn deserialize_opacity<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
+    let value = i128::deserialize(deserializer)?;
+    Ok(value.clamp(
+        i128::from(AppearanceSettings::MIN_OPACITY),
+        i128::from(AppearanceSettings::MAX_OPACITY),
+    ) as u8)
+}
+
+impl AppearanceSettings {
+    pub const MIN_OPACITY: u8 = 85;
+    pub const MAX_OPACITY: u8 = 100;
+
+    fn clamped(self) -> Self {
+        let opacity = |value: u8| value.clamp(Self::MIN_OPACITY, Self::MAX_OPACITY);
+        Self {
+            mode: self.mode,
+            terminal_opacity: opacity(self.terminal_opacity),
+            editor_opacity: opacity(self.editor_opacity),
+            diff_opacity: opacity(self.diff_opacity),
+        }
+    }
+}
+
+impl Default for AppearanceSettings {
+    fn default() -> Self {
+        Self {
+            mode: PanelAppearance::Automatic,
+            terminal_opacity: 90,
+            editor_opacity: 90,
+            diff_opacity: 90,
+        }
+    }
+}
+
 /// How the terminal is drawn and how it reacts.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -229,6 +288,7 @@ impl Default for EditorSettings {
 #[serde(default, rename_all = "camelCase")]
 pub struct AppSettings {
     pub ui: UiSettings,
+    pub appearance: AppearanceSettings,
     pub terminal: TerminalSettings,
     pub editor: EditorSettings,
 }
@@ -253,6 +313,7 @@ impl AppSettings {
                 font_size: bounded(self.ui.font_size, UI_FONT_SIZE_LIMITS, 14.0),
                 tree_sticky_scroll: self.ui.tree_sticky_scroll,
             },
+            appearance: self.appearance.clamped(),
             terminal: TerminalSettings {
                 font_size: bounded(self.terminal.font_size, TERMINAL_FONT_SIZE_LIMITS, 13.0),
                 ligatures: self.terminal.ligatures,
@@ -281,12 +342,10 @@ impl AppSettings {
 
 /// Suggested location; the caller may instead use a test or profile path.
 pub fn settings_path() -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME").ok_or("HOME is unavailable for settings storage")?;
-    let home = PathBuf::from(home);
-    if !home.is_absolute() {
-        return Err("HOME must be an absolute directory".into());
-    }
-    Ok(home.join(".muster").join(SETTINGS_FILE))
+    Ok(
+        crate::profile::Profile::storage_root("HOME is unavailable for settings storage")?
+            .join(SETTINGS_FILE),
+    )
 }
 
 /// Missing files read as the defaults. A symlink, a non-regular file, an oversized file and a
@@ -447,6 +506,12 @@ mod tests {
                 font_size: 16.0,
                 tree_sticky_scroll: false,
             },
+            appearance: AppearanceSettings {
+                mode: PanelAppearance::Glass,
+                terminal_opacity: 85,
+                editor_opacity: 93,
+                diff_opacity: 100,
+            },
             terminal: TerminalSettings {
                 font_size: 18.0,
                 ligatures: false,
@@ -491,6 +556,60 @@ mod tests {
         );
         assert_eq!(settings.ui.font_size, 14.0);
         assert_eq!(settings.editor.indentation.size, 2);
+        assert_eq!(
+            settings.appearance,
+            AppearanceSettings {
+                mode: PanelAppearance::Automatic,
+                terminal_opacity: 90,
+                editor_opacity: 90,
+                diff_opacity: 90,
+            }
+        );
+    }
+
+    #[test]
+    fn an_unknown_appearance_mode_is_not_an_automatic_request() {
+        assert!(
+            serde_json::from_str::<AppSettings>(r#"{"appearance":{"mode":"unknown"}}"#).is_err()
+        );
+    }
+
+    #[test]
+    fn opacity_defaults_and_clamps_each_surface_on_load_and_save() {
+        let home = tempfile::tempdir().unwrap();
+        let path = path_in(&home);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            r#"{"appearance":{"terminalOpacity":-1,"diffOpacity":900,"other":true}}"#,
+        )
+        .unwrap();
+        let mut settings = load(&path).unwrap();
+        assert_eq!(
+            settings.appearance,
+            AppearanceSettings {
+                mode: PanelAppearance::Automatic,
+                terminal_opacity: 85,
+                editor_opacity: 90,
+                diff_opacity: 100,
+            }
+        );
+
+        settings.appearance = AppearanceSettings {
+            mode: PanelAppearance::Graphite,
+            terminal_opacity: 255,
+            editor_opacity: 84,
+            diff_opacity: 97,
+        };
+        save(&path, &settings).unwrap();
+        // Check the bytes, not another load that would hide a missing clamp on save.
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            json["appearance"],
+            serde_json::json!({
+                "mode": "graphite", "terminalOpacity": 100, "editorOpacity": 85, "diffOpacity": 97
+            })
+        );
     }
 
     #[test]

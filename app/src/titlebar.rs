@@ -31,7 +31,7 @@ use crate::app::{
 };
 use crate::file_icons;
 use crate::navigation::{checkout_title, foreground_program, ForegroundProgram};
-use crate::sidebar::foreground_program_icon;
+use crate::sidebar::{foreground_program_icon, shortcut_hint};
 use crate::theme::Roles;
 use crate::tooltip::RestingTooltip;
 
@@ -574,7 +574,10 @@ impl TerminalWindow {
         });
         // Keep the breadcrumb line within the reference's 70% cap; each crumb
         // gets its measured content width, and the branch gives up space first.
-        let share = Self::titlebar_crumb_share(window);
+        let dev = muster_core::profile::Profile::active() == muster_core::profile::Profile::Dev;
+        // The badge takes space from the crumbs, never from the drag strip.
+        let badge_width = if dev { 42. } else { 0. };
+        let share = (Self::titlebar_crumb_share(window) - badge_width).max(0.);
         let worktree_label = active
             .zip(repo)
             .filter(|(_, repo)| repo.kind == RepoKind::Git)
@@ -634,17 +637,35 @@ impl TerminalWindow {
             }
         }
         let mut bar: Vec<AnyElement> = Vec::new();
+        if dev {
+            bar.push(
+                div()
+                    .id("dev-profile")
+                    .test_support()
+                    .flex_none()
+                    .w(px(badge_width - 6.))
+                    .mr(px(6.))
+                    .text_center()
+                    .text_size(px(11.))
+                    .text_color(roles.status.warning)
+                    .bg(roles.surface_raised)
+                    .rounded(px(4.))
+                    .child("DEV")
+                    .into_any_element(),
+            );
+        }
         if !crumbs.is_empty() {
             bar.push(Self::titlebar_crumb_line(crumbs, share));
         }
         // The room between the line and the actions is the window's to drag.
         bar.push(div().flex_1().min_w(px(8.)).into_any_element());
+        bar.push(Self::titlebar_commands_action(window, cx));
         bar.push(Self::titlebar_settings_action(cx));
         bar.push(self.titlebar_panels_action(cx));
         let close = cx.weak_entity();
         TitleBar::new()
             .h(px(32.))
-            .bg(roles.surface)
+            .bg(self.frame.material.panel(&roles))
             .border_b_1()
             .border_color(roles.border)
             .children(bar)
@@ -1155,6 +1176,38 @@ impl TerminalWindow {
                     .gap(px(6.))
                     .children(crumbs),
             )
+            .into_any_element()
+    }
+
+    fn titlebar_commands_action(window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let shortcut = crate::app::COMMANDS_HINT;
+        let roles = Roles::of(cx);
+        // Reserve the crumb line, window controls, drag strip and labelled actions
+        // before allocating a gap and the platform-specific shortcut.
+        const LABEL_ROOM: f32 = 340.;
+        let room = window.viewport_size().width.as_f32() - Self::titlebar_crumb_share(window);
+        Button::new("titlebar-commands")
+            .ghost()
+            .small()
+            .compact()
+            .mr(px(4.))
+            .icon(IconName::Search)
+            .when(room >= LABEL_ROOM, |button| button.label("Commands"))
+            .children(shortcut_hint(
+                window,
+                "titlebar-commands-hint",
+                shortcut,
+                room - LABEL_ROOM - 8.,
+                roles.text_muted,
+            ))
+            .accessibility_label("Open command palette")
+            .resting_tooltip(format!("Commands — {shortcut}"))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|app, _, window, cx| {
+                if app.commands_available(window, cx) {
+                    crate::command_palette::open(app, window, cx);
+                }
+            }))
             .into_any_element()
     }
 

@@ -28,6 +28,7 @@ use gpui_kit::{
     WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions,
 };
 use muster_core::navigation::{self, DiffTotals, GitReadBudget, PanelLayout};
+use muster_core::profile::Profile;
 use muster_core::settings::FollowWorktree;
 use muster_core::window::WindowGeometry;
 use muster_core::workspace::{
@@ -235,30 +236,42 @@ pub(crate) fn sidebar_repo_path(
     width: f32,
     has_menu: bool,
 ) -> String {
-    let segments = root
-        .split(['/', '\\'])
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>();
-    if segments.is_empty() {
-        return root.to_owned();
-    }
     let fixed =
         18. + sidebar_text_width(window, name, 14.).as_f32() + 8. + if has_menu { 28. } else { 0. };
     let available = px((width - fixed).max(0.));
-    for count in (1..=segments.len()).rev() {
-        let candidate = if count == segments.len() {
-            root.to_owned()
-        } else {
-            format!("…/{}", segments[segments.len() - count..].join("/"))
-        };
-        if sidebar_text_width(window, &candidate, 11.) <= available {
-            return candidate;
-        }
+    if available <= px(0.) {
+        return String::new();
     }
-    String::new()
+    if sidebar_text_width(window, root, 11.) <= available {
+        return root.to_owned();
+    }
+
+    // Start at the leaf, not at the drive. A deep checkout used to rebuild
+    // and shape every long prefix that couldn't possibly fit on each frame.
+    let mut best = String::new();
+    for (start, _) in root.rmatch_indices(['/', '\\']) {
+        if start == 0 || start + 1 == root.len() {
+            continue;
+        }
+        let candidate = format!("…{}", &root[start..]);
+        if sidebar_text_width(window, &candidate, 11.) > available {
+            break;
+        }
+        best = candidate;
+    }
+    best
 }
 
-/// The `/` that separates one crumb's level from the next.
+/// Visible hints and the keyboard reference use the same platform spelling.
+#[cfg(target_os = "macos")]
+pub(crate) const COMMANDS_HINT: &str = "⌘⇧P";
+#[cfg(not(target_os = "macos"))]
+pub(crate) const COMMANDS_HINT: &str = "Ctrl+Shift+P";
+#[cfg(target_os = "macos")]
+pub(crate) const OPEN_DIRECTORY_HINT: &str = "⌘⇧O";
+#[cfg(not(target_os = "macos"))]
+pub(crate) const OPEN_DIRECTORY_HINT: &str = "Ctrl+Shift+O";
+
 static OWNERS: Mutex<Vec<Weak<SessionOwner>>> = Mutex::new(Vec::new());
 const INITIAL_COLUMNS: u16 = 80;
 const INITIAL_ROWS: u16 = 24;
@@ -587,6 +600,7 @@ pub(crate) struct FilesPanel {
     pub(crate) selected_file: HashMap<String, String>,
     pub(crate) file_request: HashMap<(String, String), u64>,
     pub(crate) inspector_tab: InspectorTab,
+    pub(crate) review_notes_collapsed: bool,
     pub(crate) git_status: HashMap<String, navigation::GitStatus>,
     /// Each checkout's changed files by path, for the file tree.
     ///
@@ -708,6 +722,8 @@ pub(crate) struct WindowFrame {
     /// writes: the folder stack has to know which row is on screen, and a click on one
     /// of those folders has to bring it back into view.
     pub(crate) files_scroll: ScrollHandle,
+    /// The whole Changes body, not either virtual list inside it.
+    pub(crate) changes_scroll: ScrollHandle,
     pub(crate) focus_pending: bool,
     /// Whether the platform is presenting this window's frames.
     ///
@@ -718,6 +734,11 @@ pub(crate) struct WindowFrame {
     /// Injected-session tests exercise the same view/focus path without touching
     /// the person's state file, directory picker or session ownership.
     pub(crate) injected: bool,
+    pub(crate) appearance: muster_core::settings::AppearanceSettings,
+    pub(crate) system_material: crate::material::Material,
+    pub(crate) material: crate::material::Material,
+    #[cfg(target_os = "macos")]
+    pub(crate) display_watch: Option<Task<()>>,
     pub(crate) _maintenance: Option<Task<()>>,
     /// Keeps the visibility observer registered for this window's life.
     pub(crate) _visibility: Subscription,
@@ -1275,6 +1296,7 @@ impl TerminalWindow {
                 selected_file: HashMap::new(),
                 file_request: HashMap::new(),
                 inspector_tab: InspectorTab::Files,
+                review_notes_collapsed: false,
                 git_status: HashMap::new(),
                 status_index: HashMap::new(),
                 git_status_errors: HashMap::new(),
@@ -1346,9 +1368,15 @@ impl TerminalWindow {
                 scroll: ScrollHandle::new(),
                 tooltips: cx.new(Tooltips::new),
                 files_scroll: ScrollHandle::new(),
+                changes_scroll: ScrollHandle::new(),
                 focus_pending: true,
                 visible: true,
                 injected: false,
+                appearance: Default::default(),
+                system_material: crate::material::Material::Graphite,
+                material: crate::material::Material::Graphite,
+                #[cfg(target_os = "macos")]
+                display_watch: None,
                 _maintenance: None,
                 _visibility: Subscription::new(|| {}),
                 _window_bounds: Subscription::new(|| {}),
@@ -1524,7 +1552,7 @@ impl TerminalWindow {
             metrics: Arc::new(Mutex::new(UNMEASURED_CELL)),
         });
         let id = session.id().to_owned();
-        let view = cx.new(|cx| TerminalView::new(session, shell.metrics.clone(), cx));
+        let view = cx.new(|cx| TerminalView::in_workspace(session, shell.metrics.clone(), cx));
         app.attach_refusals(&view, cx);
         app.terminals_state.terminals.insert(
             id.clone(),
@@ -1957,7 +1985,7 @@ impl TerminalWindow {
                                 .then_some(revision),
                                 || {
                                     let terminal = cx.new(|cx| {
-                                        TerminalView::new(
+                                        TerminalView::in_workspace(
                                             shell.session.clone(),
                                             shell.metrics.clone(),
                                             cx,
@@ -2576,7 +2604,19 @@ impl TerminalWindow {
             })
         {
             self.request_document_transition(
-                Box::new(move |app, window, cx| app.request_close(action, window, cx)),
+                Box::new(move |app, window, cx| {
+                    // A clean save may still be on screen if the subsequent
+                    // busy-terminal prompt is canceled. Only drop a discard.
+                    if app
+                        .document_pane
+                        .document_view
+                        .as_ref()
+                        .is_some_and(|doc| doc.is_dirty())
+                    {
+                        app.clear_document(cx);
+                    }
+                    app.request_close(action, window, cx);
+                }),
                 window,
                 cx,
             );
@@ -2747,7 +2787,11 @@ impl TerminalWindow {
         let base = field("", cx);
         let subscriptions = vec![
             cx.subscribe_in(&task, window, |app, _, event, window, cx| match event {
-                InputEvent::Change => app.sync_worktree_branch(window, cx),
+                InputEvent::Change => {
+                    app.sync_worktree_branch(window, cx);
+                    // The destination follows the task even after a manual branch edit.
+                    cx.notify();
+                }
                 InputEvent::PressEnter {
                     secondary: false,
                     shift: false,
@@ -4032,6 +4076,29 @@ impl TerminalWindow {
         );
     }
 
+    /// Pointer and keyboard entry points must respect the same modal owners.
+    pub(crate) fn commands_available(&self, window: &mut Window, cx: &mut App) -> bool {
+        !self.interaction.opening
+            && !self.interaction.closing
+            && self.dialogs.worktree.is_none()
+            && self.dialogs.worktree_removal.is_none()
+            && self.dialogs.command_palette.is_none()
+            && self.interaction.sidebar_drag.is_none()
+            && self.interaction.editing.is_none()
+            && self.dialogs.settings.is_none()
+            && self.dialogs.open_directory.is_none()
+            && !self.document_pane.document_grammar_open
+            && self.interaction.open_crumb.is_none()
+            && self.interaction.open_repo_menu.is_none()
+            && self.review.composer.is_none()
+            && self.review.delete_confirmation.is_none()
+            && !self.review.clear_confirmation
+            && !self.review.forget_confirmation
+            && self.review.opencode_choice.is_none()
+            && !window.has_active_dialog(cx)
+            && !window.has_active_sheet(cx)
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key == "escape" && self.interaction.sidebar_drag.is_some() {
             self.interaction.cancel_sidebar_drag();
@@ -4088,25 +4155,7 @@ impl TerminalWindow {
             return;
         };
         if let Shortcut::CommandPalette | Shortcut::Command(_) = shortcut {
-            if !self.interaction.opening
-                && !self.interaction.closing
-                && !dialog_open
-                && self.dialogs.command_palette.is_none()
-                && self.interaction.sidebar_drag.is_none()
-                && self.interaction.editing.is_none()
-                && self.dialogs.settings.is_none()
-                && self.dialogs.open_directory.is_none()
-                && !self.document_pane.document_grammar_open
-                && self.interaction.open_crumb.is_none()
-                && self.interaction.open_repo_menu.is_none()
-                && self.review.composer.is_none()
-                && self.review.delete_confirmation.is_none()
-                && !self.review.clear_confirmation
-                && !self.review.forget_confirmation
-                && self.review.opencode_choice.is_none()
-                && !window.has_active_dialog(cx)
-                && !window.has_active_sheet(cx)
-            {
+            if self.commands_available(window, cx) {
                 if let Shortcut::Command(action) = shortcut {
                     if !action.run_shortcut(self, window, cx) {
                         return;
@@ -4234,15 +4283,23 @@ impl Render for TerminalWindow {
         {
             self.focus_terminal(window, cx);
         }
-        let background = roles.surface_base;
+        let background = self.frame.material.shell(&roles);
         let text = roles.text;
+        // A pane paints its own background; a second tint underneath would
+        // all but erase the selected amount of transparency.
+        let mut work_surface = gpui_kit::transparent_black();
         let body: AnyElement = if let Some(diff) = self.diff_element(window, cx) {
             diff
         } else if let Some(document) = self.document_element(window, cx) {
             document
         } else if let Some(terminal) = self.terminal() {
+            work_surface = self
+                .frame
+                .material
+                .work_surface(roles.surface_base, self.frame.appearance.terminal_opacity);
             terminal.clone().into_any_element()
         } else {
+            work_surface = roles.surface_base;
             let available = self
                 .navigation
                 .active_checkout
@@ -4289,6 +4346,7 @@ impl Render for TerminalWindow {
             .flex_1()
             .min_w_0()
             .min_h_0()
+            .bg(work_surface)
             .child(body)
             .into_any_element();
         let content = if !self.frame.injected && self.navigation.panels_visible {
@@ -4352,7 +4410,12 @@ impl Render for TerminalWindow {
                     // The column's height is the window's height less the title
                     // bar's, and the split is a share of it.
                     let column = window.viewport_size().height - px(TITLE_BAR_PX);
-                    let sidebar_share = self.navigation.column_sidebar_share;
+                    // Reserve the sibling's minimum before the first layout.
+                    // The group rescales both bases on resize, so the larger
+                    // slot must also be allowed to shrink as the other hits 120.
+                    let minimum = px(120.);
+                    let top = (column * self.navigation.column_sidebar_share)
+                        .clamp(minimum, (column - minimum).max(minimum));
                     div()
                         .flex_1()
                         .min_w_0()
@@ -4371,16 +4434,14 @@ impl Render for TerminalWindow {
                                                 .with_state(&self.frame.column_resize)
                                                 .child(
                                                     resizable_panel()
-                                                        .flex_none()
-                                                        .size(column * sidebar_share)
-                                                        .size_range(px(120.)..px(2000.))
+                                                        .size(top)
+                                                        .size_range(minimum..px(2000.))
                                                         .child(sidebar),
                                                 )
                                                 .child(
                                                     resizable_panel()
-                                                        .flex_none()
-                                                        .size(column * (1. - sidebar_share))
-                                                        .size_range(px(120.)..px(2000.))
+                                                        .size((column - top).max(minimum))
+                                                        .size_range(minimum..px(2000.))
                                                         .child(inspector),
                                                 )
                                                 // The split is the sidebar's share of the
@@ -4771,9 +4832,33 @@ pub(crate) fn follow_setting() -> FollowWorktree {
         .map(|settings| settings.terminal.follow_worktree)
         .unwrap_or_default()
 }
+/// Ignore the executable and recognize only an exact flag before `--`.
+/// Directory resolution still takes the first existing directory, including
+/// a literal directory named `--dev` after the end-of-options marker.
+pub fn launch_profile(args: impl IntoIterator<Item = std::ffi::OsString>) -> Profile {
+    if args
+        .into_iter()
+        .skip(1)
+        .take_while(|arg| arg != "--")
+        .any(|arg| arg == "--dev")
+    {
+        Profile::Dev
+    } else {
+        Profile::Standard
+    }
+}
+
 fn directory_from(args: impl IntoIterator<Item = std::ffi::OsString>) -> Option<PathBuf> {
+    let mut options = true;
     args.into_iter()
         .skip(1)
+        .filter(|arg| {
+            if options && arg == "--" {
+                options = false;
+                return false;
+            }
+            !options || arg != "--dev"
+        })
         .map(PathBuf::from)
         .find(|path| path.is_dir())
 }
@@ -4852,13 +4937,24 @@ pub fn window_bounds(geometry: WindowGeometry, cx: &App) -> WindowOptions {
         // The name the platform shows where there is no app-drawn bar to carry
         // it, over the transparent overlay the bar draws into.
         titlebar: Some(TitlebarOptions {
-            title: Some("Muster".into()),
+            title: Some(
+                match Profile::active() {
+                    Profile::Standard => "Muster",
+                    Profile::Dev => "Muster Dev",
+                }
+                .into(),
+            ),
             ..TitleBar::title_bar_options()
         }),
-        app_id: Some("dev.muster.workspace".into()),
-        // Opaque from the first frame, in the terminal palette's own
-        // background: a transparent launch shows the desktop through a window
-        // that has nothing transparent to show.
+        app_id: Some(
+            match Profile::active() {
+                Profile::Standard => "dev.muster.workspace",
+                Profile::Dev => "dev.muster.workspace.dev",
+            }
+            .into(),
+        ),
+        // Default to opaque. Only workspace startup with a display observer
+        // can request a blurred native surface before opening the window.
         window_background: WindowBackgroundAppearance::Opaque,
         window_decorations: window_frame(),
         // The bar draws and moves the window itself, so AppKit must not also

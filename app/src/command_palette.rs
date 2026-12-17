@@ -7,12 +7,14 @@ use gpui_kit::component::{
     WindowExt,
 };
 use gpui_kit::{
-    App, AppContext, Context, Entity, EntityId, Modifiers, ParentElement, Subscription, Window,
+    App, AppContext, Context, Entity, EntityId, IntoElement, Modifiers, ParentElement,
+    Subscription, Window,
 };
 
 use crate::app::TerminalWindow;
 
 mod files;
+mod sessions;
 
 pub(crate) struct OpenPalette {
     id: EntityId,
@@ -26,6 +28,7 @@ pub(crate) enum PaletteAction {
     TogglePanels,
     NewTerminal,
     FocusTerminal,
+    SwitchSession,
     FindFiles,
     OpenDirectory,
     OpenChanges,
@@ -40,6 +43,7 @@ const ACTIONS: &[(PaletteAction, &str)] = &[
     (PaletteAction::TogglePanels, "Toggle panels"),
     (PaletteAction::NewTerminal, "New terminal"),
     (PaletteAction::FocusTerminal, "Focus terminal"),
+    (PaletteAction::SwitchSession, "Switch session…"),
     (PaletteAction::FindFiles, "Find files…"),
     (PaletteAction::OpenDirectory, "Open directory…"),
     (PaletteAction::OpenChanges, "Open all changes"),
@@ -98,7 +102,7 @@ fn terminal_is_visible(app: &TerminalWindow) -> bool {
 impl PaletteAction {
     // Bind contextual commands to the item shown when the palette opened.
     // A terminal can exit or the active checkout can change while searching.
-    fn target(self, app: &TerminalWindow) -> Option<&str> {
+    pub(crate) fn target(self, app: &TerminalWindow) -> Option<&str> {
         if app.interaction.opening || app.interaction.closing {
             return None;
         }
@@ -119,6 +123,7 @@ impl PaletteAction {
                 }
                 terminal_is_visible(app).then_some(id)
             }
+            Self::SwitchSession => sessions::available(app).then_some(""),
             Self::FindFiles => Some(&files::active_source(app)?.1.id),
             Self::OpenChanges => Some(&git_source()?.1.id),
             Self::NewWorktree => {
@@ -165,6 +170,7 @@ impl PaletteAction {
                 app.focus_terminal(window, cx);
                 cx.notify();
             }
+            Self::SwitchSession => sessions::open(app, window, cx),
             Self::FindFiles => {
                 if let Some((repo, checkout)) = files::active_source(app) {
                     files::open(app, repo.clone(), checkout.clone(), window, cx);
@@ -250,13 +256,13 @@ pub(crate) fn open(
     });
 }
 
-fn open_search_dialog(
+fn open_search_dialog<C: IntoElement + 'static>(
     app: &mut TerminalWindow,
     window: &mut Window,
     cx: &mut Context<TerminalWindow>,
     state: Entity<CommandState>,
     title: &'static str,
-    command: impl Fn(&Entity<CommandState>, &mut Window, &mut App) -> Command + 'static,
+    command: impl Fn(&Entity<CommandState>, &mut Window, &mut App) -> C + 'static,
 ) {
     let id = state.entity_id();
     let handle = window.window_handle();

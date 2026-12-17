@@ -12,6 +12,7 @@ use tempfile::tempdir;
 fn child(directory: &Path, mode: &str) -> Child {
     Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "lock_child", "--nocapture"])
+        .env("HOME", directory)
         .env("MUSTER_LOCK_TEST_DIRECTORY", directory)
         .env("MUSTER_LOCK_TEST_MODE", mode)
         .stdin(Stdio::piped())
@@ -26,10 +27,64 @@ fn lock_child() {
         return;
     };
     let directory = Path::new(&directory);
+    let mode = std::env::var("MUSTER_LOCK_TEST_MODE").unwrap();
+    if mode == "dev" {
+        use muster_core::{
+            files::{clear_review_exports, export_review_markdown},
+            opencode::{Destination, RoundStore},
+            profile::Profile,
+            review::ReviewStorage,
+            settings, window,
+            workspace::Repo,
+        };
+        Profile::Dev.activate().unwrap();
+        let _lock = NativeInstanceLock::acquire().unwrap();
+        assert!(Profile::Standard.activate().is_err());
+        let root = directory.join(".muster-dev");
+        let state = muster_core::navigation::state_path().unwrap();
+        let prefs = settings::settings_path().unwrap();
+        let frame = window::state_path().unwrap();
+        assert_eq!(state, root.join("native-workspace.json"));
+        assert_eq!(prefs, root.join("settings.json"));
+        assert_eq!(frame, root.join("native-window.json"));
+        save(&state, &NavigationState::default()).unwrap();
+        settings::save(&prefs, &settings::AppSettings::default()).unwrap();
+        window::save(&frame, &window::WindowGeometry::default()).unwrap();
+        let store = RoundStore::open(directory).unwrap();
+        assert_eq!(store.path(), root.join("opencode-rounds.json"));
+        store
+            .set_destination("test", Destination::Markdown)
+            .unwrap();
+        let repo = Repo::plain(&directory.join("checkout"), "now").unwrap();
+        let checkout = &repo.checkouts[0];
+        for (storage, folder) in [
+            (ReviewStorage::Default, root.join("tmp/reviews")),
+            (
+                ReviewStorage::Workdir,
+                directory.join("checkout/.muster-dev/reviews"),
+            ),
+        ] {
+            let export = export_review_markdown(
+                &repo,
+                checkout,
+                storage,
+                "2026-06-02-1234",
+                "<!-- muster-review-export -->\ndev\n",
+            )
+            .unwrap();
+            assert_eq!(export.parent(), Some(folder.as_path()));
+        }
+        assert_eq!(
+            clear_review_exports(&repo, checkout, ReviewStorage::Default).unwrap(),
+            1
+        );
+        assert_eq!(child(&root, "probe").wait().unwrap().code(), Some(23));
+        return;
+    }
     let Ok(_lock) = NativeInstanceLock::acquire_in(directory) else {
         std::process::exit(23)
     };
-    match std::env::var("MUSTER_LOCK_TEST_MODE").unwrap().as_str() {
+    match mode.as_str() {
         "hold" => {
             println!("LOCKED");
             std::io::stdout().flush().unwrap();
@@ -68,6 +123,33 @@ fn held(directory: &Path) -> Child {
     }
     process.stdout = Some(reader.into_inner());
     process
+}
+
+#[test]
+fn dev_can_run_beside_the_standard_owner_without_touching_its_state() {
+    let home = tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let standard = home.join(".muster");
+    let mut regular = held(&standard);
+    fs::create_dir(home.join("checkout")).unwrap();
+    let cache = standard.join("tmp/reviews");
+    fs::create_dir_all(&cache).unwrap();
+    let original = cache.join("2026-06-02-1234.md");
+    fs::write(&original, "<!-- muster-review-export -->\nstandard\n").unwrap();
+    assert!(child(&home, "dev").wait().unwrap().success());
+    assert_eq!(
+        fs::read_to_string(original).unwrap(),
+        "<!-- muster-review-export -->\nstandard\n"
+    );
+    assert!(!home.join("checkout/.muster").exists());
+    assert_eq!(fs::read_dir(&standard).unwrap().count(), 2);
+    assert!(child(&home.join(".muster-dev"), "probe")
+        .wait()
+        .unwrap()
+        .success());
+    assert_eq!(child(&standard, "probe").wait().unwrap().code(), Some(23));
+    regular.stdin.take().unwrap().write_all(b"x").unwrap();
+    assert!(regular.wait().unwrap().success());
 }
 
 #[test]

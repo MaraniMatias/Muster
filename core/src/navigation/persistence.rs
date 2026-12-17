@@ -135,13 +135,10 @@ pub(super) fn validate_checkout_id(id: &str) -> Result<(), String> {
 /// Suggested isolated state location; the caller may instead use a test/profile path.
 /// No fallback to the Legacy database or another format is attempted.
 pub fn state_path() -> Result<PathBuf, String> {
-    let home =
-        std::env::var_os("HOME").ok_or("HOME is unavailable for native workspace storage")?;
-    let home = PathBuf::from(home);
-    if !home.is_absolute() {
-        return Err("HOME must be an absolute directory".into());
-    }
-    Ok(home.join(".muster/native-workspace.json"))
+    Ok(
+        crate::profile::Profile::storage_root("HOME is unavailable for native workspace storage")?
+            .join("native-workspace.json"),
+    )
 }
 
 /// Missing files start an empty workspace. A file this build cannot read, symlinks,

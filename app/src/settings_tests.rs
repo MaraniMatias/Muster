@@ -13,7 +13,9 @@
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{point, px, AppContext, ScrollDelta, TestAppContext};
 use muster_core::review::ReviewStorage;
-use muster_core::settings::{self, AppSettings, TerminalCursorStyle};
+use muster_core::settings::{
+    self, AppSettings, AppearanceSettings, PanelAppearance, TerminalCursorStyle,
+};
 
 use super::sidebar_tests::{dispose, open, Fixture};
 use crate::tooltip::SHOW_DELAY;
@@ -65,7 +67,14 @@ fn open_panel(cx: &mut TestAppContext) -> Panel {
 const SECTIONS: [(&str, &[&str]); 4] = [
     (
         "settings-section-interface",
-        &["settings-ui-font-size", "settings-ui-sticky"],
+        &[
+            "settings-ui-font-size",
+            "settings-ui-sticky",
+            "settings-appearance",
+            "settings-terminal-opacity",
+            "settings-editor-opacity",
+            "settings-diff-opacity",
+        ],
     ),
     (
         "settings-section-terminal",
@@ -502,7 +511,7 @@ fn interface_opens_a_shortcut_dialog_with_platform_labels(cx: &mut TestAppContex
     assert_eq!(
         selected_section(cx, &panel),
         0,
-        "the shortcut reference belongs to Interface"
+        "the settings panel opens on Interface"
     );
     let expected = if cfg!(target_os = "macos") {
         [
@@ -596,14 +605,19 @@ fn interface_opens_a_shortcut_dialog_with_platform_labels(cx: &mut TestAppContex
         assert!(window.find("settings-show-shortcuts").visible());
     })
     .unwrap();
-    select_section(cx, &panel, 1);
-    cx.update_window(panel.fixture.handle, |_, window, _| {
-        assert!(
-            window.try_find("settings-show-shortcuts").is_none(),
-            "only Interface offers the shortcut reference"
-        );
-    })
-    .unwrap();
+    for section in 1..SECTIONS.len() {
+        select_section(cx, &panel, section);
+        cx.update_window(panel.fixture.handle, |_, window, cx| {
+            window.click("settings-show-shortcuts", cx);
+            window.render_frame(cx);
+            assert!(window.find("settings-shortcuts").visible());
+            window.press("escape", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(selected_section(cx, &panel), section);
+    }
+    assert!(!panel.path().exists());
     dispose(&panel.fixture, cx);
 }
 
@@ -757,6 +771,147 @@ fn a_checkbox_changes_only_the_draft_until_apply(cx: &mut TestAppContext) {
     dispose(&panel.fixture, cx);
 }
 
+#[gpui_kit::test]
+fn interface_names_the_opacity_controls_and_explains_the_scale(cx: &mut TestAppContext) {
+    let panel = open_panel(cx);
+    cx.update_window(panel.fixture.handle, |_, window, _| {
+        let mode = window.find("settings-appearance");
+        assert_eq!(mode.label(), Some("Appearance"));
+        assert_eq!(mode.value(), Some("Automatic"));
+        let help = window.find("settings-opacity-help");
+        assert!(help.visible());
+        let text = help.label().unwrap();
+        assert!(text.contains("100% is solid"));
+        assert!(text.contains("Lower values show more of the background"));
+        for (id, label) in [
+            ("settings-terminal-opacity", "Terminal opacity"),
+            ("settings-editor-opacity", "Editor opacity"),
+            ("settings-diff-opacity", "Diff opacity"),
+        ] {
+            let picker = window.find(id);
+            assert!(picker.visible(), "{id}");
+            assert_eq!(picker.label(), Some(label));
+            assert_eq!(picker.value(), Some("90%"));
+        }
+    })
+    .unwrap();
+    dispose(&panel.fixture, cx);
+}
+
+#[gpui_kit::test]
+fn appearance_previews_and_the_keyboard_picker_share_one_draft(cx: &mut TestAppContext) {
+    let panel = open_panel(cx);
+    cx.update_window(panel.fixture.handle, |_, window, cx| {
+        let content = window.find("settings-content").bounds();
+        for (preview, label) in [
+            ("preview-graphite", "Graphite"),
+            ("preview-glass", "Glass"),
+            ("preview-automatic", "Automatic"),
+        ] {
+            let button = window.find(preview);
+            assert_eq!(button.label(), Some(label));
+            assert!(
+                button.bounds().left() >= content.left()
+                    && button.bounds().right() <= content.right()
+            );
+            window.click(preview, cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("settings-appearance").value(), Some(label));
+            assert_eq!(
+                window
+                    .find("settings-editor-opacity")
+                    .disabled()
+                    .unwrap_or(false),
+                label == "Graphite"
+            );
+            assert_eq!(
+                panel.fixture.view.read(cx).frame.appearance,
+                AppearanceSettings::default()
+            );
+        }
+        window.click("settings-cancel", cx);
+    })
+    .unwrap();
+    assert!(!panel.path().exists());
+    dispose(&panel.fixture, cx);
+}
+
+#[gpui_kit::test]
+fn graphite_preserves_independent_opacities_and_reset_can_be_canceled(cx: &mut TestAppContext) {
+    let panel = open_panel(cx);
+    let view = &panel.fixture.view;
+    let opacity_ids = [
+        "settings-terminal-opacity",
+        "settings-editor-opacity",
+        "settings-diff-opacity",
+    ];
+    let steps: [&[&str]; 3] = [&["up"], &["down"], &["down", "down"]];
+    for (id, keys) in opacity_ids.into_iter().zip(steps) {
+        cx.update_window(panel.fixture.handle, |_, window, cx| {
+            window.click(id, cx);
+            for key in keys {
+                window.press(key, cx);
+            }
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    cx.update_window(panel.fixture.handle, |_, window, cx| {
+        window.click("settings-appearance", cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(panel.fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("settings-appearance").value(), Some("Graphite"));
+        for id in opacity_ids {
+            assert_eq!(window.find(id).disabled(), Some(true));
+        }
+    })
+    .unwrap();
+    assert!(!panel.path().exists());
+    assert_eq!(
+        view.read_with(cx, |app, _| app.frame.appearance),
+        AppearanceSettings::default()
+    );
+    let expected = AppearanceSettings {
+        mode: PanelAppearance::Graphite,
+        terminal_opacity: 89,
+        editor_opacity: 91,
+        diff_opacity: 92,
+    };
+    apply(cx, &panel);
+    assert_eq!(settings::load(&panel.path()).unwrap().appearance, expected);
+    assert_eq!(view.read_with(cx, |app, _| app.frame.appearance), expected);
+
+    panel.reopen(cx);
+    cx.update_window(panel.fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("settings-appearance").value(), Some("Graphite"));
+        for (id, value) in opacity_ids.into_iter().zip(["89%", "91%", "92%"]) {
+            assert_eq!(window.find(id).value(), Some(value));
+        }
+        window.click("settings-reset", cx);
+        assert_eq!(
+            window.find("settings-appearance").value(),
+            Some("Automatic")
+        );
+        for id in opacity_ids {
+            assert_eq!(window.find(id).value(), Some("90%"));
+        }
+        window.click("settings-cancel", cx);
+    })
+    .unwrap();
+    assert!(view.read_with(cx, |app, _| app.dialogs.settings.is_none()));
+    assert_eq!(view.read_with(cx, |app, _| app.frame.appearance), expected);
+    assert_eq!(settings::load(&panel.path()).unwrap().appearance, expected);
+    dispose(&panel.fixture, cx);
+}
+
 /// The two maintenance actions share one line and are no wider than they read.
 ///
 /// They used to be rows of their own, which stretched each of them across the whole
@@ -876,7 +1031,10 @@ fn blocked_apply_keeps_the_ui_responsive_and_failure_keeps_the_draft(cx: &mut Te
     };
 
     let panel = open_panel(cx);
-    edit(cx, &panel, |settings| settings.terminal.ligatures = false);
+    edit(cx, &panel, |settings| {
+        settings.terminal.ligatures = false;
+        settings.appearance.mode = PanelAppearance::Graphite;
+    });
     let number = terminal_size_field(&panel, cx);
     cx.update_window(panel.fixture.handle, move |_, window, cx| {
         number.update(cx, |input, cx| input.set_value("23", window, cx));
@@ -938,6 +1096,10 @@ fn blocked_apply_keeps_the_ui_responsive_and_failure_keeps_the_draft(cx: &mut Te
     cx.run_until_parked();
     let view = &panel.fixture.view;
     assert!(view.read_with(cx, |app, _| app.dialogs.settings.is_some()));
+    assert_eq!(
+        view.read_with(cx, |app, _| app.frame.appearance.mode),
+        PanelAppearance::Automatic
+    );
     assert!(!view.read_with(cx, |app, _| {
         app.dialogs
             .settings

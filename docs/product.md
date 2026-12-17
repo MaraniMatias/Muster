@@ -24,6 +24,7 @@ the reasons behind these shapes live in `docs/decisions.md`.
 - Terminal links
 - The Pi integration
 - The OpenCode integration
+- Creating a worktree
 - The preferences panel
 - The tooltip
 
@@ -38,6 +39,14 @@ control styling. UI chrome uses the platform UI font; Fira Code is reserved for
 the terminal, source editor, diff text, and other code/text previews. Do not use
 Legacy as the authority for native UI appearance. Keep product colors and state
 colors in the theme instead of adding raw color values at call sites.
+
+On macOS the title bar and both side panels share one native blurred
+background. Reduce Transparency or Increase Contrast switches the window to
+opaque Graphite in place. Other platforms use Graphite. Neither choice changes
+row heights, panel geometry or the terminal grid. Glass also exposes the
+blurred backdrop behind the terminal canvas, source editor and code diff.
+It never attenuates text, explicit terminal colors, selections or controls.
+Empty states, menus, rendered documents and tables keep solid backgrounds.
 
 Use the toolkit's semantic button variants consistently: default for ordinary
 actions, primary only for the commit action in a decision area, danger for
@@ -94,6 +103,27 @@ why `TerminalView` listens for those two as well as answering the keys itself.
 what makes the build enforce it. The two are one decision: if the floor moves,
 both move, and if a build fails with an unavailable API then that API is the real
 floor rather than the number that was written down.
+
+The title bar's Commands button opens the same palette as Cmd+Shift+P
+(Ctrl+Shift+P on Linux). At compact widths the search icon keeps its tooltip
+and accessible name. In the Files tab, the search button opens Find files
+directly when the current checkout is eligible. Both buttons respect the
+same modal and editing exclusions as command shortcuts.
+
+The scrollable Workspaces header and the pinned Open directory footer
+open the same directory chooser. Where space permits, the toolbar and
+footer display the same key combinations as the shortcuts reference.
+
+Commands → Switch session… includes folded worktrees. Each search word
+must match the session, repository or branch, ignoring case. Full session
+names rank first, then whole tokens, prefixes and other matches, retaining
+workspace order within each group. The list shows the session,
+repository, checkout and Pi status at opening. The leading number distinguishes
+duplicate labels; confirmation uses stable IDs, not the number. Missing,
+archived or removing checkouts and exited sessions are excluded. The target
+is checked before and after the ordinary unsaved-document decision. If
+the target closes while the prompt is up, Discard leaves the editor and
+draft in place. A successful Save still writes to the original file.
 
 ## Where the Files panel sits
 
@@ -176,6 +206,21 @@ The rules it depends on, each pinned by a test:
 - **A resized window keeps the widths at their limits too.**
   `a_resized_window_keeps_the_panels_widths_at_their_limits` in
   `app/src/app_tests.rs`.
+
+## Running Muster Dev
+
+Launch the executable directly with `--dev` and an optional project
+directory. The window says **DEV**. The process selects `~/.muster-dev`
+before opening the lock or reading settings; without the flag it uses
+`~/.muster`. One instance of each profile may run simultaneously.
+Use `--` to end option parsing for a literal directory named `--dev`.
+
+Workspace, terminal restoration, geometry, preferences, logs, OpenCode
+rounds and cached exports belong to that profile. Checkout exports use
+`.muster-dev/reviews/` in Dev. Removal checks include ignored review
+files from both profiles. Existing data is neither copied nor migrated.
+The project, Git metadata, shell home and external agent services are
+**not** isolated. Do not remove a worktree open in the other instance.
 
 ## The window's own size
 
@@ -410,10 +455,13 @@ detected from the shape of its first records. A reading stops at `MAX_ROWS` and
 says how many records the file holds; a comparison stops at `MAX_DIFF_ROWS`,
 because aligning two tables costs the product of their lengths.
 
-`app/src/table.rs` draws the grid: a header that stays at the top while the
-records scroll under it, columns measured once from the header and the first
-records, and rows windowed the way the Files tree's are, so a file of twenty
-thousand records costs the same to draw as one of twenty.
+The grid in `app/src/table.rs` keeps the header in place while records
+scroll below it. It samples the header and first 200 records per column,
+remeasuring on font changes. It builds only the rows and columns near the
+viewport, including for comparisons. With the preview focused, arrows
+scroll on either axis, Page Up and Page Down overlap by one row, and Home
+and End reach the first and last rows. Source preserves multiline and
+long values that the preview abbreviates.
 
 **A change of a delimited file is read both ways too.** The diff already holds
 the whole text of both sides, so the two tables are parsed from what Git
@@ -456,7 +504,23 @@ Three rules the tree depends on, each pinned by a test:
 - Every row is `flex_none`. A flex column will shrink its children to fit, and the rows
   then stood 21 pixels apart in a tree that scrolls by 26.
 
+Changes also lists saved review notes for the active checkout, including
+outdated ones. The header counts saved notes and those included by the
+current outdated-note policy, not delivery confirmations. The active Files
+or Changes tab has a short underline inside its hit target. A stacked
+column keeps at least 120 px for each panel, including when restoring a
+split in a smaller window. Collapse the list to give changed files more
+room. Reopening it scrolls the notes into view when the panel is short.
+Choosing a note opens the file's
+diff; it does not export or complete notes. The inline composer identifies
+unsaved text as a draft.
+
 ## The document pane
+
+The header names the active reading for Markdown, SVG and delimited files.
+A table reports displayed records and columns; truncated reads also say how
+many records exist. Hovering a preview row highlights it across columns.
+Diff rows keep their change colors instead.
 
 `app/src/document.rs` draws the file in place of the terminal, and it is an
 editor rather than a viewer: a typed character makes the document a draft, and a
@@ -896,10 +960,13 @@ report is forgotten the moment the OS says something else is in front, or the
 moment the shell runs something else. The panel's own list of terminals cannot
 answer this, which is why the OS is asked.
 
-**What the row says.** The row wears Pi's glyph, a spinner while a turn is
-running, and the words `working`, `task complete` or `last task failed`. A
-blocked turn says nothing: the panel has no shape for a question this program
-asked, so the row stays neutral rather than inventing a state.
+**What the row says.** A verified Pi session shows Working, Blocked, Done
+or Failed beside its name. Only Working spins. Blocked is a static warning,
+not a guess about the question or permission involved. Idle, unknown and
+unrelated foreground processes get no Pi badge. A folded worktree counts
+blocked Pi sessions in its accessible name and tooltip. It shows the count
+in the row only if the branch and Git controls still fit. Closing sessions
+and unavailable worktrees contribute nothing.
 
 **Pi is not a review destination.** Reviews can be copied or saved as Markdown
 or sent to OpenCode. Pi's sidebar status and worktree protection stay independent.
@@ -1028,6 +1095,16 @@ not removed on the strength of a stale answer.
 The Pi guard stays: the operating system's answer about Pi's processes is a separate
 claim, and neither one replaces the other.
 
+## Creating a worktree
+
+New directory previews the task name under the primary checkout's
+`.worktrees` directory. It uses the same normalization as creation and
+updates even after the branch name has been edited independently. Rest
+the pointer on the preview to see the full path. This preview does not
+create directories or confirm that Git can use them. Invalid task names
+show an explanation instead of a path. While Git is creating the worktree,
+the inputs and Cancel are disabled.
+
 ## The preferences panel
 
 `app/src/settings.rs` is the panel, and the shape it draws is
@@ -1056,12 +1133,24 @@ and a section with more rows than fit scrolls inside the card rather than
 growing it. A section is a button, so it is reached with the keyboard as well as
 with the pointer, and the section on screen wears its own surface and ink rather
 than an accent bar. The section on screen is window state, like the draft, and is
-never written to the file.
+never written to the file. Keyboard shortcuts stays at the foot of the
+section list. Closing it returns to the same section and unsaved draft.
 
-**Apply writes the file and the review location, and it does not repaint a live
-terminal.** Nothing in this app can change a running grid's font, cursor or
-scrollback yet. A panel that implied otherwise would be a lie about what a
-preference does, so it says nothing about it instead.
+**Interface → Appearance** offers Automatic (Glass on eligible Macs), Glass
+and Graphite. The compact workspace thumbnails and the keyboard picker
+edit the same draft. Automatic illustrates the system result, while Glass
+illustrates the requested effect even when unavailable. The explanation
+names the effective result. No desktop image is captured. The effective
+mode always respects system accessibility and platform support. The `appearance` object in `settings.json` stores the
+requested `mode` (`automatic`, `glass` or `graphite`) plus `terminalOpacity`,
+`editorOpacity` and `diffOpacity`. Each defaults to 90% and accepts whole
+percentages from 85 through 100. At 100% that pane is opaque. Graphite makes
+the entire window opaque without resetting the three choices. The system
+controls the blur radius.
+
+**Apply** changes appearance in place after a successful save. A running
+terminal retains its font, cursor, scrollback and grid. Cancel leaves the
+window and file alone.
 
 The Settings action in the title bar opens this panel, and the review storage,
 **Clear cached exports** and **Forget delivered reviews** moved into its

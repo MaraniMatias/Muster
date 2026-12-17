@@ -47,9 +47,7 @@ pub enum PiTaskState {
     Working,
     /// A turn stopped to ask something.
     ///
-    /// Parsed and kept, and drawn as nothing: the panel has no shape for a
-    /// question this program asked, and inventing one would be a claim about
-    /// the agent that the agent did not make.
+    /// The UI can show this state without claiming to know the question.
     Blocked,
     /// The last turn finished.
     Done,
@@ -278,8 +276,8 @@ impl PiTracker {
 /// The words a Pi row says beside its name.
 ///
 /// The three words are the ones the panel has always used for a task: what is
-/// happening, what happened, and that it is over. A blocked turn says nothing,
-/// because the panel has no shape for a question this program asked.
+/// happening, what happened, and that it is over. The sidebar displays the
+/// blocked badge separately, without synthesizing a task description.
 pub fn pi_task_note(state: Option<PiTaskState>) -> &'static str {
     match state {
         Some(PiTaskState::Working) => "working",

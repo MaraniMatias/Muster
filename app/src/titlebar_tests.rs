@@ -14,6 +14,50 @@ use super::sidebar_tests::{close, dispose, open, open_git, pointer_move, GitFixt
 use super::*;
 use crate::tooltip::SHOW_DELAY;
 
+/// Profile selection is intentionally immutable for the lifetime of a
+/// process. Run the Dev fixture in a child to leave other tests untouched.
+#[gpui_kit::test]
+fn dev_profile_marks_the_window_without_covering_its_controls(cx: &mut TestAppContext) {
+    const CHILD: &str = "MUSTER_TEST_DEV_TITLE";
+    if std::env::var_os(CHILD).is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "dev_profile_marks_the_window_without_covering_its_controls",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("HOME", home.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!home.path().join(".muster").exists());
+        return;
+    }
+    launch_profile(["Muster".into(), "--dev".into()])
+        .activate()
+        .unwrap();
+    let fixture = open_git(cx);
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.resize(gpui_kit::size(px(900.), px(600.)));
+        window.bounds_changed(cx);
+        window.render_frame(cx);
+        let badge = window.find("dev-profile");
+        assert!(badge.visible());
+        assert!(badge.bounds().right() <= window.find("repo-crumb").bounds().left());
+        assert!(
+            window.find("worktree-crumb").bounds().right()
+                <= window.find("titlebar-commands").bounds().left()
+        );
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
 /// The bar is the window's own chrome, the crumbs name where the window is, and
 /// the actions sit at the far end of it.
 #[gpui_kit::test]
@@ -21,6 +65,7 @@ fn the_bar_draws_the_crumb_line_over_the_actions(cx: &mut TestAppContext) {
     let fixture = open(cx);
     cx.update_window(fixture.handle, |_, window, _| {
         assert!(window.find("title-bar").visible(), "the bar is the chrome");
+        assert!(window.try_find("dev-profile").is_none());
         assert!(window.find("repo-crumb").visible());
         assert!(window.find("item-crumb").visible());
         assert!(
@@ -30,6 +75,8 @@ fn the_bar_draws_the_crumb_line_over_the_actions(cx: &mut TestAppContext) {
         let crumb = window.find("repo-crumb").bounds();
         let settings = window.find("settings").bounds();
         let action = window.find("toggle-panels").bounds();
+        let commands = window.find("titlebar-commands").bounds();
+        assert!(crumb.right() <= commands.left() && commands.right() <= settings.left());
         assert_eq!(crumb.size.height, settings.size.height);
         assert_eq!(settings.size.height, action.size.height);
         assert!(window.find("settings").visible());
@@ -44,6 +91,35 @@ fn the_bar_draws_the_crumb_line_over_the_actions(cx: &mut TestAppContext) {
     })
     .unwrap();
     dispose(&fixture, cx);
+}
+
+#[gpui_kit::test]
+fn command_hint_yields_to_the_drag_strip_on_compact_windows(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    let long = format!("feature/{}", "a-long-branch-name-".repeat(12));
+    add_branch(&fixture, &long, true, cx);
+    for (width, show_hint) in [(1440., true), (900., false)] {
+        cx.update_window(fixture.handle, |_, window, cx| {
+            window.resize(size(px(width), px(600.)));
+            window.bounds_changed(cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let commands = window.find("titlebar-commands");
+            assert_eq!(commands.label(), Some("Open command palette"));
+            let button = commands.bounds();
+            assert!(window.find("worktree-crumb").bounds().right() + px(8.) <= button.left());
+            assert!(button.right() <= window.find("settings").bounds().left());
+            assert!(window.find("toggle-panels").bounds().right() <= px(width));
+            let hint = window.try_find("titlebar-commands-hint");
+            assert_eq!(hint.is_some(), show_hint);
+            if let Some(hint) = hint {
+                assert!(hint.visible());
+                assert!(hint.bounds().right() <= button.right());
+            }
+        })
+        .unwrap();
+    }
+    close(&fixture, cx);
 }
 
 /// Each crumb says what the sidebar says about the same thing: the repository,

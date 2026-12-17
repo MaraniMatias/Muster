@@ -12,6 +12,9 @@ use gpui_kit::{
 use tempfile::TempDir;
 #[path = "inspector_tests.rs"]
 mod inspector_tests;
+#[cfg(target_os = "macos")]
+#[path = "workspace_visual_tests.rs"]
+mod workspace_visual_tests;
 
 fn confirmation_open(handle: AnyWindowHandle, cx: &mut TestAppContext) -> bool {
     use gpui_kit::component::WindowExt;
@@ -4979,6 +4982,58 @@ fn an_owned_terminal_blocks_lifecycle_even_if_its_sidebar_session_is_stale(
 }
 
 #[gpui_kit::test]
+async fn worktree_preview_follows_the_task_after_a_manual_branch_edit(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            app.open_worktree_dialog(&fixture.repo_id, window, cx);
+        });
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture
+            .view
+            .read(cx)
+            .dialogs
+            .worktree
+            .as_ref()
+            .is_some_and(|draft| !draft.loading_defaults)
+    })
+    .await;
+    let (branch, task) = fixture.view.read_with(cx, |app, _| {
+        let draft = app.dialogs.worktree.as_ref().unwrap();
+        (draft.branch.clone(), draft.task.clone())
+    });
+    cx.update_window(fixture.handle, |_, window, cx| {
+        branch.update(cx, |input, cx| input.set_value("fix/keep-this", window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    for (typed, expected) in [
+        ("..", "worktree name must contain a letter or number"),
+        ("menu/scroll", ".worktrees/menu-scroll"),
+    ] {
+        cx.update_window(fixture.handle, |_, window, cx| {
+            task.update(cx, |input, cx| input.set_value(typed, window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(fixture.handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window
+                .find("worktree-destination")
+                .label()
+                .unwrap()
+                .ends_with(expected));
+            assert_eq!(branch.read(cx).value(), "fix/keep-this");
+        })
+        .unwrap();
+    }
+    assert!(!fixture.root.join(".worktrees/menu-scroll").exists());
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
 async fn a_worktree_is_created_from_the_dialog_and_a_shell_opens_in_it(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -5023,10 +5078,19 @@ async fn a_worktree_is_created_from_the_dialog_and_a_shell_opens_in_it(cx: &mut 
         assert!(!draft.branch_edited);
     });
 
-    cx.update_window(fixture.handle, |_, window, cx| {
-        window.click("worktree-create", cx);
-    })
-    .unwrap();
+    let preview = cx
+        .update_window(fixture.handle, |_, window, cx| {
+            window.render_frame(cx);
+            let path = window
+                .find("worktree-destination")
+                .label()
+                .unwrap()
+                .to_owned();
+            assert!(path.ends_with(".worktrees/checkout flow"));
+            window.click("worktree-create", cx);
+            path
+        })
+        .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(30), |_, cx| {
         let app = fixture.view.read(cx);
         app.dialogs.worktree.is_none() && app.terminals_state.terminals.len() == 1
@@ -5043,6 +5107,7 @@ async fn a_worktree_is_created_from_the_dialog_and_a_shell_opens_in_it(cx: &mut 
             .expect("the new worktree has a row");
         PathBuf::from(&checkout.path)
     });
+    assert_eq!(worktree, PathBuf::from(preview));
     assert_eq!(
         worktree.parent().and_then(|parent| parent.file_name()),
         fixture
@@ -5746,6 +5811,19 @@ fn shortcuts_respect_platform_and_keyboard_layout() {
         shortcut(&parse(&format!("{prefix}-n"))),
         Some(Shortcut::Terminal)
     );
+    assert_eq!(
+        shortcut(&parse(&format!("{prefix}-shift-p"))),
+        Some(Shortcut::CommandPalette)
+    );
+    // Window capture runs before the terminal encoder. On Linux two existing
+    // app bindings also have meaning in Neovim; do not infer PTY delivery.
+    for key in ["ctrl-w", "ctrl-p", "ctrl-r", "ctrl-c", "ctrl-d"] {
+        assert_eq!(shortcut(&parse(key)), None, "{key}");
+    }
+    for (key, action) in [("ctrl-n", Shortcut::Terminal), ("ctrl-/", Shortcut::Panels)] {
+        let expected = (!cfg!(target_os = "macos")).then_some(action);
+        assert_eq!(shortcut(&parse(key)), expected, "{key}");
+    }
     use crate::command_palette::PaletteAction;
     for (key, action) in [
         ("o", PaletteAction::OpenDirectory),
@@ -6140,9 +6218,7 @@ async fn a_plain_folder_with_a_running_terminal_still_leaves_the_panel(cx: &mut 
 
 /// The words a Pi row says, and whether it moves.
 ///
-/// The three answers the panel has, and the one it does not: a turn that
-/// stopped to ask something is parsed and kept, and drawn as nothing, because
-/// the panel has no shape for a question this program asked.
+/// A blocked turn has its own static badge, not a fabricated task note.
 #[test]
 fn a_pi_row_says_what_pi_is_doing() {
     use crate::sidebar::pi_row_state;
@@ -6177,6 +6253,192 @@ fn a_pi_row_says_what_pi_is_doing() {
     assert!(!idle.failed);
 }
 
+#[gpui_kit::test]
+fn pi_badges_require_a_live_pi_foreground(cx: &mut TestAppContext) {
+    use crate::sidebar::pi_badge;
+    use crate::terminal::{PiTaskState, ShellState};
+    let fixture = open(cx);
+    let mut status = fixture.view.read_with(cx, |app, _| {
+        app.terminals_state.terminals[&fixture.sessions[0]]
+            .shell
+            .session
+            .status()
+    });
+    status.shell = ShellState::Running;
+    status.foreground.app = Some("pi".into());
+    for (task, expected) in [
+        (PiTaskState::Idle, None),
+        (PiTaskState::Working, Some("Working")),
+        (PiTaskState::Done, Some("Done")),
+        (PiTaskState::Error, Some("Failed")),
+        (PiTaskState::Blocked, Some("Blocked")),
+    ] {
+        status.pi_task = Some(task);
+        assert_eq!(pi_badge(&status), expected);
+    }
+    status.foreground.app = Some("nvim".into());
+    assert_eq!(pi_badge(&status), None);
+    status.foreground.app = Some("pi".into());
+    status.poll_error = Some("unavailable".into());
+    assert_eq!(pi_badge(&status), None);
+    dispose(&fixture, cx);
+}
+
+fn pick_session(fixture: &Fixture, index: usize, stale: bool, cx: &mut TestAppContext) {
+    for step in 0..4 {
+        cx.update_window(fixture.handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            match step {
+                0 => window.click("titlebar-commands", cx),
+                1 => window.input("switch session", cx),
+                2 => window.press("enter", cx),
+                _ => {
+                    assert!(window.has_active_dialog(cx));
+                    if index == 1 {
+                        window.press("down", cx);
+                    }
+                    if stale {
+                        fixture.view.update(cx, |app, _| {
+                            app.navigation.archived.insert(fixture.checkout.clone());
+                        });
+                    }
+                    window.press("enter", cx);
+                }
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+}
+
+#[gpui_kit::test]
+async fn session_picker_rechecks_the_target_before_discarding_edits(cx: &mut TestAppContext) {
+    switch_from_draft(cx, "Discard").await;
+}
+
+#[gpui_kit::test]
+async fn session_picker_saves_edits_before_switching(cx: &mut TestAppContext) {
+    switch_from_draft(cx, "Save").await;
+}
+
+async fn switch_from_draft(cx: &mut TestAppContext, choice: &str) {
+    let fixture = open(cx);
+    let path = fixture.directory.path().join("draft.rs");
+    std::fs::write(&path, "// original\n").unwrap();
+    let initial = fixture
+        .view
+        .read_with(cx, |app, _| app.navigation.active_session.clone().unwrap());
+    let index = fixture
+        .sessions
+        .iter()
+        .position(|id| *id != initial)
+        .unwrap();
+    let target = &fixture.sessions[index];
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            let repo = app.navigation.repos[0].clone();
+            let checkout = app.navigation.checkout(&fixture.checkout).unwrap().clone();
+            app.request_document(repo, checkout, "draft.rs".into(), window, cx);
+        });
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture.view.read(cx).document_pane.open_document.is_some()
+    })
+    .await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        let editor = fixture
+            .view
+            .read(cx)
+            .document_pane
+            .document_view
+            .as_ref()
+            .unwrap()
+            .state
+            .entity_id();
+        window.click(("input", editor), cx);
+        window.input("unsaved", cx);
+    })
+    .unwrap();
+    for (closing, answer) in [(false, "Cancel"), (true, "Discard"), (false, choice)] {
+        pick_session(&fixture, index, false, cx);
+        assert!(confirmation_open(fixture.handle, cx));
+        if closing {
+            fixture.view.update(cx, |app, _| {
+                app.interaction.closing_sessions.insert(target.clone());
+            });
+        }
+        answer_confirmation(fixture.handle, answer, cx);
+        cx.run_until_parked();
+        if answer == "Save" {
+            cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+                fixture.view.read(cx).navigation.active_session.as_ref() == Some(target)
+            })
+            .await;
+        }
+        fixture.view.update(cx, |app, cx| {
+            let switched = !closing && answer != "Cancel";
+            assert_eq!(
+                app.navigation.active_session.as_ref(),
+                Some(if switched { target } else { &initial })
+            );
+            let document = app.document_pane.document_view.as_ref();
+            if switched {
+                assert!(document.is_none());
+            } else {
+                let editor = document.expect("no valid destination: preserve the source editor");
+                assert!(
+                    editor.is_dirty()
+                        && editor.state.read(cx).text().to_string().contains("unsaved")
+                );
+            }
+            assert!(app.document_pane.pending_document_transition.is_none());
+            app.interaction.closing_sessions.remove(target);
+        });
+        let disk = std::fs::read_to_string(&path).unwrap();
+        if answer == "Save" {
+            assert!(disk.contains("unsaved"));
+        } else {
+            assert_eq!(disk, "// original\n");
+        }
+    }
+    dispose(&fixture, cx);
+}
+
+#[gpui_kit::test]
+fn session_picker_switches_live_terminals_and_rechecks_archives(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    let initial = fixture
+        .view
+        .read_with(cx, |app, _| app.navigation.active_session.clone().unwrap());
+    let index = fixture
+        .sessions
+        .iter()
+        .position(|id| *id != initial)
+        .unwrap();
+    let target = fixture.sessions[index].clone();
+    let entity = fixture.view.read_with(cx, |app, _| {
+        app.terminals_state.terminals[&target].view.entity_id()
+    });
+    for stale in [true, false] {
+        pick_session(&fixture, index, stale, cx);
+        fixture.view.update(cx, |app, _| {
+            assert_eq!(
+                app.navigation.active_session.as_ref(),
+                Some(if stale { &initial } else { &target })
+            );
+            assert_eq!(
+                app.terminals_state.terminals[&target].view.entity_id(),
+                entity
+            );
+            app.navigation.archived.remove(&fixture.checkout);
+        });
+    }
+    dispose(&fixture, cx);
+}
+
 /// A terminal row for a Pi that is working says so, and says the program's name.
 ///
 /// The whole path, from the operating system's own answer about what is in
@@ -6191,7 +6453,7 @@ async fn a_pi_terminal_row_says_what_pi_is_doing(cx: &mut TestAppContext) {
     let id = format!("pi-session-{}", std::process::id());
     let checkout = fixture.checkout.clone();
     let command = format!(
-        "{} -c 'while :; do printf \"\\033]7501;state=working\\007\"; sleep 0.1; done'\n",
+        "{} -c 'while :; do state=working; if test -f blocked; then state=blocked; fi; printf \"\\033]7501;state=$state\\007\"; sleep 0.1; done'\n",
         pi.display()
     );
     fixture.view.update(cx, |app, cx| {
@@ -6254,6 +6516,34 @@ async fn a_pi_terminal_row_says_what_pi_is_doing(cx: &mut TestAppContext) {
             label.contains("working"),
             "the row says what the program is doing: {label}"
         );
+        window.click(format!("fold-checkout-{}", fixture.checkout), cx);
+        window.render_frame(cx);
+        assert!(window
+            .try_find(format!("folded-pi-{}", fixture.checkout))
+            .is_none());
+    })
+    .unwrap();
+    std::fs::write(fixture.directory.path().join("blocked"), "").unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find(format!("folded-pi-{}", fixture.checkout))
+            .is_some()
+    })
+    .await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        let label = window.find(format!("select-checkout-{}", fixture.checkout));
+        assert!(label.label().unwrap_or_default().contains("Pi: 1 blocked"));
+        window.click(format!("fold-checkout-{}", fixture.checkout), cx);
+        window.render_frame(cx);
+        assert!(window
+            .try_find(format!("folded-pi-{}", fixture.checkout))
+            .is_none());
+        assert!(window
+            .find(format!("select-session-{id}"))
+            .label()
+            .unwrap_or_default()
+            .contains("blocked"));
     })
     .unwrap();
     dispose(&fixture, cx);
@@ -6290,7 +6580,16 @@ fn the_sidebar_keeps_its_footer_inside_the_window(cx: &mut TestAppContext) {
             panel.bounds(),
             viewport
         );
+        let heading = window.find("workspaces-heading").bounds();
+        let open = window.find("add-workspace");
+        assert_eq!(open.label(), Some("Open directory"));
+        assert!(open.bounds().right() <= panel.bounds().right());
+        assert_eq!(heading.size.height, px(32.));
         let footer = window.find("open-directory");
+        let hint = window.find("open-directory-hint");
+        assert!(hint.visible());
+        assert!(hint.bounds().right() <= footer.bounds().right());
+        assert!(footer.bounds().right() <= panel.bounds().right());
         assert!(
             footer.bounds().bottom() <= viewport.height,
             "the footer that adds a directory hangs below the window: {:?} in {:?}",

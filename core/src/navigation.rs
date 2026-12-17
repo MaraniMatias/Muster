@@ -65,8 +65,9 @@ pub use persistence::{
     PanelLayout,
 };
 pub use worktrees::{
-    create_worktree, remove_worktree, worktree_defaults, worktree_removal_info, RemovedWorktree,
-    WorktreeDefaults, WorktreeRemovalConfirmation, WorktreeRemovalInfo,
+    create_worktree, remove_worktree, worktree_defaults, worktree_destination,
+    worktree_removal_info, RemovedWorktree, WorktreeDefaults, WorktreeRemovalConfirmation,
+    WorktreeRemovalInfo,
 };
 
 /// Whether a path is the filesystem root, which is not a workdir.
