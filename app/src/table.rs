@@ -10,13 +10,13 @@
 //! above and below them, so the scrollbar belongs to the whole table and a file
 //! of twenty thousand records costs the same to draw as one of twenty.
 
-use crate::app::MONO_FONT_FAMILY;
+use crate::app::{MONO_FONT_FAMILY, UI_FONT_FAMILY};
 use crate::theme::Roles;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    div, point, px, AnyElement, App, InteractiveElement, IntoElement, KeyDownEvent, Modifiers,
-    ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TestSupportExt,
-    Window,
+    div, point, px, relative, AnyElement, App, Div, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, Modifiers, ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, TestSupportExt, Window,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -24,8 +24,8 @@ use std::rc::Rc;
 /// How many records are built beyond the top, so a scroll by a few rows does
 /// not wait for the next frame.
 const OVERSCAN_ROWS: usize = 10;
-/// The room one cell keeps on either side of its text.
-const CELL_PADDING: f32 = 16.;
+/// Combined horizontal insets, shared by measurement, headings and values.
+const CELL_PADDING: f32 = 24.;
 /// A column narrower than this reads as a column nobody can tell apart.
 const MIN_COLUMN_WIDTH: f32 = 76.;
 /// A column wider than this is a field that holds a paragraph; the cell is cut
@@ -67,6 +67,8 @@ pub(crate) enum GridMode {
 #[derive(Clone, Copy)]
 pub(crate) struct GridRow<'a> {
     pub cells: &'a [String],
+    /// A modified cell's old value also informs alignment.
+    previous: Option<&'a [String]>,
     pub tone: RowTone,
     /// The columns whose value is not the same on both sides.
     pub changed: &'a [usize],
@@ -82,6 +84,7 @@ impl GridRecord for Vec<String> {
     fn as_row(&self) -> GridRow<'_> {
         GridRow {
             cells: self,
+            previous: None,
             tone: RowTone::Plain,
             changed: &[],
         }
@@ -97,6 +100,7 @@ impl GridRecord for muster_core::csv::RowDiff {
                 .as_deref()
                 .or(self.old.as_deref())
                 .unwrap_or_default(),
+            previous: self.old.as_deref(),
             tone: match self.change {
                 RowChange::Unchanged => RowTone::Plain,
                 RowChange::Modified => RowTone::Modified,
@@ -108,10 +112,36 @@ impl GridRecord for muster_core::csv::RowDiff {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Column {
+    width: f32,
+    numeric: bool,
+}
+
+impl Column {
+    fn frame(self, total_width: f32) -> Div {
+        div()
+            .flex_none()
+            // Share spare room proportionally. In a scrolled slice the measured
+            // minimum wins, so the cached edges and leading spacer stay exact.
+            .w(relative(self.width / total_width))
+            .min_w(px(self.width))
+            .max_w(px(MAX_COLUMN_WIDTH))
+            .h_full()
+            .px(px(CELL_PADDING / 2.))
+            .flex()
+            .items_center()
+            .when(self.numeric, |cell| cell.justify_end().text_right())
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap()
+    }
+}
+
 #[derive(Default)]
 struct ColumnMetrics {
     font_size: f32,
-    widths: Vec<f32>,
+    columns: Vec<Column>,
     /// Cumulative right edges. The header and every row reuse one slice.
     ends: Vec<f32>,
 }
@@ -206,7 +236,7 @@ fn row_height(cx: &App) -> f32 {
     let size = gpui_kit::component::Theme::global(cx)
         .mono_font_size
         .as_f32();
-    (size * crate::terminal::LINE_HEIGHT).ceil() + 4.
+    (size * crate::terminal::LINE_HEIGHT).ceil() + 10.
 }
 
 /// A multiline field still occupies one row. Keep the same bounded prefix
@@ -223,14 +253,42 @@ fn cell_text(text: &str) -> SharedString {
     }
 }
 
-/// The width a text takes in the face the cells are drawn in.
-///
-/// The cells are code, so they are measured in the monospace face the terminal
-/// and the document use, and not in the interface face the panel's own rows are
-/// measured in.
-fn mono_width(window: &Window, text: &str, size: f32) -> f32 {
+/// A display hint, not a conversion. Reject padding, grouping, exponents and
+/// ambiguous identifiers rather than normalizing anything the reader sees.
+fn plain_number(text: &str) -> bool {
+    if text.len() > MAX_MEASURED_CHARS {
+        return false;
+    }
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let (whole, fraction) = match unsigned.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (unsigned, None),
+    };
+    digits(whole) && (whole == "0" || !whole.starts_with('0')) && fraction.is_none_or(digits)
+}
+
+/// Sampling is enough for width, never for alignment. Check both sides of a
+/// comparison, including the old cells not drawn on a modified row.
+fn numeric_column(rows: &[impl GridRecord], index: usize, complete: bool) -> bool {
+    let numeric = |cells: &[String]| cells.get(index).is_some_and(|value| plain_number(value));
+    complete
+        && (2..=MEASURED_ROWS).contains(&rows.len())
+        && rows.iter().all(|record| {
+            let row = record.as_row();
+            numeric(row.cells) && row.previous.is_none_or(numeric)
+        })
+}
+
+fn text_width(window: &Window, text: &str, size: f32, header: bool) -> f32 {
+    let (family, weight) = if header {
+        (UI_FONT_FAMILY, FontWeight::SEMIBOLD)
+    } else {
+        (MONO_FONT_FAMILY, FontWeight::NORMAL)
+    };
     let style = gpui_kit::TextStyle {
-        font_family: MONO_FONT_FAMILY.into(),
+        font_family: family.into(),
+        font_weight: weight,
         font_size: px(size).into(),
         ..Default::default()
     };
@@ -245,29 +303,38 @@ fn mono_width(window: &Window, text: &str, size: f32) -> f32 {
 
 /// The width a column takes, measured once from the header and the first
 /// records it holds.
-fn column_widths(
+fn measure_columns(
     mode: GridMode,
     columns: &[String],
     rows: &[impl GridRecord],
+    complete: bool,
     window: &Window,
     size: f32,
-) -> Vec<f32> {
+) -> Vec<Column> {
     let mut measured = Vec::with_capacity(columns.len() + usize::from(mode == GridMode::Diff));
     if mode == GridMode::Diff {
-        let status_width = mono_width(window, "Modified", size) + CELL_PADDING;
-        measured.push(status_width.clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH));
+        let widest = text_width(window, "Modified", size, false)
+            .max(text_width(window, "Change", size, true));
+        measured.push(Column {
+            width: (widest + CELL_PADDING).clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH),
+            numeric: false,
+        });
     }
     measured.extend(columns.iter().enumerate().map(|(index, name)| {
-        let mut widest = mono_width(window, name, size);
+        let mut widest = text_width(window, name, size, true);
         for row in rows.iter().take(MEASURED_ROWS) {
             if widest + CELL_PADDING >= MAX_COLUMN_WIDTH {
                 break;
             }
             if let Some(cell) = row.as_row().cells.get(index) {
-                widest = widest.max(mono_width(window, cell, size));
+                widest = widest.max(text_width(window, cell, size, false));
             }
         }
-        (widest + CELL_PADDING).clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH)
+        let width = (widest + CELL_PADDING).clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH);
+        Column {
+            width,
+            numeric: width < MAX_COLUMN_WIDTH && numeric_column(rows, index, complete),
+        }
     }));
     measured
 }
@@ -297,24 +364,16 @@ fn row_window(
 /// for.
 fn cell(
     text: &str,
-    width: f32,
-    height: f32,
+    column: Column,
+    total_width: f32,
     background: Option<gpui_kit::Hsla>,
     test_id: Option<SharedString>,
     roles: Roles,
 ) -> AnyElement {
-    let cell = div()
-        .flex_none()
-        .w(px(width))
-        .h(px(height))
-        .px(px(CELL_PADDING / 2.))
-        .flex()
-        .items_center()
-        .overflow_hidden()
-        .text_ellipsis()
-        .whitespace_nowrap()
+    let cell = column
+        .frame(total_width)
         .font_family(MONO_FONT_FAMILY)
-        .text_color(roles.text)
+        .text_color(roles.content_text)
         .when_some(background, |cell, background| cell.bg(background));
     let text = cell_text(text);
     if let Some(id) = test_id {
@@ -350,12 +409,19 @@ pub(crate) fn grid_element(
     let mut metrics = grid.columns.borrow_mut();
     if metrics.font_size != font_size.as_f32() {
         metrics.font_size = font_size.as_f32();
-        metrics.widths = column_widths(mode, columns, rows, window, metrics.font_size);
+        metrics.columns = measure_columns(
+            mode,
+            columns,
+            rows,
+            notice.is_none(),
+            window,
+            metrics.font_size,
+        );
         metrics.ends = metrics
-            .widths
+            .columns
             .iter()
-            .scan(0., |sum, width| {
-                *sum += width;
+            .scan(0., |sum, column| {
+                *sum += column.width;
                 Some(*sum)
             })
             .collect();
@@ -369,7 +435,7 @@ pub(crate) fn grid_element(
     let first = visible
         .start
         .saturating_sub(usize::from(mode == GridMode::Diff));
-    let widths = &metrics.widths[visible.start + usize::from(status)..visible.end];
+    let layout = &metrics.columns[visible.start + usize::from(status)..visible.end];
     let scrolled = -grid.vertical.offset().y;
     let top = (scrolled.as_f32() / height).floor().max(0.) as usize;
     let (drawn, above, below) = row_window(
@@ -379,26 +445,11 @@ pub(crate) fn grid_element(
         window.viewport_size().height.as_f32(),
     );
 
-    let header_cell = |width| {
-        div()
-            .flex_none()
-            .w(px(width))
-            .h(px(height))
-            .px(px(CELL_PADDING / 2.))
-            .flex()
-            .items_center()
-            .overflow_hidden()
-            .text_ellipsis()
-            .whitespace_nowrap()
-            .font_family(MONO_FONT_FAMILY)
-            .text_color(roles.text)
-            .border_r_1()
-            .border_color(roles.border)
-    };
     let mut header_cells = Vec::with_capacity(visible.len());
     if status {
         header_cells.push(
-            header_cell(metrics.widths[0])
+            metrics.columns[0]
+                .frame(total_width)
                 .id(SharedString::from(format!("{id}-change-header")))
                 .test_support()
                 .aria_label("Change")
@@ -406,8 +457,9 @@ pub(crate) fn grid_element(
                 .into_any_element(),
         );
     }
-    header_cells.extend(columns[first..].iter().zip(widths).map(|(name, width)| {
-        header_cell(*width)
+    header_cells.extend(columns[first..].iter().zip(layout).map(|(name, column)| {
+        column
+            .frame(total_width)
             .child(cell_text(name))
             .into_any_element()
     }));
@@ -417,10 +469,13 @@ pub(crate) fn grid_element(
         .flex_none()
         .flex()
         .h(px(height))
-        .bg(roles.surface)
+        .bg(roles.surface_raised)
+        .font_family(UI_FONT_FAMILY)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(roles.text)
         .pl(px(inset))
         .border_b_1()
-        .border_color(roles.border)
+        .border_color(roles.border_strong)
         .children(header_cells);
 
     let body = div()
@@ -450,20 +505,20 @@ pub(crate) fn grid_element(
                 };
                 cells.push(cell(
                     label,
-                    metrics.widths[0],
-                    height,
+                    metrics.columns[0],
+                    total_width,
                     None,
                     Some(SharedString::from(format!("{id}-change-{index}"))),
                     roles,
                 ));
             }
-            cells.extend(row.cells.iter().skip(first).zip(widths).enumerate().map(
-                |(column, (text, width))| {
-                    let changed = row.changed.contains(&(first + column));
+            cells.extend(row.cells.iter().skip(first).zip(layout).enumerate().map(
+                |(offset, (text, column))| {
+                    let changed = row.changed.contains(&(first + offset));
                     cell(
                         text,
-                        *width,
-                        height,
+                        *column,
+                        total_width,
                         changed.then(|| roles.status.added.opacity(0.22)),
                         None,
                         roles,
@@ -492,7 +547,8 @@ pub(crate) fn grid_element(
         .id(SharedString::from(format!("{id}-table")))
         .flex_1()
         .min_h_0()
-        .w(px(total_width))
+        .w_full()
+        .min_w(px(total_width))
         .text_size(font_size)
         .line_height(px(height))
         .flex()
@@ -536,11 +592,67 @@ pub(crate) fn grid_element(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use muster_core::csv::{self, Delimiter};
+
+    #[test]
+    fn only_consistent_numbers_align_across_ragged_records() {
+        let table = csv::parse(
+            "Case,Code,Count,Elapsed,Total,Grouped,Sparse\n\
+             界,\"001\",+2,-0.06,15,\"1,000\",5\n\
+             Beta,002,-1,1.00,unknown,\"2,000\"\n",
+            Some(Delimiter::Comma),
+            csv::MAX_ROWS,
+        );
+        let aligned: Vec<_> = (0..table.width)
+            .filter(|&index| numeric_column(&table.rows, index, !table.truncated))
+            .collect();
+        assert_eq!(aligned, [2, 3]);
+        assert_eq!(cell_text(&table.rows[0][1]).as_ref(), "001");
+        assert_eq!(cell_text(&table.rows[0][2]).as_ref(), "+2");
+        assert_eq!(cell_text(&table.rows[1][3]).as_ref(), "1.00");
+    }
+
+    #[test]
+    fn a_sample_cannot_establish_numeric_alignment() {
+        let rows = vec![vec![String::from("42")]; MEASURED_ROWS + 1];
+        assert!(!numeric_column(&rows[..0], 0, true));
+        assert!(!numeric_column(&rows[..1], 0, true));
+        assert!(!numeric_column(&rows[..2], 0, false));
+        assert!(numeric_column(&rows[..MEASURED_ROWS], 0, true));
+        assert!(!numeric_column(&rows, 0, true));
+    }
+
+    #[test]
+    fn a_comparison_checks_the_replaced_cells_too() {
+        let old = csv::parse("Code,Count\n001,0\n20,2\n", None, csv::MAX_DIFF_ROWS);
+        let new = csv::parse("Code,Count\n10,1\n20,2\n", None, csv::MAX_DIFF_ROWS);
+        let comparison = csv::diff(&old, &new);
+        assert_eq!(comparison.rows[0].as_row().cells[0], "10");
+        assert!(!numeric_column(&comparison.rows, 0, true));
+        assert!(numeric_column(&comparison.rows, 1, true));
+    }
+
+    #[test]
+    fn uncertain_or_abbreviated_values_are_not_numbers() {
+        for value in [
+            "", " ", " 1", "1 ", "-01", "00.5", "+", ".2", "3.", "1.2.3", "2,5", "1e3", "NaN",
+            "１２", "1\n2", "1\r2",
+        ] {
+            assert!(!plain_number(value), "{value:?}");
+        }
+        assert!(!plain_number(&"7".repeat(100_000)));
+    }
 
     #[test]
     fn a_wide_table_shapes_only_the_visible_columns_and_neighbors() {
         let metrics = ColumnMetrics {
-            widths: vec![80.; 10_000],
+            columns: vec![
+                Column {
+                    width: 80.,
+                    numeric: false
+                };
+                10_000
+            ],
             ends: (1..=10_000).map(|n| n as f32 * 80.).collect(),
             font_size: 14.,
         };

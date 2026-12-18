@@ -39,7 +39,7 @@ use crate::file_icons;
 use crate::navigation::{checkout_title, session_title, ForegroundProgram};
 use crate::terminal::{PiTaskState, ShellState};
 use crate::theme::{
-    compact::{CONTROL_RADIUS, HEADER_HEIGHT, ROW_HEIGHT, ROW_TEXT_PX},
+    compact::{CONTROL_RADIUS, HEADER_HEIGHT, ICON, INSET, ROW_HEIGHT, ROW_TEXT_PX},
     Roles,
 };
 use crate::tooltip::RestingTooltip;
@@ -75,8 +75,18 @@ pub(crate) fn shortcut_hint(
 ///
 /// The two are one line of text, so their baselines have to meet: the sizes
 /// are named here because the baseline of the pair is computed from them.
-pub(crate) const HEADING_NAME_SIZE: f32 = 14.;
+pub(crate) const HEADING_NAME_SIZE: f32 = ROW_TEXT_PX;
 pub(crate) const HEADING_PATH_SIZE: f32 = 11.;
+const ROW_GAP: f32 = 6.;
+const DISCLOSURE: f32 = 14.;
+const BRANCH_STEP: f32 = 14.;
+const SESSION_INSET: f32 = 11.;
+const GUIDE_LEFT: f32 = INSET + BRANCH_STEP + DISCLOSURE + ROW_GAP + ICON / 2.;
+const CHILD_ICON: f32 = GUIDE_LEFT + 1. + SESSION_INSET;
+const CHILD_TEXT: f32 = CHILD_ICON + ICON + ROW_GAP;
+const CLOSE_SLOT: f32 = 20.;
+const STATE_TEXT: f32 = 11.;
+pub(crate) const REPO_PREFIX: f32 = DISCLOSURE + ICON + 2. * ROW_GAP;
 
 pub(crate) fn foreground_program_icon(
     program: ForegroundProgram,
@@ -109,7 +119,7 @@ pub(crate) fn foreground_program_icon(
 /// moves, and a static list cannot say that about itself. A session that is
 /// waiting for an answer wears a question instead, because the answer is the
 /// only thing the person can give it.
-fn session_glyph(
+pub(crate) fn session_glyph(
     program: Option<ForegroundProgram>,
     working: bool,
     asking: bool,
@@ -643,37 +653,37 @@ impl TerminalWindow {
     }
 
     pub(crate) fn repo_menu(
-        &self,
         id: String,
         view: gpui_kit::WeakEntity<Self>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
-        let repo = self
-            .navigation
-            .repos
-            .iter()
-            .find(|repo| repo.id == id)
-            .expect("drawn repository");
-        let archived = repo
-            .checkouts
-            .iter()
-            .filter(|checkout| {
-                !checkout.is_missing && self.navigation.archived.contains(&checkout.id)
-            })
-            .count();
-        // A missing directory has no repository to ask about, and adding a
-        // worktree is the one action that has to be a click away rather than a
-        // click and a dialog further.
-        let can_add = repo.kind == RepoKind::Git
-            && repo
+        move |menu, _, cx| {
+            let Some(owner) = view.upgrade() else {
+                return menu;
+            };
+            let app = owner.read(cx);
+            let Some(repo) = app.navigation.repos.iter().find(|repo| repo.id == id) else {
+                return menu.item(PopupMenuItem::new("Folder unavailable").disabled(true));
+            };
+            let archived = repo
                 .checkouts
                 .iter()
-                .any(|item| item.is_primary && !item.is_missing);
-        let can_close = !repo
-            .checkouts
-            .iter()
-            .any(|checkout| self.navigation.home.as_deref() == Some(&checkout.id));
-        move |menu, _, _cx| {
-            let mut menu = menu.min_w(px(224.));
+                .filter(|checkout| {
+                    !checkout.is_missing && app.navigation.archived.contains(&checkout.id)
+                })
+                .count();
+            // A missing directory has no repository to ask about, and adding a
+            // worktree is the one action that has to be a click away rather than a
+            // click and a dialog further.
+            let can_add = repo.kind == RepoKind::Git
+                && repo
+                    .checkouts
+                    .iter()
+                    .any(|item| item.is_primary && !item.is_missing);
+            let can_close = !repo
+                .checkouts
+                .iter()
+                .any(|checkout| app.navigation.home.as_deref() == Some(&checkout.id));
+            let mut menu = menu.min_w(px(224.)).max_h(px(320.));
             // A separator is a line between two groups of rows, so it is only
             // drawn between two groups that are both there.
             let mut grouped = false;
@@ -722,110 +732,137 @@ impl TerminalWindow {
         }
     }
 
-    pub(crate) fn terminal_menu(
-        &self,
+    // Re-read the source when opening a menu and again on activation.
+    // A foreground process can cause a follow-worktree move in between.
+    fn menu_session_index(&self, id: &str, source: &str) -> Option<(usize, usize)> {
+        if self.interaction.closing
+            || self.interaction.closing_sessions.contains(id)
+            || self.interaction.removing_checkouts.contains(source)
+            || self.navigation.archived.contains(source)
+        {
+            return None;
+        }
+        let sessions = &self.navigation.checkout(source)?.sessions;
+        let index = sessions.iter().position(|session| session.id == id)?;
+        Some((index, sessions.len()))
+    }
+
+    fn terminal_menu(
         id: String,
+        source: String,
         view: gpui_kit::WeakEntity<Self>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
-        let session = self.navigation.session(&id).expect("drawn session");
-        let source = session.checkout_id.clone();
-        let sessions = &self
-            .navigation
-            .checkout(&source)
-            .expect("session checkout")
-            .sessions;
-        let index = sessions
-            .iter()
-            .position(|session| session.id == id)
-            .unwrap_or(0);
-        let count = sessions.len();
-        let destinations = self
-            .navigation
-            .repos
-            .iter()
-            .flat_map(|repo| repo.checkouts.iter().map(move |checkout| (repo, checkout)))
-            .filter(|(_, checkout)| {
-                !checkout.is_missing
-                    && !self.navigation.archived.contains(&checkout.id)
-                    && checkout.id != source
-            })
-            .map(|(repo, checkout)| {
-                (
-                    checkout.id.clone(),
-                    format!("Move to {} / {}", repo.name, checkout_title(repo, checkout)),
-                    checkout.sessions.len(),
-                )
-            })
-            .collect::<Vec<_>>();
-        move |mut menu, _, cx| {
-            let roles = Roles::of(cx);
+        // Do not walk and format every checkout once per visible session
+        // on every frame. Only the menu being opened needs destinations.
+        move |menu, _, cx| {
+            let Some(owner) = view.upgrade() else {
+                return menu;
+            };
+            let app = owner.read(cx);
+            let Some((index, count)) = app.menu_session_index(&id, &source) else {
+                return menu.item(PopupMenuItem::new("Terminal unavailable").disabled(true));
+            };
             let rename_id = id.clone();
+            let rename_source = source.clone();
             let rename_view = view.clone();
-            menu = menu.item(PopupMenuItem::new("Rename terminal").on_click(
-                move |_, window, cx| {
-                    let _ =
-                        rename_view.update(cx, |app, cx| app.start_rename(&rename_id, window, cx));
-                },
-            ));
-            for (label, target_index, available) in [
-                ("Move up", index.saturating_sub(1), index > 0),
-                ("Move down", index + 1, index + 1 < count),
+            let mut menu = menu
+                .min_w(px(224.))
+                .max_h(px(320.))
+                .scrollable(true)
+                .item(
+                    PopupMenuItem::new("Rename terminal")
+                        .icon(IconName::Pencil)
+                        .on_click(move |_, window, cx| {
+                            let _ = rename_view.update(cx, |app, cx| {
+                                if app.menu_session_index(&rename_id, &rename_source).is_some() {
+                                    app.start_rename(&rename_id, window, cx);
+                                }
+                            });
+                        }),
+                )
+                .separator();
+            for (label, step, icon) in [
+                ("Move up", -1, IconName::ChevronUp),
+                ("Move down", 1, IconName::ChevronDown),
             ] {
                 let id = id.clone();
                 let source = source.clone();
                 let view = view.clone();
-                // Legacy dims a row that cannot be chosen with its disabled
-                // token; the toolkit's own disabled row keeps the secondary
-                // foreground, so the two rows that can be out of range are
-                // drawn here instead of asked of the toolkit.
-                let ink = if available {
-                    roles.text
-                } else {
-                    roles.text_disabled
-                };
+                let available = index
+                    .checked_add_signed(step)
+                    .is_some_and(|next| next < count);
                 menu = menu.item(
-                    PopupMenuItem::element(move |_, _| {
-                        // The toolkit wraps every row in its own hover and
-                        // keyboard-selected wash, so this only decides the ink
-                        // and whether the pointer says the row can be chosen.
-                        div()
-                            .flex_1()
-                            .text_color(ink)
-                            .when(!available, |row| {
-                                row.cursor(gpui_kit::CursorStyle::OperationNotAllowed)
-                            })
-                            .child(label)
-                    })
-                    .disabled(!available)
-                    .on_click(move |_, window, cx| {
-                        let _ = view.update(cx, |app, cx| {
-                            app.move_terminal(&id, &source, target_index, window, cx)
-                        });
-                    }),
+                    PopupMenuItem::new(label)
+                        .icon(icon)
+                        .disabled(!available)
+                        .on_click(move |_, window, cx| {
+                            let _ = view.update(cx, |app, cx| {
+                                let Some((position, len)) = app.menu_session_index(&id, &source)
+                                else {
+                                    return;
+                                };
+                                if let Some(next) =
+                                    position.checked_add_signed(step).filter(|next| *next < len)
+                                {
+                                    app.move_terminal(&id, &source, next, window, cx);
+                                }
+                            });
+                        }),
                 );
             }
-            for (target, label, index) in &destinations {
-                let id = id.clone();
-                let target = target.clone();
-                let index = *index;
-                let view = view.clone();
-                menu = menu.item(PopupMenuItem::new(label.clone()).on_click(
-                    move |_, window, cx| {
-                        let _ = view.update(cx, |app, cx| {
-                            app.move_terminal(&id, &target, index, window, cx)
-                        });
-                    },
-                ));
+            let mut first = true;
+            for repo in &app.navigation.repos {
+                for checkout in &repo.checkouts {
+                    if checkout.is_missing
+                        || checkout.id == source
+                        || app.navigation.archived.contains(&checkout.id)
+                        || app.interaction.removing_checkouts.contains(&checkout.id)
+                    {
+                        continue;
+                    }
+                    if first {
+                        menu = menu.separator();
+                        first = false;
+                    }
+                    let id = id.clone();
+                    let source = source.clone();
+                    let view = view.clone();
+                    let target = checkout.id.clone();
+                    let label =
+                        format!("Move to {} / {}", repo.name, checkout_title(repo, checkout));
+                    menu = menu.item(PopupMenuItem::new(label).icon(IconName::Folder).on_click(
+                        move |_, window, cx| {
+                            let _ = view.update(cx, |app, cx| {
+                                if app.menu_session_index(&id, &source).is_some()
+                                    && let Some(checkout) = app.navigation.checkout(&target)
+                                {
+                                    app.move_terminal(
+                                        &id,
+                                        &target,
+                                        checkout.sessions.len(),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            });
+                        },
+                    ));
+                }
             }
             let id = id.clone();
+            let source = source.clone();
             let view = view.clone();
-            menu.separator()
-                .item(
-                    PopupMenuItem::new("Close terminal").on_click(move |_, window, cx| {
-                        let _ =
-                            view.update(cx, |app, cx| app.request_close_terminal(&id, window, cx));
+            menu.separator().item(
+                PopupMenuItem::new("Close terminal")
+                    .icon(IconName::X)
+                    .on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |app, cx| {
+                            if app.menu_session_index(&id, &source).is_some() {
+                                app.request_close_terminal(&id, window, cx);
+                            }
+                        });
                     }),
-                )
+            )
         }
     }
 
@@ -859,7 +896,7 @@ impl TerminalWindow {
         // hangs below the name by the difference of the two. This is that
         // difference, and it lifts the path back onto the name's baseline.
         let path_lift =
-            baseline_from_bottom(window, HEADING_NAME_SIZE, gpui_kit::FontWeight::MEDIUM)
+            baseline_from_bottom(window, HEADING_NAME_SIZE, gpui_kit::FontWeight::SEMIBOLD)
                 - baseline_from_bottom(window, HEADING_PATH_SIZE, gpui_kit::FontWeight::NORMAL);
         // The boundary the carried workdir lands on: the number of workdirs
         // that stay above it, in the panel's order as it is drawn.
@@ -883,7 +920,6 @@ impl TerminalWindow {
                 drag,
             ));
             if self.navigation.folded_repos.contains(&repo.id) {
-                rows.push(div().h(px(8.)).into_any_element());
                 continue;
             }
             for checkout in &repo.checkouts {
@@ -1042,10 +1078,7 @@ impl TerminalWindow {
                         drag_rows.clone(),
                     ));
                 }
-                // Centred across the panel rather than on the terminal rows'
-                // glyph axis: it is the one row in a group that is not about one
-                // terminal, so it reads as the group's last line instead of as
-                // another terminal.
+                // The full row is clickable; the plus sits on the session glyph axis.
                 let new_terminal_row =
                     Self::new_terminal_row(cx, checkout, &title, drag_rows.clone(), drag);
                 rows.push(Self::workdir_group(
@@ -1056,7 +1089,6 @@ impl TerminalWindow {
                     Some(new_terminal_row),
                 ));
             }
-            rows.push(div().h(px(8.)).into_any_element());
         }
         // The last boundary is below the last workdir, and there is no
         // heading there to draw the line on: the line is the end of the panel.
@@ -1188,11 +1220,15 @@ impl TerminalWindow {
             .flex()
             .items_end()
             .w_full()
+            .h(px(HEADER_HEIGHT))
+            .gap(px(ROW_GAP))
             .hover(|style| style.bg(roles.hover))
-            .pl(px(10.))
-            .pr(px(if has_menu { 36. } else { 8. }))
-            .pt(px(8.))
-            .pb(px(4.))
+            .px(px(INSET))
+            .when(has_menu, |header| header.pr(px(36.)))
+            .when(repo_index > 0, |header| {
+                header.border_t_1().border_color(roles.border)
+            })
+            .pb(px(6.))
             // The workdir that is being carried is still on the panel, and
             // it is dimmed while it is held.
             .when(carried, |heading| heading.opacity(0.42))
@@ -1222,7 +1258,7 @@ impl TerminalWindow {
                     // which is for links. This is a command.
                     .cursor_default()
                     .absolute()
-                    .left(px(10.))
+                    .left_0()
                     .right(px(if has_menu { 36. } else { 8. }))
                     .top_0()
                     .bottom_0()
@@ -1260,6 +1296,35 @@ impl TerminalWindow {
             )
             .child(
                 div()
+                    .id(format!("repo-disclosure-{id}"))
+                    .test_support()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .h(px(20.))
+                    .text_color(roles.text_muted)
+                    .child(
+                        Icon::new(if folded {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .size(px(DISCLOSURE)),
+                    ),
+            )
+            .child(
+                div()
+                    .id(format!("repo-glyph-{id}"))
+                    .test_support()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .h(px(20.))
+                    .text_color(if folded { roles.text_muted } else { roles.text })
+                    .child(Icon::new(IconName::Folder).size(px(ICON))),
+            )
+            .child(
+                div()
                     .id(SharedString::from(format!("heading-content-{id}")))
                     .test_support()
                     .flex_1()
@@ -1268,7 +1333,7 @@ impl TerminalWindow {
                     .justify_start()
                     // Bottom, not baseline: the flex engine is handed no
                     // baseline to align, so `items_baseline` degrades to the
-                    // top, and a 14px name and an 11px path each sit half
+                    // top, and a 13px name and an 11px path each sit half
                     // their own leading below the line they share. The two
                     // boxes are aligned at the foot here, and the path's own
                     // margin is what puts its baseline on the name's.
@@ -1286,7 +1351,7 @@ impl TerminalWindow {
                             // second line that spills out of the row.
                             .whitespace_nowrap()
                             .text_size(px(HEADING_NAME_SIZE))
-                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .child(repo.name.clone()),
                     )
                     .child(
@@ -1322,7 +1387,7 @@ impl TerminalWindow {
                     div()
                         .absolute()
                         .right(px(8.))
-                        .top(px(8.))
+                        .top(px((HEADER_HEIGHT - 20.) / 2.))
                         .w(px(20.))
                         .h(px(20.))
                         // The trigger stays lit while its menu is open, on the
@@ -1338,19 +1403,12 @@ impl TerminalWindow {
                             Button::new(SharedString::from(format!("actions-{id}")))
                                 .text()
                                 .cursor_default()
-                                .text_color(sidebar_faint_ink(cx))
-                                .opacity(
-                                    if self.interaction.open_repo_menu.as_deref() == Some(&id) {
-                                        1.
-                                    } else {
-                                        0.
-                                    },
-                                )
+                                .text_color(roles.text_muted)
                                 .group_hover(
                                     SharedString::from(format!("repo-heading-{id}")),
-                                    |style| style.opacity(1.),
+                                    |style| style.text_color(roles.text),
                                 )
-                                .focus(|style| style.opacity(1.))
+                                .focus(|style| style.text_color(roles.text))
                                 .h(px(20.))
                                 .w(px(20.))
                                 .p_0()
@@ -1359,7 +1417,7 @@ impl TerminalWindow {
                                 })
                                 .icon(Icon::new(IconName::Ellipsis).size(px(14.)))
                                 .accessibility_label(format!("Actions for {}", repo.name))
-                                .dropdown_menu(self.repo_menu(id.clone(), weak.clone()))
+                                .dropdown_menu(Self::repo_menu(id.clone(), weak.clone()))
                                 .on_open_change(move |open, _, cx| {
                                     let _ = menu_view.update(cx, |app, cx| {
                                         if *open {
@@ -1377,7 +1435,7 @@ impl TerminalWindow {
             });
         if has_menu {
             heading
-                .context_menu(self.repo_menu(id, weak.clone()))
+                .context_menu(Self::repo_menu(id, weak.clone()))
                 .into_any_element()
         } else {
             heading.into_any_element()
@@ -1387,6 +1445,7 @@ impl TerminalWindow {
     fn checkout_line_counts(
         id: &str,
         (added, removed): (u64, u64),
+        files: Option<String>,
         row_group: &SharedString,
         row_focused: bool,
         has_close: bool,
@@ -1413,9 +1472,22 @@ impl TerminalWindow {
             .when(has_close, |slot| {
                 slot.group_hover(row_group.clone(), |style| style.mr(px(28.)))
             })
-            // At rest the slot holds a bare `+`/`−`, which says the row
-            // has changes in the width this panel has ever reserved for
-            // it. The figures are one pointer away.
+            // Keep addition/deletion signs visible alongside a known file
+            // count: the two reads complete independently. Hover or focus
+            // replaces the whole summary with exact line totals.
+            .when_some(files, |slot, label| {
+                slot.child(
+                    div()
+                        .id(format!("change-count-{id}"))
+                        .test_support()
+                        .text_color(roles.text_muted)
+                        .overflow_hidden()
+                        .when(row_focused, |mark| mark.w(px(0.)))
+                        .group_hover(row_group.clone(), |style| style.w(px(0.)))
+                        .whitespace_nowrap()
+                        .child(format!("{label}  ")),
+                )
+            })
             .when(added > 0, |slot| {
                 slot.child(
                     div()
@@ -1488,8 +1560,8 @@ impl TerminalWindow {
         let id = checkout.id.clone();
         let fold_id = id.clone();
         let select_id = id.clone();
-        let selected = self.navigation.active_checkout.as_deref() == Some(&id)
-            && self.navigation.active_session.is_none()
+        let active = self.navigation.active_checkout.as_deref() == Some(&id);
+        let selected = active && self.navigation.active_session.is_none()
             // The workdir row stands in for "this is what the pane is
             // showing", which it can only be when nothing inside it is:
             // with an open item the item's own row wears the selection,
@@ -1508,8 +1580,27 @@ impl TerminalWindow {
             };
             sidebar_text_width(window, &text, 11.).as_f32()
         });
-        let room =
-            self.navigation.sidebar_width - 57. - figures_width - if has_close { 28. } else { 0. };
+        let available = self.navigation.sidebar_width
+            - (2. * INSET + BRANCH_STEP + DISCLOSURE + ICON + 3. * ROW_GAP);
+        let files = self
+            .files_panel
+            .git_status
+            .get(&id)
+            .filter(|status| {
+                active
+                    && !folded
+                    && line_slot.is_some()
+                    && !status.files.is_empty()
+                    && !self.files_panel.git_status_errors.contains_key(&id)
+            })
+            .map(|status| match status.files.len() {
+                1 => "1 file".to_owned(),
+                count => format!("{count} files"),
+            });
+        let rest_width = files.as_ref().map_or(0., |s| {
+            sidebar_text_width(window, s, STATE_TEXT).as_f32() + 22.
+        });
+        let room = available - rest_width.max(figures_width + if has_close { 28. } else { 0. });
         let blocked = if folded && !checkout.is_missing {
             checkout
                 .sessions
@@ -1529,12 +1620,24 @@ impl TerminalWindow {
             0
         };
         let summary = (blocked > 0).then(|| format!("{blocked} blocked"));
+        // Keep the full warning in the tooltip / accessible label. On
+        // short rows use the same question glyph as a waiting Pi child.
         let badge = summary.as_deref().and_then(|label| {
-            let width = sidebar_text_width(window, label, 11.).as_f32() + 7.;
-            // Keep room for a useful branch name, counts and hover actions.
-            (room - width >= 56.).then_some((label, width))
+            let width = sidebar_text_width(window, label, STATE_TEXT).as_f32() + ROW_GAP;
+            if room - width >= 64. {
+                Some((false, label.to_owned(), width))
+            } else {
+                let count = blocked.to_string();
+                let width =
+                    sidebar_text_width(window, &count, STATE_TEXT).as_f32() + ICON + 2. * ROW_GAP;
+                (room - width >= 24.).then_some((true, count, width))
+            }
         });
-        let name = sidebar_name(window, &title, room - badge.map_or(0., |(_, width)| width));
+        let name = sidebar_name(
+            window,
+            &title,
+            room - badge.as_ref().map_or(0., |(_, _, width)| *width),
+        );
         let icon = if checkout.is_missing {
             IconName::FolderX
         } else if self.navigation.home.as_deref() == Some(&id) {
@@ -1557,8 +1660,9 @@ impl TerminalWindow {
             .relative()
             .rounded(px(CONTROL_RADIUS))
             .h(px(ROW_HEIGHT))
-            .gap(px(7.))
-            .px(px(8.))
+            .gap(px(ROW_GAP))
+            .pl(px(INSET + BRANCH_STEP))
+            .pr(px(INSET))
             .when(
                 !dragging && checkout.is_missing,
                 |row| row.cursor(gpui_kit::CursorStyle::OperationNotAllowed),
@@ -1580,8 +1684,7 @@ impl TerminalWindow {
                     .small()
                     .compact()
                     .h(px(ROW_HEIGHT))
-                    .w(px(16.))
-                    .ml(px(-4.))
+                    .w(px(DISCLOSURE))
                     .p_0()
                     .when(dragging, |button| button.cursor(gpui_kit::CursorStyle::ClosedHand))
                     .text_color(roles.text_muted)
@@ -1609,7 +1712,7 @@ impl TerminalWindow {
                     .text()
                     .cursor_default()
                     .absolute()
-                    .left(px(27.))
+                    .left(px(INSET + BRANCH_STEP + DISCLOSURE + ROW_GAP))
                     .top(px(0.))
                     .bottom(px(0.))
                     .right(px(8.))
@@ -1637,8 +1740,10 @@ impl TerminalWindow {
                         }
                     })),
             )
-            .child(Icon::new(icon).size(px(14.)).text_color(if checkout.is_missing {
+            .child(Icon::new(icon).size(px(ICON)).text_color(if checkout.is_missing {
                 roles.text_disabled
+            } else if active {
+                roles.text
             } else {
                 roles.text_muted
             }))
@@ -1657,24 +1762,27 @@ impl TerminalWindow {
                     // that spills out of the row and over the one
                     // below it.
                     .whitespace_nowrap()
+                    .when(active, |label| label.font_weight(gpui_kit::FontWeight::SEMIBOLD))
                     .when(checkout.is_missing, |label| {
                         label.text_color(roles.text_disabled)
                     })
                     .child(name),
             )
-            .when_some(badge, |row, (label, _)| {
+            .when_some(badge, |row, (compact, label, _)| {
                 let reserve_close = has_close && line_slot.is_none();
                 row.child(
                     div().id(format!("folded-pi-{id}")).test_support()
-                        .flex_none().text_size(px(11.)).text_color(roles.status.warning)
+                        .flex_none().flex().items_center().gap(px(3.))
+                        .text_size(px(STATE_TEXT)).text_color(roles.status.warning)
+                        .when(compact, |badge| badge.child(Icon::new(IconName::BadgeQuestionMark).size(px(ICON))))
                         .when(reserve_close && row_focused, |badge| badge.mr(px(28.)))
                         .when(reserve_close, |badge| badge.group_hover(row_group.clone(), |style| style.mr(px(28.))))
-                        .child(label.to_owned())
+                        .child(label)
                 )
             })
             .when(repo.kind == RepoKind::Git && !checkout.is_missing, |row| {
                 match line_slot {
-                    Some(counts) => row.child(Self::checkout_line_counts(&id, counts, &row_group, row_focused, has_close, cx)),
+                    Some(counts) => row.child(Self::checkout_line_counts(&id, counts, files, &row_group, row_focused, has_close, cx)),
                     None => row,
                 }
             })
@@ -1795,10 +1903,12 @@ impl TerminalWindow {
         let roles = Roles::of(cx);
         let group = SharedString::from(format!("checkout-children-{checkout_id}"));
         let guide = div()
-            .ml(px(14.))
+            .ml(px(GUIDE_LEFT))
             .border_l_1()
-            .border_color(roles.surface)
-            .group_hover(group.clone(), |style| style.border_color(roles.border))
+            .border_color(roles.text_muted.opacity(0.15))
+            .group_hover(group.clone(), |style| {
+                style.border_color(roles.text_muted.opacity(0.4))
+            })
             .children(children);
         div()
             .group(group)
@@ -1819,27 +1929,23 @@ impl TerminalWindow {
     ) -> Option<(String, String, AnyElement)> {
         let terminal = self.terminals_state.terminals.get(&session.id)?;
         let status = terminal.shell.session.status();
-        // The title alone: a full snapshot would build the whole
-        // visible grid to read one string the grid already holds.
-        let title = session_title(
-            &session.name,
-            status.foreground.app.as_deref(),
-            terminal.shell.session.title().as_deref(),
-        );
         let busy = status.foreground.running;
         let unknown = status.poll_error.is_some() || status.shell == ShellState::Unknown;
         let program = crate::navigation::foreground_program(status.foreground.app.as_deref());
         let agent = program == Some(ForegroundProgram::OpenCode);
-        // What the terminal itself reported about the session it is
-        // showing, and what the service says about that session.
-        // The report comes first: it is about this terminal, and it
-        // names the session, which the title alone can only guess.
-        let reported = status.opencode.as_ref();
+        // Only OpenCode uses the OSC title. Share one read between the
+        // display label and the fallback when no session ID is reported.
+        let osc_title = agent.then(|| terminal.shell.session.title()).flatten();
+        let title = session_title(
+            &session.name,
+            status.foreground.app.as_deref(),
+            osc_title.as_deref(),
+        );
         let agent_state = agent.then(|| {
             self.opencode_row_state(
                 &session.checkout_id,
-                terminal.shell.session.title().as_deref(),
-                reported,
+                osc_title.as_deref(),
+                status.opencode.as_ref(),
             )
         });
         // The agent's name and how long ago the service last touched the
@@ -1860,12 +1966,15 @@ impl TerminalWindow {
         let blocked = badge.is_some() && status.pi_task == Some(PiTaskState::Blocked);
         // The trailing slot takes its room from the name, so a long name
         // is cut rather than pushed under the slot.
-        let name_room = (self.navigation.sidebar_width
-            - 73.
-            - suffix.map_or(0., |suffix| {
-                sidebar_text_width(window, suffix, 10.).as_f32() + 10.
-            }))
-        .max(24.);
+        let label_room = self.navigation.sidebar_width - CHILD_TEXT - INSET - CLOSE_SLOT;
+        let suffix_limit = (label_room - ROW_GAP - 48.).max(0.);
+        let name_room = label_room
+            - suffix.map_or(0., |text| {
+                sidebar_text_width(window, text, STATE_TEXT)
+                    .as_f32()
+                    .min(suffix_limit)
+                    + ROW_GAP
+            });
         // Pi's own state, read only while Pi is what is in front of
         // the shell: a report left over from a process that is gone
         // is not a report about this row.
@@ -1912,7 +2021,7 @@ impl TerminalWindow {
             div()
                 .flex()
                 .items_center()
-                .gap(px(7.))
+                .gap(px(ROW_GAP))
                 .h(px(ROW_HEIGHT))
                 .w_full()
                 .child(program.map_or_else(
@@ -1942,18 +2051,13 @@ impl TerminalWindow {
                 .h(px(ROW_HEIGHT))
                 .w_full()
                 .min_w_0()
-                .gap(px(7.))
+                .gap(px(ROW_GAP))
                 .child({
                     let color = if unknown || blocked {
                         roles.status.warning
                     } else if pi {
-                        // What Pi is doing, in the panel's own
-                        // colours: the accent for a turn that is
-                        // running, the danger ink for one that
-                        // failed, and the muted ink for
-                        // everything else.
                         if pi_state.working {
-                            roles.accent
+                            roles.status.success
                         } else if pi_state.failed {
                             roles.status.danger_text
                         } else {
@@ -1970,11 +2074,13 @@ impl TerminalWindow {
                     };
                     let working = (pi && pi_state.working)
                         || agent_state.as_ref().is_some_and(|state| state.working);
-                    let asking = agent_state.as_ref().is_some_and(|state| state.asking);
-                    session_glyph(program, working, asking, px(14.), color)
+                    let asking = blocked || agent_state.as_ref().is_some_and(|state| state.asking);
+                    session_glyph(program, working, asking, px(ICON), color)
                 })
                 .child(
                     div()
+                        .id(format!("session-name-{id}"))
+                        .test_support()
                         .flex_1()
                         .min_w_0()
                         .overflow_hidden()
@@ -1992,11 +2098,15 @@ impl TerminalWindow {
                             .id(SharedString::from(format!("session-agent-{id}")))
                             .test_support()
                             .flex_shrink_0()
-                            .text_size(px(10.))
+                            .max_w(px(suffix_limit))
+                            .truncate()
+                            .text_size(px(STATE_TEXT))
                             .text_color(if blocked {
                                 roles.status.warning
                             } else if pi_state.failed {
                                 roles.status.danger_text
+                            } else if pi_state.working {
+                                roles.status.success
                             } else {
                                 roles.text_muted
                             })
@@ -2061,8 +2171,8 @@ impl TerminalWindow {
             .flex()
             .items_center()
             .relative()
-            .pl(px(12.))
-            .pr(px(8.))
+            .pl(px(SESSION_INSET))
+            .pr(px(INSET))
             .rounded(px(CONTROL_RADIUS))
             .when(
                 self.interaction
@@ -2152,7 +2262,7 @@ impl TerminalWindow {
                         )),
                 )
             })
-            .child(div().flex_1().min_w_0().pr(px(20.)).child(content))
+            .child(div().flex_1().min_w_0().pr(px(CLOSE_SLOT)).child(content))
             .child(
                 Button::new(SharedString::from(format!("close-session-{id}")))
                     .ghost()
@@ -2196,7 +2306,7 @@ impl TerminalWindow {
                     ))
                 },
             )
-            .context_menu(self.terminal_menu(id, weak.clone()))
+            .context_menu(Self::terminal_menu(id, checkout.id.clone(), weak.clone()))
             .into_any_element(),
         )
     }
@@ -2249,8 +2359,11 @@ impl TerminalWindow {
                 String::new()
             } else {
                 let room = (self.navigation.sidebar_width
-                    - 68.
-                    - sidebar_text_width(window, word, 13.).as_f32())
+                    - CHILD_TEXT
+                    - INSET
+                    - CLOSE_SLOT
+                    - ROW_GAP
+                    - sidebar_text_width(window, word, ROW_TEXT_PX).as_f32())
                 .max(24.);
                 sidebar_name(window, &path, room)
             };
@@ -2288,9 +2401,9 @@ impl TerminalWindow {
                     .flex()
                     .items_center()
                     .h(px(ROW_HEIGHT))
-                    .pl(px(12.))
-                    .pr(px(8.))
-                    .gap(px(7.))
+                    .pl(px(SESSION_INSET))
+                    .pr(px(INSET))
+                    .gap(px(ROW_GAP))
                     .rounded(px(CONTROL_RADIUS))
                     // The same retained-while-hovered selection the
                     // terminal rows wear, and for the same reason:
@@ -2371,7 +2484,7 @@ impl TerminalWindow {
         let name = sidebar_name(
             window,
             &label,
-            self.navigation.sidebar_width - 41. - note_icon_room,
+            self.navigation.sidebar_width - CHILD_TEXT - INSET - note_icon_room,
         );
         // The whole name is what the row answers to on hover and to a
         // screen reader, so a path the panel had to shorten is still
@@ -2390,9 +2503,9 @@ impl TerminalWindow {
             .flex()
             .items_center()
             .h(px(ROW_HEIGHT))
-            .pl(px(12.))
-            .pr(px(8.))
-            .gap(px(7.))
+            .pl(px(SESSION_INSET))
+            .pr(px(INSET))
+            .gap(px(ROW_GAP))
             .rounded(px(CONTROL_RADIUS))
             // The same retained-while-hovered selection the
             // terminal rows wear, and for the same reason: this
@@ -2460,13 +2573,14 @@ impl TerminalWindow {
     fn pending_row(cx: &App, checkout_id: &str, title: &str) -> AnyElement {
         let roles = Roles::of(cx);
         div()
-            .pl(px(12.))
+            .pl(px(SESSION_INSET))
             .h(px(ROW_HEIGHT))
             .flex()
             .items_center()
-            .gap(px(7.))
+            .pl(px(SESSION_INSET))
+            .gap(px(ROW_GAP))
             .text_color(roles.text_muted)
-            .child(Icon::new(IconName::LoaderCircle).size(px(14.)))
+            .child(Icon::new(IconName::LoaderCircle).size(px(ICON)))
             .child(
                 div()
                     .id(SharedString::from(format!("pending-{checkout_id}")))
@@ -2505,8 +2619,7 @@ impl TerminalWindow {
                 ))
             })
             .child(
-                // Keep the full row clickable while the label group is
-                // centred in it.
+                // The hit area spans the panel; the plus aligns with terminal icons.
                 BaseButton::new(SharedString::from(format!("new-terminal-{}", checkout.id)))
                     .h(px(ROW_HEIGHT))
                     .w_full()
@@ -2525,10 +2638,17 @@ impl TerminalWindow {
                             )))
                             .test_support()
                             .flex()
+                            .w_full()
+                            .pl(px(CHILD_ICON))
                             .items_center()
-                            .gap(px(7.))
-                            .child(Icon::new(IconName::Plus).size(px(14.)))
-                            .child("New terminal"),
+                            .gap(px(ROW_GAP))
+                            .child(Icon::new(IconName::Plus).size(px(ICON)))
+                            .child(
+                                div()
+                                    .id(format!("new-terminal-label-{}", checkout.id))
+                                    .test_support()
+                                    .child("New terminal"),
+                            ),
                     )
                     .accessibility_label(format!("New terminal for {title}"))
                     .on_click(cx.listener(move |app, _, window, cx| {
@@ -2668,11 +2788,15 @@ impl TerminalWindow {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .pl(px(10.))
+                            .pl(px(INSET))
                             .pr(px(6.))
-                            .text_size(px(12.))
-                            .text_color(roles.text_muted)
-                            .child("Workspaces")
+                            .text_size(px(ROW_TEXT_PX))
+                            .text_color(roles.text)
+                            .child(
+                                div()
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .child("Workspaces"),
+                            )
                             .child(
                                 Button::new("add-workspace")
                                     .text()

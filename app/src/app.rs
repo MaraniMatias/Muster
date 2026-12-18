@@ -236,8 +236,11 @@ pub(crate) fn sidebar_repo_path(
     width: f32,
     has_menu: bool,
 ) -> String {
-    let fixed =
-        18. + sidebar_text_width(window, name, 14.).as_f32() + 8. + if has_menu { 28. } else { 0. };
+    let fixed = 2. * crate::theme::compact::INSET
+        + crate::sidebar::REPO_PREFIX
+        + sidebar_text_width(window, name, crate::sidebar::HEADING_NAME_SIZE).as_f32()
+        + 8.
+        + if has_menu { 28. } else { 0. };
     let available = px((width - fixed).max(0.));
     if available <= px(0.) {
         return String::new();
@@ -586,6 +589,7 @@ pub(crate) struct FilesPanel {
     pub(crate) diff_refresh_again: bool,
     pub(crate) file_entries: HashMap<(String, String), Vec<muster_core::files::FileEntry>>,
     pub(crate) expanded_files: HashSet<(String, String)>,
+    pub(crate) tree_sticky_scroll: bool,
     pub(crate) file_loading: HashSet<(String, String)>,
     /// Failures from listing a directory. A read of a file's contents is a
     /// different operation with a different way back, so it owns its own
@@ -1293,6 +1297,7 @@ impl TerminalWindow {
                 diff_refresh_again: false,
                 file_entries: HashMap::new(),
                 expanded_files: HashSet::new(),
+                tree_sticky_scroll: muster_core::settings::UiSettings::default().tree_sticky_scroll,
                 file_loading: HashSet::new(),
                 file_errors: HashMap::new(),
                 external_notices: HashMap::new(),
@@ -1741,13 +1746,7 @@ impl TerminalWindow {
     pub(crate) fn hide_files_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.navigation.files_panel_visible = false;
         self.reset_panel_sizes(cx);
-        self.focus_terminal_without_central_view(window, cx);
-        // A focused control can disappear with the panel. Keep window shortcuts
-        // reachable without taking focus from a document or diff.
-        if window.focused(cx).is_none() || self.frame.files_panel_focus.contains_focused(window, cx)
-        {
-            self.frame.workspace_focus.focus(window, cx);
-        }
+        self.focus_after_panel_change(window, cx);
         cx.notify();
     }
 
@@ -1762,16 +1761,22 @@ impl TerminalWindow {
             self.navigation.files_panel_visible = true;
             self.reset_panel_sizes(cx);
         }
-        self.focus_terminal_without_central_view(window, cx);
+        self.focus_after_panel_change(window, cx);
         cx.notify();
     }
 
-    fn focus_terminal_without_central_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn focus_after_panel_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.document_pane.open_document.is_none()
             && self.document_pane.document_target.is_none()
             && self.diff_pane.open_diff.is_none()
         {
             self.focus_terminal(window, cx);
+        }
+        // A focused control can disappear with the panel. Keep window shortcuts
+        // reachable without taking focus from a document or diff.
+        if window.focused(cx).is_none() || self.frame.files_panel_focus.contains_focused(window, cx)
+        {
+            self.frame.workspace_focus.focus(window, cx);
         }
     }
 

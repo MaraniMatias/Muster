@@ -330,7 +330,7 @@ pub struct TableDiff {
     pub columns_changed: bool,
     /// The rows of the new side, each with the old record it stands against.
     pub rows: Vec<RowDiff>,
-    /// Whether either side was longer than [`MAX_DIFF_ROWS`].
+    /// Whether either side was limited during parsing or comparison.
     pub truncated: bool,
 }
 
@@ -342,7 +342,10 @@ pub struct TableDiff {
 /// nothing better can be computed: a record that moved is then read as a
 /// changed one.
 pub fn diff(old: &Table, new: &Table) -> TableDiff {
-    let truncated = old.rows.len() > MAX_DIFF_ROWS || new.rows.len() > MAX_DIFF_ROWS;
+    let truncated = old.truncated
+        || new.truncated
+        || old.rows.len() > MAX_DIFF_ROWS
+        || new.rows.len() > MAX_DIFF_ROWS;
     let old_rows = &old.rows[..old.rows.len().min(MAX_DIFF_ROWS)];
     let new_rows = &new.rows[..new.rows.len().min(MAX_DIFF_ROWS)];
     // A file the old side does not hold has no columns to compare against, so
@@ -666,6 +669,18 @@ mod tests {
         assert_eq!(table.rows.len(), 2);
         assert_eq!(table.total_rows, 4);
         assert!(table.truncated);
+    }
+
+    #[test]
+    fn a_diff_reports_truncation_even_when_parsing_already_applied_the_limit() {
+        let text = format!("id,value\n{}", "1,ok\n".repeat(MAX_DIFF_ROWS));
+        let exact = parse(&text, None, MAX_DIFF_ROWS);
+        let extra = parse(&(text + "2,more\n"), None, MAX_DIFF_ROWS);
+        assert!(!diff(&exact, &exact).truncated);
+        for compared in [diff(&extra, &exact), diff(&exact, &extra)] {
+            assert!(compared.truncated);
+            assert_eq!(compared.rows.len(), MAX_DIFF_ROWS);
+        }
     }
 
     #[test]

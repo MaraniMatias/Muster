@@ -1213,30 +1213,58 @@ fn admit_reading_picture(
     }
 }
 
-/// The document's body: the reading, or the source.
-///
-/// Both fill the pane and scroll themselves, because a document taller than the
-/// pane has to be readable from the middle of it. A scrollable text view keeps
-/// its own scrollbar; the editor keeps the one it draws over its own viewport.
-/// Neither scrolls inside a container here: a container whose only child fills
-/// it has nothing to scroll, which is what a Markdown preview without a
-/// `scrollable` view is.
-///
-/// The margin is the pane's, not either reading's, so a document is read the
-/// same way whichever of the two is on screen.
 fn image_preview_body(image: Arc<Image>) -> AnyElement {
+    picture_body(image, ObjectFit::Contain, None)
+}
+
+fn picture_body(image: Arc<Image>, fit: ObjectFit, focus: Option<FocusHandle>) -> AnyElement {
+    // A mid-tone checker keeps both dark and light artwork visible through
+    // transparent pixels. Bound the paint cost by the viewport, not the file.
+    let matte = gpui_kit::canvas(
+        |_, _, _| (),
+        |bounds, _, window, cx| {
+            use gpui_kit::{fill, size, Bounds};
+
+            let roles = Roles::of(cx);
+            let shade =
+                |alpha| crate::theme::over(roles.surface_base, roles.text_muted.opacity(alpha));
+            window.paint_quad(fill(bounds, shade(0.44)));
+            let light = shade(0.51);
+            let longest = bounds.size.width.max(bounds.size.height);
+            let step = window.rem_size().max(longest / 64.).ceil();
+            let rows = (bounds.size.height / step).ceil() as usize;
+            let columns = (bounds.size.width / step).ceil() as usize;
+            for row in 0..rows {
+                for column in (row % 2..columns).step_by(2) {
+                    let tile = Bounds {
+                        origin: bounds.origin + point(step * column as f32, step * row as f32),
+                        size: size(step, step),
+                    };
+                    window.paint_quad(fill(tile, light));
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0();
     div()
         .id("document-picture")
         .test_support()
         .size_full()
+        .when_some(focus, |body, focus| body.track_focus(&focus))
+        .p_2()
         .child(
-            img(ImageSource::Image(image))
-                .object_fit(ObjectFit::Contain)
-                .size_full(),
+            div()
+                .relative()
+                .size_full()
+                .overflow_hidden()
+                .child(matte)
+                .child(img(ImageSource::Image(image)).object_fit(fit).size_full()),
         )
         .into_any_element()
 }
 
+/// Each reading owns its viewport. Only the table and source share an inset.
 fn document_body(
     state: &Entity<EditorState>,
     reading: Option<Reading>,
@@ -1259,12 +1287,24 @@ fn document_body(
             if let Some(media) = media {
                 extensions = extensions.plugin(media);
             }
-            div()
+            let roles = Roles::of(cx);
+            let code = gpui_kit::StyleRefinement::default()
+                .bg(roles.content)
+                .border_1()
+                .border_color(roles.border)
+                .p_3();
+            // Keep a readable measure even in focus mode. Narrow panes get
+            // the full width with just the text view's own content padding.
+            return div()
                 .id("document-markdown")
                 .test_support()
                 .size_full()
+                .min_w_0()
+                .max_w(gpui_kit::rems(48.))
+                .mx_auto()
                 .child(
                     TextView::new(&preview)
+                        .style(gpui_kit::component::text::TextViewStyle::default().code_block(code))
                         // Scrolling its own content is the text view's, and the
                         // only thing that has the height of the document to
                         // measure it against.
@@ -1280,24 +1320,12 @@ fn document_body(
                         .markdown_extensions(extensions)
                         .on_link_click(link_handler),
                 )
-                .into_any_element()
+                .into_any_element();
         }
-        // A drawing is drawn where it stands, at the size it was written at: the
-        // toolkit rasterizes an SVG once, at the size the file declares, so a
-        // drawing blown up is a blurred one.
-        Some(Reading::Picture { image, focus }) => div()
-            .id("document-picture")
-            .test_support()
-            .size_full()
-            .track_focus(&focus)
-            .child(
-                img(ImageSource::Image(image))
-                    // The drawing keeps its own size inside the pane, and is only
-                    // smaller when the pane is smaller than it is.
-                    .object_fit(ObjectFit::ScaleDown)
-                    .size_full(),
-            )
-            .into_any_element(),
+        // The toolkit rasterizes SVG once at its declared size. Don't enlarge it.
+        Some(Reading::Picture { image, focus }) => {
+            return picture_body(image, ObjectFit::ScaleDown, Some(focus));
+        }
         // A delimited file is the table it was written as. The reading says how
         // much of the file it kept, so a file too long to draw whole says so
         // rather than looking like a file that ends where the grid does.
@@ -2320,42 +2348,105 @@ impl TerminalWindow {
         }
     }
 
-    /// What the header offers: the reading this document is not on.
-    ///
-    /// A Markdown file's other reading is its rendered document, and an SVG
-    /// file's is its preview.
-    fn document_other_reading(
-        reading: Option<&Reading>,
-        rendered: bool,
-    ) -> Option<(&'static str, &'static str, &'static str)> {
-        reading.map(|reading| match reading {
-            Reading::Markdown(_) if rendered => (
-                "Source",
+    /// The accessible action and hint for the reading that is not on screen.
+    fn document_other_reading(reading: &Reading, rendered: bool) -> (&'static str, &'static str) {
+        if rendered {
+            return (
                 "Read this document as its source",
-                "Read the Markdown source",
-            ),
-            Reading::Markdown(_) => (
-                "Rendered",
-                "Read this document rendered",
-                "Read the rendered document",
-            ),
-            Reading::Picture { .. } if rendered => (
-                "Source",
-                "Read this document as its source",
-                "Read the SVG source",
-            ),
-            Reading::Picture { .. } => (
-                "Preview",
-                "Read this document as its preview",
-                "Read the preview",
-            ),
-            Reading::Table { .. } if rendered => (
-                "Source",
-                "Read this document as its source",
-                "Read the delimited source",
-            ),
-            Reading::Table { .. } => ("Table", "Read this document as its table", "Read the table"),
-        })
+                match reading {
+                    Reading::Markdown(_) => "Read the Markdown source",
+                    Reading::Picture { .. } => "Read the SVG source",
+                    Reading::Table { .. } => "Read the delimited source",
+                },
+            );
+        }
+        match reading {
+            Reading::Markdown(_) => ("Read this document rendered", "Read the rendered document"),
+            Reading::Picture { .. } => ("Read this document as its preview", "Read the preview"),
+            Reading::Table { .. } => ("Read this document as its table", "Read the table"),
+        }
+    }
+
+    fn document_reading_switch(
+        view: &DocumentView,
+        counts: Option<&str>,
+        roles: Roles,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        use crate::app::ButtonA11y;
+        use crate::theme::compact::{CONTROL_RADIUS, INSET, ROW_HEIGHT};
+
+        let reading = view.reading.as_ref()?;
+        let rendered = view.is_rendered();
+        let preview = match reading {
+            Reading::Markdown(_) | Reading::Picture { .. } => "Preview",
+            Reading::Table { .. } => "Table",
+        };
+        let current: SharedString = match reading {
+            _ if !rendered => "Source".into(),
+            Reading::Markdown(_) => "Markdown".into(),
+            Reading::Picture { .. } => "Preview".into(),
+            Reading::Table { .. } => format!("Table · {}", counts?).into(),
+        };
+        let (action, hint) = Self::document_other_reading(reading, rendered);
+        let mut switch = div()
+            .id("document-reading-switch")
+            .test_support()
+            .flex()
+            .flex_none()
+            .p(px(2.))
+            .rounded(px(CONTROL_RADIUS + 2.))
+            .bg(roles.surface_inset);
+        // Positions belong to the readings; the IDs follow the current mode and its action.
+        for (show_preview, label) in [(true, preview), (false, "Source")] {
+            let selected = show_preview == rendered;
+            let blocked = show_preview && view.is_dirty();
+            let button = if selected {
+                Button::new("document-reading-mode")
+                    .ghost()
+                    .bg(roles.selected)
+                    .text_color(roles.text)
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .accessibility_label(current.clone())
+            } else {
+                Button::new("document-toggle-reading")
+                    .ghost()
+                    .accessibility_label(action)
+                    .disabled(blocked)
+                    .resting_tooltip(if blocked {
+                        "Save or discard your changes before switching views"
+                    } else {
+                        hint
+                    })
+            };
+            switch = switch.child(
+                button
+                    .cursor_default()
+                    .small()
+                    .compact()
+                    .flex_none()
+                    .h(px(ROW_HEIGHT))
+                    .px(px(INSET))
+                    .rounded(px(CONTROL_RADIUS))
+                    .aria_selected(selected)
+                    .label(label)
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        // An edit may have landed since the buttons were drawn.
+                        app.document_pane.refresh_document_draft(cx);
+                        let Some(view) = app.document_pane.document_view.as_mut() else {
+                            return;
+                        };
+                        if view.reading.is_none() {
+                            return;
+                        }
+                        app.document_pane.document_grammar_open = false;
+                        view.rendered = show_preview && !view.is_dirty();
+                        view.focus_visible(window, cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        Some(switch.into_any_element())
     }
 
     /// The changes this file has, in Git's own words.
@@ -2531,28 +2622,14 @@ impl TerminalWindow {
         checkout_id: &str,
         grammar_selector: Option<AnyElement>,
     ) -> AnyElement {
-        // A Markdown document is rendered by the toolkit's own text view and not
-        // by the editor: the toolkit's view draws headings, lists, tables and
-        // fences the way Legacy's preview did, and its fences are coloured by the
-        // `muster-content` theme this window already installed. An SVG file is
-        // drawn as the drawing it is. The header says which reading is on the
-        // screen and offers the other one.
-        let reading = self
-            .document_pane
-            .document_view
-            .as_ref()
-            .and_then(|view| view.reading.as_ref());
-        let rendered = self
-            .document_pane
-            .document_view
-            .as_ref()
-            .is_some_and(DocumentView::is_rendered);
-        let other_reading = Self::document_other_reading(reading, rendered);
-        let mode = reading.map(|reading| match reading {
-            _ if !rendered => "Source".to_owned(),
-            Reading::Markdown(_) => "Markdown".to_owned(),
-            Reading::Picture { .. } => "Preview".to_owned(),
-            Reading::Table { table, .. } => {
+        use crate::theme::compact::{HEADER_HEIGHT, ICON, INSET, ROW_HEIGHT, ROW_TEXT_PX};
+
+        let view = self.document_pane.document_view.as_ref();
+        let counts = match view
+            .filter(|view| view.is_rendered())
+            .and_then(|view| view.reading.as_ref())
+        {
+            Some(Reading::Table { table, .. }) => {
                 let rows = table.rows.len();
                 let width = table.columns.len();
                 let count = if table.truncated {
@@ -2560,48 +2637,80 @@ impl TerminalWindow {
                 } else {
                     rows.to_string()
                 };
-                format!(
-                    "Table · {count} {} · {width} {}",
+                Some(format!(
+                    "{count} {} · {width} {}",
                     if table.total_rows == 1 { "row" } else { "rows" },
                     if width == 1 { "column" } else { "columns" }
-                )
+                ))
             }
-        });
+            _ => None,
+        };
+        let switch =
+            view.and_then(|view| Self::document_reading_switch(view, counts.as_deref(), roles, cx));
+        let (directory, name) = path.rsplit_once('/').unwrap_or(("", path));
         let changes = self.document_changes(checkout_id, path);
         let copy_path = self.document_copy_path(checkout_id, path);
         let path_label = SharedString::from(path.to_owned());
         div()
+            .id("document-header")
+            .test_support()
             .bg(roles.surface_base)
             .flex()
             .flex_none()
+            .flex_wrap()
             .items_center()
-            .gap_3()
-            .px_3()
-            .h(px(40.))
+            .justify_end()
+            .gap_1()
+            .px(px(INSET))
+            .min_h(px(HEADER_HEIGHT))
             .border_b_1()
             .border_color(roles.border)
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    // Reserve a readable name and its copy button before wrapping tools.
+                    .min_w(px(156.))
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_1()
+                    .child(crate::file_icons::element(
+                        "document-file-icon",
+                        name,
+                        false,
+                        px(ICON),
+                        &roles,
+                    ))
                     .child(
                         div()
                             .id("document-path")
                             .test_support()
                             .aria_label(path_label.clone())
-                            .resting_tooltip(path_label.clone())
+                            .resting_tooltip(path_label)
+                            .flex()
+                            .items_center()
                             .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(roles.text_muted)
-                            .child(path_label),
+                            .text_size(px(ROW_TEXT_PX))
+                            .when(!directory.is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .min_w_0()
+                                        .max_w(gpui_kit::relative(0.3))
+                                        .truncate()
+                                        .text_color(roles.text_muted)
+                                        .child(directory.to_owned()),
+                                )
+                                .child(div().flex_none().text_color(roles.text_muted).child("/"))
+                            })
+                            .child(
+                                div()
+                                    .id("document-basename")
+                                    .test_support()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(roles.text)
+                                    .child(name.to_owned()),
+                            ),
                     )
-                    // The icon that puts the file's path on the
-                    // clipboard, beside the name that says which
-                    // file it is.
                     .when_some(copy_path, |row, copy| {
                         row.child(
                             Button::new("copy-document-path")
@@ -2609,6 +2718,8 @@ impl TerminalWindow {
                                 .cursor_default()
                                 .small()
                                 .compact()
+                                .flex_none()
+                                .size(px(ROW_HEIGHT))
                                 .icon(IconName::Copy)
                                 .accessibility_label(format!("Copy the full path of {path}"))
                                 .resting_tooltip(format!("Copy the full path of {path}"))
@@ -2621,119 +2732,115 @@ impl TerminalWindow {
                         )
                     }),
             )
-            .when_some(mode, |header, mode| {
+            .when(view.is_some_and(DocumentView::is_dirty), |header| {
                 header.child(
                     div()
-                        .id("document-reading-mode")
+                        .id("document-unsaved")
                         .test_support()
-                        .min_w_0()
-                        .truncate()
+                        .flex_none()
                         .text_xs()
-                        .text_color(roles.accent)
-                        .aria_label(mode.clone())
-                        .child(mode),
+                        .text_color(roles.status.warning)
+                        .aria_label("Unsaved changes")
+                        .child("Unsaved"),
                 )
             })
             .when_some(grammar_selector, |header, selector| header.child(selector))
-            .when_some(other_reading, |header, (label, accessibility, tooltip)| {
+            .when_some(counts, |header, counts| {
+                let counts = SharedString::from(counts);
                 header.child(
-                    Button::new("document-toggle-reading")
-                        .text()
-                        .cursor_default()
-                        .small()
-                        .compact()
-                        .label(label)
-                        .accessibility_label(accessibility)
-                        .resting_tooltip(tooltip)
-                        .on_click(cx.listener(|app, _, window, cx| {
-                            let Some(view) = app.document_pane.document_view.as_mut() else {
-                                return;
-                            };
-                            if view.reading.is_some() {
-                                app.document_pane.document_grammar_open = false;
-                                view.rendered = !view.rendered;
-                                // The reading that just went away takes
-                                // the focus with it, and the one now on
-                                // screen has to have it: focus left on
-                                // nothing reads as a window that stopped
-                                // listening, and focus left on the hidden
-                                // editor is what the rendered reading
-                                // used to do.
-                                view.focus_visible(window, cx);
-                                cx.notify();
-                            }
-                        })),
+                    div()
+                        .id("document-table-counts")
+                        .test_support()
+                        .aria_label(counts.clone())
+                        .max_w_full()
+                        .text_xs()
+                        .text_color(roles.text_muted)
+                        .child(counts),
                 )
             })
             .when_some(changes, |header, (added, removed)| {
                 let changes_checkout = checkout_id.to_owned();
                 let changes_path = path.to_owned();
-                header
-                    .child(
-                        Button::new("document-open-changes")
-                            .text()
-                            .cursor_default()
-                            .small()
-                            .compact()
-                            .label("Changes")
-                            .accessibility_label(format!("Show the changes to {path}"))
-                            .resting_tooltip("Show this file's changes")
-                            .on_click(cx.listener(move |app, _, window, cx| {
-                                app.request_open_changes(
-                                    &changes_checkout,
-                                    Some(changes_path.clone()),
-                                    window,
-                                    cx,
-                                );
-                                app.focus_terminal(window, cx);
-                            })),
-                    )
-                    .when(added.unwrap_or(0) + removed.unwrap_or(0) > 0, |row| {
-                        row.when_some(added.filter(|count| *count != 0), |row, added| {
+                header.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .max_w_full()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Button::new("document-open-changes")
+                                .text()
+                                .cursor_default()
+                                .small()
+                                .compact()
+                                .flex_none()
+                                .h(px(ROW_HEIGHT))
+                                .label("Changes")
+                                .accessibility_label(format!("Show the changes to {path}"))
+                                .resting_tooltip("Show this file's changes")
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    app.request_open_changes(
+                                        &changes_checkout,
+                                        Some(changes_path.clone()),
+                                        window,
+                                        cx,
+                                    );
+                                    app.focus_terminal(window, cx);
+                                })),
+                        )
+                        .when_some(added.filter(|count| *count != 0), |row, added| {
                             row.child(
                                 div()
-                                    .flex_shrink_0()
+                                    .flex_none()
                                     .text_size(px(11.))
                                     .text_color(roles.status.success)
                                     .child(format!("+{added}")),
                             )
                         })
-                        .when_some(
-                            removed.filter(|count| *count != 0),
-                            |row, removed| {
-                                row.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_size(px(11.))
-                                        .text_color(roles.status.danger_text)
-                                        .child(format!("−{removed}")),
-                                )
-                            },
-                        )
-                    })
+                        .when_some(removed.filter(|count| *count != 0), |row, removed| {
+                            row.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(11.))
+                                    .text_color(roles.status.danger_text)
+                                    .child(format!("−{removed}")),
+                            )
+                        }),
+                )
             })
             .child(
-                Button::new("close-document")
-                    .ghost()
-                    .small()
-                    .compact()
-                    .icon(IconName::X)
-                    .accessibility_label("Close preview")
-                    .resting_tooltip("Close preview")
-                    .on_click(cx.listener(|app, _, window, cx| {
-                        app.request_document_transition(
-                            Box::new(|app, window, cx| {
-                                app.clear_document(cx);
-                                // A close is a close: the row that
-                                // named this view goes with it.
-                                app.view_pin = None;
-                                app.focus_terminal(window, cx);
-                                cx.notify();
-                            }),
-                            window,
-                            cx,
-                        );
-                    })),
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .when_some(switch, |row, switch| row.child(switch))
+                    .child(
+                        Button::new("close-document")
+                            .ghost()
+                            .cursor_default()
+                            .small()
+                            .compact()
+                            .size(px(ROW_HEIGHT))
+                            .icon(IconName::X)
+                            .accessibility_label("Close preview")
+                            .resting_tooltip("Close preview")
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                app.request_document_transition(
+                                    Box::new(|app, window, cx| {
+                                        app.clear_document(cx);
+                                        // A close is a close: the row that
+                                        // named this view goes with it.
+                                        app.view_pin = None;
+                                        app.focus_terminal(window, cx);
+                                        cx.notify();
+                                    }),
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    ),
             )
             .into_any_element()
     }
@@ -3027,6 +3134,35 @@ mod tests {
             assert!(window.try_find("document-table-grid-row-0").is_some());
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn markdown_centers_a_bounded_column_and_fills_a_narrow_pane(cx: &mut TestAppContext) {
+        let (window, harness) = open(cx);
+        harness.update(cx, |harness, cx| {
+            let text = format!(
+                "# Guide\n\n{}\n\n```rust\nfn main() {{}}\n```",
+                "Prose. ".repeat(100)
+            );
+            harness.document = Some(("README.md".into(), text));
+            cx.notify();
+        });
+        settle(cx, window);
+        for width in [1440., 420.] {
+            cx.update_window(window, |_, window, cx| {
+                window.resize(gpui_kit::size(px(width), px(480.)));
+                window.bounds_changed(cx);
+                window.render_frame(cx);
+                window.render_frame(cx);
+                let column = window.find("document-markdown").bounds();
+                let viewport = window.viewport_size();
+                let measure = gpui_kit::rems(48.).to_pixels(window.rem_size());
+                assert!((column.size.width - viewport.width.min(measure)).abs() <= px(1.));
+                assert!((column.center().x - viewport.width / 2.).abs() <= px(1.));
+                assert_eq!(column.size.height, viewport.height);
+            })
+            .unwrap();
+        }
     }
 
     /// A document taller than the pane is read from the middle of it, whichever

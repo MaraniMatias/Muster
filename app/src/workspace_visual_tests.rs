@@ -85,10 +85,23 @@ fn workspace(material: Material, narrow: bool, cx: &mut Context<TerminalWindow>)
     }
     // Coalesce the document's refresh request into a synthetic pending read.
     app.files_panel.git_status_running.insert(id.clone());
-    let mut status = status_of(&[(file, "M"), ("README.md", "A")]);
+    let mut status = status_of(&[
+        (file, "M"),
+        ("README.md", "A"),
+        ("core/src/main.rs", "M"),
+        ("app/src/main.rs", "A"),
+        ("assets/colors.json", "R"),
+    ]);
     status.files[0].additions = Some(36);
     status.files[0].deletions = Some(8);
     status.files[1].additions = Some(6);
+    status.files[2].additions = Some(24);
+    status.files[2].deletions = Some(9);
+    status.files[3].additions = Some(1024);
+    status.files[4].old_path = Some("assets/palette.json".into());
+    app.files_panel
+        .status_index
+        .insert(id.clone(), crate::inspector::status_index(&status));
     app.files_panel.git_status.insert(id.clone(), status);
     app.review.notes.insert(
         id.clone(),
@@ -179,6 +192,124 @@ fn show_terminal(
     session
 }
 
+/// Exercise a populated sidebar with real foreground detection. As in
+/// the Pi status tests, the foreground child is a fixture, not a live agent.
+fn sidebar_fixture(
+    app: &mut TerminalWindow,
+    root: &std::path::Path,
+    cx: &mut Context<TerminalWindow>,
+) -> Vec<TerminalSession> {
+    let repo = &mut app.navigation.repos[0];
+    let mut branch = repo.checkouts[0].clone();
+    branch.sessions.clear();
+    branch.is_primary = false;
+    for (id, name) in [("filter", "feat/quick-find"), ("fix", "fix/scroll")] {
+        branch.id = id.into();
+        branch.path = format!("/fixtures/{name}");
+        branch.canonical_path = branch.path.clone();
+        branch.branch = Some(name.into());
+        repo.checkouts.push(branch.clone());
+    }
+    let mut template = repo.clone();
+    template.checkouts.truncate(1);
+    template.checkouts[0].sessions.clear();
+    for name in ["API", "Atlas Docs"] {
+        let mut other = template.clone();
+        other.name = name.into();
+        other.id = name.into();
+        other.root = format!("/fixtures/{name}");
+        other.checkouts[0].id = format!("{name}-primary");
+        other.checkouts[0].repo_id = name.into();
+        other.checkouts[0].path = other.root.clone();
+        other.checkouts[0].canonical_path = other.root.clone();
+        app.navigation.folded_repos.insert(other.id.clone());
+        app.navigation.repos.push(other);
+    }
+    app.files_panel.diff_totals.insert(
+        "filter".into(),
+        DiffTotals {
+            additions: 46,
+            deletions: 9,
+        },
+    );
+    app.files_panel.diff_totals.insert(
+        "fix".into(),
+        DiffTotals {
+            additions: 7,
+            deletions: 2,
+        },
+    );
+    app.clear_document(cx);
+    app.navigation.panel_layout = PanelLayout::Side;
+    app.reset_panel_sizes(cx);
+    app.navigation.folded_checkouts.insert("checkout".into());
+    std::os::unix::fs::symlink("/bin/sh", root.join("pi")).unwrap();
+    let mut sessions = Vec::new();
+    for (id, checkout, name, state) in [
+        ("build", "filter", "Build", "working"),
+        ("runner", "filter", "Test suite", ""),
+        ("check", "fix", "Check", "blocked"),
+        ("verify", "fix", "Test suite", ""),
+    ] {
+        let mut config =
+            TerminalSessionConfig::new(id.to_string(), root.into(), 80, 24, Some("/bin/sh".into()));
+        config.status_interval = Duration::from_millis(20);
+        config.args = Some(Vec::new());
+        config.env.push(("ENV".into(), "/dev/null".into()));
+        config.env.push(("HOME".into(), root.as_os_str().into()));
+        let session =
+            TerminalSession::spawn(app.terminals_state.owner.backend().clone(), config).unwrap();
+        session.start_at(80, 24).unwrap();
+        if !state.is_empty() {
+            let script = format!(
+                "./pi -c 'while :; do printf \"\\033]7501;state={state}\\007\"; sleep 0.1; done'\n"
+            );
+            session.send_text(&script).unwrap();
+        }
+        let shell = Arc::new(OwnedShell {
+            session: session.clone(),
+            metrics: Arc::new(Mutex::new(UNMEASURED_CELL)),
+        });
+        let view =
+            cx.new(|cx| TerminalView::in_workspace(session.clone(), shell.metrics.clone(), cx));
+        app.terminals_state.terminals.insert(
+            id.into(),
+            LiveTerminal {
+                checkout_id: checkout.into(),
+                view,
+                shell,
+            },
+        );
+        assert!(app.navigation.add_session(
+            Session {
+                id: id.into(),
+                name: name.into(),
+                checkout_id: checkout.into(),
+                created_at: "fixture".into(),
+                session_type: SessionType::Shell,
+                status: SavedSessionStatus::Active,
+            },
+            None
+        ));
+        sessions.push(session);
+    }
+    assert!(app.navigation.select_session("build"));
+    app.files_panel
+        .file_entries
+        .insert(("filter".into(), String::new()), Vec::new());
+    // The active worktree has a completed status, not a pending refresh.
+    app.files_panel.git_status.insert(
+        "filter".into(),
+        status_of(&[
+            ("src/filter.rs", "M"),
+            ("src/lib.rs", "M"),
+            ("README.md", "A"),
+        ]),
+    );
+    cx.notify();
+    sessions
+}
+
 /// Time the request-to-layout path separately from PNG I/O and GPU
 /// readback. This is not an estimate of display refresh rate.
 fn measure_focus_toggle(
@@ -205,6 +336,118 @@ fn measure_focus_toggle(
     );
 }
 
+fn capture_frame(
+    cx: &mut HeadlessAppContext,
+    handle: gpui_kit::AnyWindowHandle,
+    directory: &std::path::Path,
+    prefix: &str,
+    state: &str,
+) {
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    }
+    cx.capture_screenshot(handle)
+        .unwrap()
+        .save(directory.join(format!("{prefix}-{state}.png")))
+        .unwrap();
+}
+
+/// In focus mode the picker owns typed text, even over a live foreground
+/// task. The two Test suite rows belong to different worktrees.
+fn session_gallery(
+    cx: &mut HeadlessAppContext,
+    handle: gpui_kit::AnyWindowHandle,
+    view: &Entity<TerminalWindow>,
+    output: &std::path::Path,
+) {
+    use gpui_kit::component::IndexPath;
+    let prefix = "sessions";
+    cx.update_window(handle, |_, window, cx| {
+        window.click("toggle-panels", cx);
+        window.render_frame(cx);
+        assert!(window.find("titlebar-panels-hint").visible());
+        view.update(cx, |app, cx| {
+            assert!(
+                crate::command_palette::PaletteAction::SwitchSession.run_shortcut(app, window, cx)
+            );
+        });
+    })
+    .unwrap();
+    for (state, query, expected) in [
+        (
+            "all",
+            "",
+            &["fixture-terminal", "build", "runner", "check", "verify"][..],
+        ),
+        ("branch", "scroll", &["check", "verify"][..]),
+        ("next", "", &["check", "verify"][..]),
+        ("empty", " no-match", &[][..]),
+    ] {
+        let next = state == "next";
+        if next {
+            cx.update_window(handle, |_, window, cx| window.press("down", cx))
+                .unwrap();
+        } else if !query.is_empty() {
+            cx.update_window(handle, |_, window, cx| window.input(query, cx))
+                .unwrap();
+        }
+        capture_frame(cx, handle, output, prefix, state);
+        let screenshot = cx.capture_screenshot(handle).unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            let fill = crate::theme::Roles::of(cx).selected.to_rgb();
+            let scale = window.scale_factor();
+            assert!(window.find("session-search-footer").visible());
+            assert_eq!(
+                window.try_find("session-search-empty").is_some(),
+                expected.is_empty()
+            );
+            for (index, id) in expected.iter().enumerate() {
+                let row = window.find(format!("session-choice-{id}"));
+                assert!(row.visible());
+                assert_eq!(row.bounds().size.height, px(26.));
+                let selected = index == usize::from(next);
+                assert_eq!(
+                    window.find(IndexPath::new(index)).selected(),
+                    Some(selected)
+                );
+                // Check the actual highlight as well as the command model:
+                // the custom content is painted by a virtualized canvas.
+                let bounds = row.bounds();
+                let x = ((bounds.left().as_f32() + 5.) * scale) as u32;
+                let y = (bounds.center().y.as_f32() * scale) as u32;
+                let [r, g, b, _] = screenshot.get_pixel(x, y).0;
+                let highlighted = [r, g, b]
+                    .into_iter()
+                    .zip([fill.r, fill.g, fill.b])
+                    .all(|(value, expected)| (f32::from(value) - expected * 255.).abs() < 2.);
+                assert_eq!(highlighted, selected, "{state}: {id}");
+            }
+            assert_eq!(
+                view.read(cx).navigation.active_session.as_deref(),
+                Some("build")
+            );
+        })
+        .unwrap();
+    }
+    cx.update_window(handle, |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        assert!(!window.has_active_dialog(cx));
+        assert!(view
+            .read(cx)
+            .terminal()
+            .unwrap()
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window));
+        assert!(window.try_find("navigation-panel").is_none());
+    })
+    .unwrap();
+}
+
 /// Exercise gallery states separately from color sampling: a dialog can
 /// legitimately cover every sample point. No native prompts or mutations.
 fn gallery(
@@ -216,15 +459,7 @@ fn gallery(
 ) {
     measure_focus_toggle(cx, handle, prefix);
     let capture = |cx: &mut HeadlessAppContext, state: &str| {
-        for _ in 0..3 {
-            cx.run_until_parked();
-            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
-                .unwrap();
-        }
-        cx.capture_screenshot(handle)
-            .unwrap()
-            .save(directory.join(format!("{prefix}-{state}.png")))
-            .unwrap();
+        capture_frame(cx, handle, directory, prefix, state)
     };
     cx.update_window(handle, |_, window, cx| {
         window.click("toggle-panels", cx);
@@ -284,10 +519,117 @@ fn gallery(
     })
     .unwrap();
     capture(cx, "worktree");
+    view.update(cx, |app, cx| {
+        app.dialogs.worktree.as_mut().unwrap().error =
+            Some("The branch feat/filter-results already exists. Choose another name.".into());
+        cx.notify();
+    });
+    capture(cx, "worktree-error");
     cx.update_window(handle, |_, window, cx| {
+        let error = window.find("worktree-error").bounds();
+        assert!(error.bottom() <= window.find("worktree-create").bounds().top());
         let submit = window.find("worktree-create").bounds();
         assert!(submit.bottom() <= window.viewport_size().height);
         window.click("worktree-cancel", cx);
+    })
+    .unwrap();
+    // The fixture offers real controls but exercises Cancel only. No
+    // worker gets permission to touch a checkout or remove a branch.
+    view.update(cx, |app, cx| {
+        let repo = &mut app.navigation.repos[0];
+        let mut other = repo.checkouts[0].clone();
+        other.id = "cleanup".into();
+        other.is_primary = false;
+        other.sessions.clear();
+        other.branch = Some("feat/filter-results".into());
+        other.path = "/fixtures/studio/atlas/.worktrees/filter-results".into();
+        other.canonical_path = other.path.clone();
+        app.dialogs.worktree_removal = Some(WorktreeRemovalDraft {
+            request_id: 2,
+            repo_id: repo.id.clone(),
+            checkout_id: other.id.clone(),
+            info: Some(navigation::WorktreeRemovalInfo {
+                checkout_id: other.id.clone(),
+                path: other.path.clone(),
+                branch: other.branch.clone(),
+                head: Some("abc1234".into()),
+                dirty_files: vec!["src/filter.rs".into(), "tests/search.rs".into()],
+                submodules: Vec::new(),
+                default_branch: Some("main".into()),
+                default_ref: Some("refs/heads/main".into()),
+                unmerged_commits: 2,
+            }),
+            loading: false,
+            busy: false,
+            dirty_confirmed: false,
+            unmerged_confirmed: false,
+            delete_branch: false,
+            error: None,
+        });
+        repo.checkouts.push(other);
+        cx.notify();
+    });
+    capture(cx, "remove");
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(window.find("worktree-delete").disabled(), Some(true));
+        assert!(window.find("worktree-archive").bounds().bottom() <= window.viewport_size().height);
+        window.click("worktree-removal-cancel", cx);
+        window.render_frame(cx);
+        assert!(view.read(cx).dialogs.worktree_removal.is_none());
+        window.right_click("select-session-fixture-terminal", cx);
+    })
+    .unwrap();
+    capture(cx, "terminal-menu");
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.within("items").find(0usize).visible());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.click("actions-atlas", cx);
+    })
+    .unwrap();
+    capture(cx, "repo-menu");
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.within("items").find(0usize).visible());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        crate::confirmation::ask(
+            window,
+            cx,
+            "Remove Atlas from the panel?",
+            "The folder stays on disk. Open terminals in Atlas will close.",
+            &[
+                (
+                    "Cancel",
+                    gpui_kit::component::button::ButtonVariant::Default,
+                ),
+                (
+                    "Remove from panel",
+                    gpui_kit::component::button::ButtonVariant::Danger,
+                ),
+            ],
+            |answer, _, _| assert_eq!(answer, 0),
+        );
+    })
+    .unwrap();
+    capture(cx, "confirmation");
+    cx.update_window(handle, |_, window, cx| {
+        window.click(("confirmation-choice", 0usize), cx);
+        window.render_frame(cx);
+        view.update(cx, |app, cx| {
+            app.navigation.repos[0].checkouts.retain(|item| item.id != "cleanup");
+            app.push_info("Path copied to clipboard", cx);
+            app.push_error("Could not save src/navigation.rs. The file changed on disk. Reload it or save your edits elsewhere.", cx);
+        });
+    }).unwrap();
+    capture(cx, "notices");
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.find("toast-stack").bounds().bottom() <= window.viewport_size().height);
+        for _ in 0..2 {
+            let id = view.read(cx).interaction.toasts.newest_id().unwrap();
+            window.click(format!("dismiss-toast-{id}"), cx);
+            window.render_frame(cx);
+        }
+        assert!(window.try_find("toast-stack").is_none());
     })
     .unwrap();
     for (state, path, text) in [
@@ -296,7 +638,9 @@ fn gallery(
     ] {
         view.update(cx, |app, cx| {
             assert!(app.dialogs.worktree.is_none());
-            app.document_pane.document_request += 1;
+            app.clear_document(cx);
+            app.document_pane.document_target = Some(("checkout".into(), path.into()));
+            app.files_panel.selected_file.insert("checkout".into(), path.into());
             app.document_pane.open_document = Some(("checkout".into(), DocumentPreview::Text(FilePreview {
                 path: path.into(), text: text.into(),
             })));
@@ -314,6 +658,415 @@ fn gallery(
             }
         }).unwrap();
     }
+}
+
+/// Use real header controls and editor input, never writing the fixture
+/// path. The checkerboard and the colored center exercise separate paint
+/// paths. The source of an SVG must remain editable; a PNG has no source.
+fn document_gallery(cx: &mut HeadlessAppContext, directory: &std::path::Path) {
+    use crate::document::raster_image_from_bytes;
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="260" height="164">
+        <rect x="8" y="10" width="244" height="144" rx="16" fill="#192436"/>
+        <path d="M34 120L92 53L135 97L174 61L226 120Z" fill="#49c598"/>
+        <circle cx="175" cy="40" r="13" fill="#ffce65"/>
+        </svg>"##;
+    let picture = image::RgbaImage::from_fn(184, 112, |x, y| {
+        let inside = (x as i32 - 92).pow(2) + (y as i32 - 56).pow(2) < 42 * 42;
+        image::Rgba(if inside {
+            [239, 85, 62, 255]
+        } else {
+            [0, 0, 0, 0]
+        })
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    picture
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    let png = raster_image_from_bytes("assets/transparent.png", bytes.into_inner()).unwrap();
+
+    for width in [900, 1440] {
+        let mut view = None;
+        let prefix = format!("document-{width}");
+        let handle = cx
+            .open_window(
+                size(px(width as f32), px(if width == 900 { 600. } else { 884. })),
+                |window, cx| {
+                    let app = cx.new(|cx| workspace(Material::Graphite, width == 900, cx));
+                    view = Some(app.clone());
+                    cx.new(|cx| Root::new(app, window, cx))
+                },
+            )
+            .unwrap()
+            .into();
+        let view = view.unwrap();
+        cx.update_window(handle, |_, window, _| window.activate_window())
+            .unwrap();
+        for (state, path, source) in [
+            ("markdown", "guides/accessibility/internationalization/keyboard-navigation-checklist.md", "# Keyboard navigation\n\nStart from **Commands**, then choose a worktree. Use the arrow keys to select a session.\n\n## Check the active view\n\n- Switch between a document and a terminal.\n- Close the menu without sending text.\n\n```rust\nlet row = selected.saturating_sub(1);\n```\n"),
+            ("tsv", "reports/measurements.tsv", "ID\tRegion\tRows\tMean\tResult\n001\tCórdoba\t2\t1.48\tok\n003\tOsaka\t15200\t17.09\tok\n014\tParis\t98\t0.20\t—\n"),
+            ("svg", "assets/landscape.svg", svg),
+            ("png", "assets/transparent.png", ""),
+        ] {
+            view.update(cx, |app, cx| {
+                // Match request_document_now: release the prior editor before installing an image.
+                app.clear_document(cx);
+                app.document_pane.document_target = Some(("checkout".into(), path.into()));
+                app.files_panel.selected_file.insert("checkout".into(), path.into());
+                let preview = if state == "png" {
+                    DocumentPreview::Image { path: path.into(), image: png.clone() }
+                } else {
+                    DocumentPreview::Text(FilePreview {path: path.into(), text: source.into()})
+                };
+                app.document_pane.open_document = Some(("checkout".into(), preview));
+                app.view_pin = Some(ViewPin { checkout_id: "checkout".into(), kind: ViewKind::Preview, path: Some(path.into()) });
+                cx.notify();
+            });
+            capture_frame(cx, handle, directory, &prefix, state);
+            cx.update_window(handle, |_, window, cx| {
+                let header = window.find("document-header").bounds();
+                let close = window.find("close-document").bounds();
+                assert!(close.right() <= header.right() && close.bottom() <= header.bottom());
+                assert!(window.find("document-path").bounds().size.width > px(0.));
+                if state == "markdown" {
+                    assert_eq!(window.find("document-path").label(), Some(path));
+                    assert!(window.find("document-basename").bounds().size.width > px(100.));
+                }
+                if state == "png" {
+                    assert!(window.find("document-picture").visible());
+                    assert!(window.try_find("document-reading-switch").is_none());
+                    return;
+                }
+                let active = window.find("document-reading-mode");
+                assert_eq!(active.selected(), Some(true));
+                let preview = active.bounds();
+                let target = window.find("document-toggle-reading").bounds();
+                assert!(preview.right() <= target.left());
+                assert!(target.right() <= header.right());
+                window.click("document-toggle-reading", cx);
+                window.render_frame(cx);
+                window.render_frame(cx);
+                assert_eq!(window.find("document-reading-mode").label(), Some("Source"));
+                assert!(window.find("document-toggle-reading").bounds().right() <= window.find("document-reading-mode").bounds().left());
+                let doc = view.read(cx).document_pane.document_view.as_ref().unwrap();
+                assert!(doc.state.read(cx).focus_handle(cx).is_focused(window));
+                assert_eq!(doc.state.read(cx).text().to_string(), source);
+            }).unwrap();
+            if state == "png" { continue; }
+            if state == "markdown" {
+                cx.update_window(handle, |_, window, cx| window.input("New draft ", cx)).unwrap();
+                capture_frame(cx, handle, directory, &prefix, "dirty");
+                cx.update_window(handle, |_, window, cx| {
+                    assert!(window.find("document-unsaved").visible());
+                    let header = window.find("document-header").bounds();
+                    let close = window.find("close-document").bounds();
+                    assert!(close.bottom() <= header.bottom() && close.right() <= header.right());
+                    assert!(window.find("document-basename").bounds().size.width > px(64.));
+                    assert!(window.find("save-document").visible());
+                    assert_eq!(window.find("document-toggle-reading").disabled(), Some(true));
+                    window.click("cancel-document", cx);
+                }).unwrap();
+                cx.run_until_parked();
+            }
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.click("document-toggle-reading", cx);
+                window.render_frame(cx);
+                window.render_frame(cx);
+                let doc = view.read(cx).document_pane.document_view.as_ref().unwrap();
+                assert!(!doc.is_dirty());
+                assert_eq!(doc.state.read(cx).text().to_string(), source);
+                assert!(!doc.state.read(cx).focus_handle(cx).is_focused(window));
+            }).unwrap();
+        }
+        cx.update_window(handle, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        view.update(cx, |app, _| app.terminals_state.owner.stop());
+    }
+}
+
+/// Exercise delivery states without dispatching to the clipboard or an agent.
+fn review_gallery(cx: &mut HeadlessAppContext, directory: &std::path::Path) {
+    use gpui_kit::component::diff::{DiffLineRange, DiffSide};
+    for width in [900, 1440] {
+        let prefix = format!("review-{width}");
+        let mut view = None;
+        let handle = cx
+            .open_window(
+                size(px(width as f32), px(if width == 900 { 600. } else { 884. })),
+                |window, cx| {
+                    let app = cx.new(|cx| {
+                        let mut app = workspace(Material::Glass, width == 900, cx);
+                        show_patch(&mut app);
+                        app.files_panel.inspector_tab = InspectorTab::Changes;
+                        app.diff_pane.open_diff = Some(("checkout".into(), None));
+                        app.diff_pane
+                            .expanded_diffs
+                            .insert(("checkout".into(), "src/navigation.rs".into()));
+                        let status = app.files_panel.git_status.get_mut("checkout").unwrap();
+                        status.files.truncate(2);
+                        status.files[0].additions = Some(1);
+                        status.files[0].deletions = Some(1);
+                        status.files[1].deletions = Some(0);
+                        app
+                    });
+                    view = Some(app.clone());
+                    cx.new(|cx| Root::new(app, window, cx).bg(rgb(0x216bff)))
+                },
+            )
+            .unwrap()
+            .into();
+        let view = view.unwrap();
+        capture_frame(cx, handle, directory, &prefix, "outdated");
+        cx.update_window(handle, |_, window, cx| {
+            assert_eq!(window.find("changes-copy-review").disabled(), Some(true));
+            assert!(window.find("review-next").visible());
+            assert_eq!(window.find("review-additions").label(), Some("7 additions"));
+            assert_eq!(window.find("review-deletions").label(), Some("1 deletions"));
+            assert!(
+                window.find("changes-copy-review").bounds().right()
+                    <= window.find("inspector-panel").bounds().right()
+            );
+            view.update(cx, |app, cx| {
+                let note = &mut app.review.notes.get_mut("checkout").unwrap()[0];
+                note.code = "    row.saturating_sub(1)\n}".into();
+                note.code_hash = review_anchor_hash(&note.code);
+                note.outdated = false;
+                app.review.anchor_hashes.clear();
+                cx.notify();
+            });
+        })
+        .unwrap();
+        capture_frame(cx, handle, directory, &prefix, "saved");
+        cx.update_window(handle, |_, window, cx| {
+            assert!(!window
+                .find("changes-copy-review")
+                .disabled()
+                .unwrap_or_default());
+            view.update(cx, |app, cx| {
+                app.begin_review_note(
+                    &DiffLineRange::new("src/navigation.rs", DiffSide::Modified, 3, 3),
+                    window,
+                    cx,
+                );
+                let input = app.review.composer.as_ref().unwrap().input.clone();
+                input.update(cx, |input, cx| {
+                    input.set_value("Add a test for the first row.", window, cx)
+                });
+            });
+        })
+        .unwrap();
+        capture_frame(cx, handle, directory, &prefix, "draft");
+        cx.update_window(handle, |_, window, cx| {
+            assert_eq!(
+                window.find("review-note-count").label(),
+                Some("Review notes: 1 saved · 1 included")
+            );
+            assert!(
+                window.find("save-review-note").bounds().right()
+                    <= window.find("inspector-panel").bounds().left()
+            );
+            assert!(window.find("review-draft-hint").visible());
+            assert_eq!(window.find("review-next").disabled(), Some(true));
+            window.click("cancel-review-note", cx);
+            window.render_frame(cx);
+            view.update(cx, |app, cx| {
+                assert!(app.review.composer.is_none());
+                assert_eq!(app.review.notes_for("checkout", None), 1);
+                app.files_panel
+                    .git_status
+                    .get_mut("checkout")
+                    .unwrap()
+                    .files[1]
+                    .additions = None;
+                app.review.exporting = true;
+                cx.notify();
+            });
+        })
+        .unwrap();
+        capture_frame(cx, handle, directory, &prefix, "busy");
+        cx.update_window(handle, |_, window, _| {
+            assert!(window.try_find("review-additions").is_none());
+            assert_eq!(window.find("review-primary-action").disabled(), Some(true));
+            assert_eq!(window.find("changes-copy-review").disabled(), Some(true));
+            window.remove_window();
+        })
+        .unwrap();
+        cx.run_until_parked();
+        view.update(cx, |app, _| app.terminals_state.owner.stop());
+    }
+}
+
+/// Use the real path-derived checkout identity in a separate window so
+/// that the scan passes the same ownership checks as a user's project.
+fn file_gallery(cx: &mut HeadlessAppContext, output: &std::path::Path) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    for name in [
+        "app/src/main.rs",
+        "core/src/main.rs",
+        "tools/main.rs",
+        "docs/main.md",
+    ] {
+        let file = root.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "fixture").unwrap();
+    }
+    let mut repo = Repo::plain(&root, "fixture").unwrap();
+    repo.name = "Atlas".into();
+    let checkout = repo.checkouts[0].id.clone();
+    let mut view = None;
+    let handle = cx
+        .open_window(size(px(900.), px(600.)), |window, cx| {
+            let app = cx.new(|cx| {
+                let mut app = TerminalWindow::empty(Default::default(), true, cx);
+                app.agent_watch.service_home = None;
+                app.navigation.merge(
+                    navigation::OpenedDirectory {
+                        repo,
+                        checkout_id: checkout.clone(),
+                    },
+                    true,
+                );
+                let status = status_of(&[("app/src/main.rs", "A"), ("core/src/main.rs", "M")]);
+                app.files_panel
+                    .status_index
+                    .insert(checkout.clone(), crate::inspector::status_index(&status));
+                app.files_panel.file_entries.insert(
+                    (checkout.clone(), String::new()),
+                    vec![FileEntry {
+                        name: "src".into(),
+                        path: "src".into(),
+                        directory: true,
+                    }],
+                );
+                app.files_panel
+                    .expanded_files
+                    .insert((checkout.clone(), "src".into()));
+                app.files_panel.file_entries.insert(
+                    (checkout.clone(), "src".into()),
+                    (0..80)
+                        .map(|i| FileEntry {
+                            name: format!("module_{i}.rs"),
+                            path: format!("src/module_{i}.rs"),
+                            directory: false,
+                        })
+                        .collect(),
+                );
+                app
+            });
+            view = Some(app.clone());
+            cx.new(|cx| Root::new(app, window, cx))
+        })
+        .unwrap()
+        .into();
+    let view = view.unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.activate_window();
+        window.render_frame(cx);
+        window.render_frame(cx);
+        view.read(cx)
+            .frame
+            .files_scroll
+            .set_offset(gpui_kit::point(px(0.), px(-260.)));
+    })
+    .unwrap();
+    for enabled in [true, false] {
+        view.update(cx, |app, cx| {
+            app.files_panel.tree_sticky_scroll = enabled;
+            cx.notify();
+        });
+        capture_frame(
+            cx,
+            handle,
+            output,
+            "sticky",
+            if enabled { "on" } else { "off" },
+        );
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(window.try_find("file-stack-name-src").is_some(), enabled);
+        })
+        .unwrap();
+    }
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("inspector-find-files", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    for (state, term) in [("matches", "main"), ("empty", "zzz")] {
+        cx.update_window(handle, |_, window, cx| window.input(term, cx))
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            let ready = cx
+                .update_window(handle, |_, window, cx| {
+                    window.render_frame(cx);
+                    if state == "matches" {
+                        window.try_find("quick-file-3").is_some()
+                    } else {
+                        window
+                            .try_find("quick-find-empty")
+                            .is_some_and(|row| row.label() == Some("No matching files."))
+                    }
+                })
+                .unwrap();
+            if ready {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                let message = cx
+                    .update_window(handle, |_, window, _| {
+                        window
+                            .try_find("quick-find-empty")
+                            .and_then(|row| row.label().map(str::to_owned))
+                    })
+                    .unwrap();
+                panic!("Find files: {state}: {message:?}");
+            }
+        }
+        capture_frame(cx, handle, output, "find", state);
+        if state == "matches" {
+            cx.update_window(handle, |_, window, cx| {
+                window.press("down", cx);
+                window.render_frame(cx);
+                assert_eq!(window.find("quick-file-1").bounds().size.height, px(26.));
+            })
+            .unwrap();
+            capture_frame(cx, handle, output, "find", "next");
+            let shot = cx.capture_screenshot(handle).unwrap();
+            cx.update_window(handle, |_, window, cx| {
+                let fill = crate::theme::Roles::of(cx).selected.to_rgb();
+                for index in 0..2 {
+                    let row = window.find(format!("quick-file-{index}")).bounds();
+                    let scale = window.scale_factor();
+                    let x = ((row.left().as_f32() + 4.) * scale) as u32;
+                    let y = (row.center().y.as_f32() * scale) as u32;
+                    let [r, g, b, _] = shot.get_pixel(x, y).0;
+                    let highlighted = [r, g, b]
+                        .into_iter()
+                        .zip([fill.r, fill.g, fill.b])
+                        .all(|(value, expected)| (f32::from(value) - 255. * expected).abs() < 2.);
+                    assert_eq!(highlighted, index == 1, "visual selection on file {index}");
+                }
+            })
+            .unwrap();
+        }
+    }
+    cx.update_window(handle, |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        let app = view.read(cx);
+        assert!(app.dialogs.command_palette.is_none());
+        assert!(app.files_panel.selected_file.is_empty());
+        window.remove_window();
+    })
+    .unwrap();
+    cx.run_until_parked();
+    view.update(cx, |app, _| app.terminals_state.owner.stop());
 }
 
 #[test]
@@ -338,6 +1091,9 @@ fn capture_workspace_surfaces() {
         load_fonts(cx);
         crate::theme::install_palette(cx, 14.);
     });
+    document_gallery(&mut cx, &output);
+    review_gallery(&mut cx, &output);
+    file_gallery(&mut cx, &output);
     for (width, height) in [(900, 600), (1440, 884)] {
         let mut dark_panel = None;
         for (name, material, backdrop) in [
@@ -507,6 +1263,91 @@ fn capture_workspace_surfaces() {
                         .unwrap()
                         .save(output.join(format!("{width}-{name}-draft-{mode}.png")))
                         .unwrap();
+                }
+            }
+            if name == "glass-white" {
+                let prefix = format!("{width}-{name}");
+                for section in ["terminal", "editor", "review", "interface"] {
+                    cx.update_window(handle, |_, window, cx| {
+                        window.click(format!("settings-section-{section}"), cx)
+                    })
+                    .unwrap();
+                    capture_frame(
+                        &mut cx,
+                        handle,
+                        &output,
+                        &prefix,
+                        &format!("settings-{section}"),
+                    );
+                    cx.update_window(handle, |_, window, _| {
+                        assert!(window.find("settings-heading").visible());
+                        assert!(
+                            window.find("settings-apply").bounds().bottom()
+                                <= window.viewport_size().height
+                        );
+                    })
+                    .unwrap();
+                }
+                view.update(&mut cx, |app, cx| {
+                    app.dialogs.settings.as_mut().unwrap().error = Some("Settings were not saved. The directory is read-only. Check write access, then try again.".into());
+                    cx.notify();
+                });
+                capture_frame(&mut cx, handle, &output, &prefix, "settings-error");
+                cx.update_window(handle, |_, window, _| {
+                    assert!(
+                        window.find("settings-error").bounds().bottom()
+                            <= window.find("settings-apply").bounds().top()
+                    );
+                })
+                .unwrap();
+            }
+            if width == 1440 && name == "glass-white" {
+                cx.update_window(handle, |_, window, cx| window.click("settings-cancel", cx))
+                    .unwrap();
+                cx.run_until_parked();
+                let dir = tempfile::tempdir().unwrap();
+                let extra = view.update(&mut cx, |app, cx| sidebar_fixture(app, dir.path(), cx));
+                let deadline = std::time::Instant::now() + Duration::from_secs(8);
+                while extra[0].status().pi_task.is_none() || extra[2].status().pi_task.is_none() {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "missing foreground status: {:?}, {:?}",
+                        extra[0].status(),
+                        extra[2].status()
+                    );
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                for state in ["expanded", "folded"] {
+                    cx.update_window(handle, |_, window, cx| {
+                        window.render_frame(cx);
+                        if state == "folded" {
+                            window.click("fold-checkout-fix", cx);
+                        }
+                        window.render_frame(cx);
+                        window.render_frame(cx);
+                        assert!(window.find("session-agent-build").visible());
+                        let files = window.find("change-count-filter").bounds();
+                        assert!(files.size.width > px(0.));
+                        assert!(
+                            files.left() >= window.find("checkout-name-filter").bounds().right()
+                        );
+                        assert!(window
+                            .find(if state == "folded" {
+                                "folded-pi-fix"
+                            } else {
+                                "session-agent-check"
+                            })
+                            .visible());
+                    })
+                    .unwrap();
+                    cx.capture_screenshot(handle)
+                        .unwrap()
+                        .save(output.join(format!("sidebar-{state}.png")))
+                        .unwrap();
+                }
+                session_gallery(&mut cx, handle, &view, &output);
+                for child in extra {
+                    child.close().wait().unwrap();
                 }
             }
             cx.update_window(handle, |_, window, _| window.remove_window())

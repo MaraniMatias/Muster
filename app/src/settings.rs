@@ -29,10 +29,8 @@
 //!
 //! ## What Apply does not do
 //!
-//! Apply updates background opacity in place. It does not repaint a live terminal at the new
-//! size: nothing here can change a running grid's font, cursor or scrollback yet, and a panel
-//! that pretended otherwise would lie about what a preference does. A size is drawn from the
-//! next run, which is when the app reads the file again.
+//! Apply updates appearance and sticky folders in place. A running grid keeps its font,
+//! cursor and scrollback. New sizes take effect on the next run.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -45,7 +43,7 @@ use gpui_kit::component::{
     Disableable, IndexPath, Sizable, WindowExt,
 };
 use gpui_kit::{
-    div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Div, Entity,
+    div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Div, Entity, FontWeight,
     InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
     Styled, Subscription, TestSupportExt, Window,
 };
@@ -66,7 +64,7 @@ static NEXT_SETTINGS_DRAFT: AtomicU64 = AtomicU64::new(0);
 static SETTINGS_SAVE_LOCK: Mutex<()> = Mutex::new(());
 
 use crate::app::{ButtonA11y, TerminalWindow};
-use crate::theme::Roles;
+use crate::theme::{compact, Roles};
 use crate::tooltip::RestingTooltip;
 
 mod appearance;
@@ -406,7 +404,7 @@ fn settings_row_text(
         .when(!description.is_empty(), |row| row.min_h(px(33.)))
         .child(
             div()
-                .text_size(px(12.))
+                .text_size(px(compact::ROW_TEXT_PX))
                 .line_height(px(16.))
                 .text_color(roles.text)
                 .child(label),
@@ -415,7 +413,7 @@ fn settings_row_text(
             row.child(
                 div()
                     .mt(px(2.))
-                    .text_size(px(11.))
+                    .text_size(px(12.))
                     .line_height(px(15.))
                     .text_color(roles.text_muted)
                     .child(description),
@@ -432,6 +430,7 @@ fn settings_row_text(
                     .text_size(px(11.))
                     .line_height(px(15.))
                     .text_color(roles.text_muted)
+                    .aria_label(detail.clone())
                     .child(detail.clone())
                     .resting_tooltip(detail),
             )
@@ -620,6 +619,8 @@ fn settings_section_row(
     Button::new(id)
         .custom(colors)
         .small()
+        .h(px(compact::ROW_HEIGHT))
+        .gap_2()
         .icon(icon)
         .w_full()
         .justify_start()
@@ -629,7 +630,8 @@ fn settings_section_row(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(12.))
+                .text_size(px(compact::ROW_TEXT_PX))
+                .when(selected, |label| label.font_weight(FontWeight::SEMIBOLD))
                 .text_ellipsis()
                 .child(title),
         )
@@ -689,13 +691,24 @@ fn select_row(
         description,
         detail,
         roles,
-        Select::new(picker)
-            .disabled(disabled)
-            .id(id)
-            .small()
-            .bg(roles.surface_base)
-            .accessibility_label(label),
+        select_control(id, label, roles, picker, disabled),
     )
+}
+
+fn select_control(
+    id: &'static str,
+    label: &'static str,
+    roles: Roles,
+    picker: &Entity<SelectState<Vec<SharedString>>>,
+    disabled: bool,
+) -> AnyElement {
+    Select::new(picker)
+        .disabled(disabled)
+        .id(id)
+        .small()
+        .bg(roles.surface_base)
+        .accessibility_label(label)
+        .into_any_element()
 }
 
 fn size_row(
@@ -724,6 +737,17 @@ fn size_row(
 }
 
 impl TerminalWindow {
+    /// Only the saved display choices that can change without rebuilding a running grid.
+    pub(crate) fn apply_display_preferences(
+        &mut self,
+        saved: &AppSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.files_panel.tree_sticky_scroll = saved.ui.tree_sticky_scroll;
+        self.apply_appearance(saved.appearance, window, cx);
+    }
+
     /// Open the panel on what is saved.
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match settings::settings_path() {
@@ -1114,7 +1138,7 @@ impl TerminalWindow {
                         ] {
                             input.update(cx, |input, cx| input.set_value(value, window, cx));
                         }
-                        app.apply_appearance(next.appearance, window, cx);
+                        app.apply_display_preferences(&next, window, cx);
                         app.set_follow_worktree(next.terminal.follow_worktree);
                         app.dialogs.settings = None;
                         if storage != app.navigation.review_storage {
@@ -1141,6 +1165,8 @@ impl TerminalWindow {
         let saving = draft.saving;
         let is_default = draft.resolve(cx) == AppSettings::default()
             && draft.review_storage == ReviewStorage::default();
+        let section = SECTIONS[draft.selected_section].0;
+        let path = draft.path.display().to_string();
 
         Dialog::new(cx)
             .bg(roles.surface_raised)
@@ -1151,7 +1177,22 @@ impl TerminalWindow {
             // not to the dialog.
             .pl(px(0.))
             .pr(px(0.))
-            .title(div().px(px(20.)).child("Settings"))
+            .title(
+                div()
+                    .flex()
+                    .items_center()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(div().w(px(SECTION_BAR_WIDTH)).pl_4().child("Settings"))
+                    .child(
+                        div()
+                            .id("settings-heading")
+                            .test_support()
+                            .role(gpui_kit::Role::Heading)
+                            .aria_label(section)
+                            .pl_4()
+                            .child(section),
+                    ),
+            )
             .child(
                 div()
                     .h(px(PANEL_HEIGHT))
@@ -1161,48 +1202,76 @@ impl TerminalWindow {
                     .child(self.settings_content(draft, roles, cx)),
             )
             .footer(
-                div().px(px(20.)).child(
-                    DialogFooter::new()
-                        .child(
-                            Button::new("settings-reset")
-                                .label("Reset to defaults")
-                                .disabled(is_default || saving)
-                                .on_click(move |_, window, cx| {
-                                    let _ = reset
-                                        .update(cx, |app, cx| app.reset_settings_draft(window, cx));
-                                }),
-                        )
-                        .child(div().flex_1())
-                        .child({
-                            let cancel = cancel.clone();
-                            Button::new("settings-cancel")
-                                .label("Cancel")
-                                .disabled(saving)
-                                .on_click(move |_, _, cx| {
-                                    let _ = cancel.update(cx, |app, cx| {
-                                        if !app
-                                            .dialogs
-                                            .settings
-                                            .as_ref()
-                                            .is_some_and(|draft| draft.saving)
-                                        {
-                                            app.dialogs.settings = None;
-                                            cx.notify();
-                                        }
-                                    });
-                                })
-                        })
-                        .child(
-                            Button::new("settings-apply")
-                                .primary()
-                                .label(if saving { "Saving…" } else { "Apply" })
-                                .disabled(saving)
-                                .on_click(move |_, window, cx| {
-                                    let _ = apply
-                                        .update(cx, |app, cx| app.apply_settings_draft(window, cx));
-                                }),
-                        ),
-                ),
+                div()
+                    .px_4()
+                    .border_t_1()
+                    .border_color(roles.border)
+                    .pt_3()
+                    .child(
+                        DialogFooter::new()
+                            .child(
+                                Button::new("settings-reset")
+                                    .ghost()
+                                    .small()
+                                    .label("Reset to defaults")
+                                    .disabled(is_default || saving)
+                                    .on_click(move |_, window, cx| {
+                                        let _ = reset.update(cx, |app, cx| {
+                                            app.reset_settings_draft(window, cx)
+                                        });
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("settings-path")
+                                    .test_support()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(roles.text_muted)
+                                    .aria_label(path.clone())
+                                    .child(format!(
+                                        "~/{}/settings.json",
+                                        muster_core::profile::Profile::active().directory()
+                                    ))
+                                    .resting_tooltip(path),
+                            )
+                            .child({
+                                let cancel = cancel.clone();
+                                Button::new("settings-cancel")
+                                    .small()
+                                    .min_w(px(80.))
+                                    .label("Cancel")
+                                    .disabled(saving)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = cancel.update(cx, |app, cx| {
+                                            if !app
+                                                .dialogs
+                                                .settings
+                                                .as_ref()
+                                                .is_some_and(|draft| draft.saving)
+                                            {
+                                                app.dialogs.settings = None;
+                                                cx.notify();
+                                            }
+                                        });
+                                    })
+                            })
+                            .child(
+                                Button::new("settings-apply")
+                                    .small()
+                                    .min_w(px(80.))
+                                    .primary()
+                                    .label(if saving { "Saving…" } else { "Apply" })
+                                    .disabled(saving)
+                                    .on_click(move |_, window, cx| {
+                                        let _ = apply.update(cx, |app, cx| {
+                                            app.apply_settings_draft(window, cx)
+                                        });
+                                    }),
+                            ),
+                    ),
             )
             .on_cancel(move |_, _, cx| {
                 let _ = cancel.update(cx, |app, cx| {
@@ -1251,12 +1320,10 @@ impl TerminalWindow {
             .bg(roles.surface)
             .border_r_1()
             .border_color(roles.border)
-            .py(px(8.))
-            .pl(px(12.))
-            .pr(px(8.))
+            .p_2()
             .flex()
             .flex_col()
-            .gap(px(2.))
+            .gap_1()
             .children((0..SECTIONS.len()).map(|section| {
                 let selected = section == draft.selected_section;
                 settings_section_row(
@@ -1269,7 +1336,7 @@ impl TerminalWindow {
             .child(div().flex_1())
             .child(
                 Button::new("settings-show-shortcuts")
-                    .ghost()
+                    .outline()
                     .small()
                     .label("Keyboard shortcuts")
                     .disabled(draft.saving)
@@ -1296,56 +1363,47 @@ impl TerminalWindow {
         roles: Roles,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let error = draft.error.clone();
-        div()
+        let rows = div()
             .id("settings-content")
             .test_support()
             .flex_1()
-            .min_w_0()
             .min_h_0()
-            .h_full()
-            .px(px(20.))
-            .py(px(8.))
-            .flex()
-            .flex_col()
             .overflow_y_scroll()
             .child(
                 div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .text_color(roles.text)
-                            .child(SECTIONS[draft.selected_section].0),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(roles.text_muted)
-                            .child(format!(
-                                "~/{}/settings.json",
-                                muster_core::profile::Profile::active().directory()
-                            )),
-                    ),
-            )
-            .child(
-                div()
-                    .mt(px(8.))
+                    .px_4()
+                    .py_2()
                     .flex()
                     .flex_col()
+                    .when(draft.selected_section != 0, |rows| rows.gap_3())
                     .children(self.settings_rows(draft, roles, cx)),
-            )
-            .when_some(error, |content, error| {
+            );
+
+        // An error must stay in view when the section scrolls, without
+        // pushing the footer off the card, even for a long filesystem path.
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(rows)
+            .when_some(draft.error.as_ref(), |content, error| {
                 content.child(
                     div()
-                        .mt_3()
-                        .text_size(px(12.))
+                        .id("settings-error")
+                        .test_support()
+                        .role(gpui_kit::Role::Alert)
+                        .aria_label(error.clone())
+                        .flex_none()
+                        .max_h(px(64.))
+                        .overflow_y_scroll()
+                        .px_4()
+                        .py_1()
+                        .text_xs()
                         .line_height(px(16.))
                         .text_color(roles.status.danger_text)
-                        .child(error),
+                        .child(error.clone()),
                 )
             })
             .into_any_element()
@@ -1367,66 +1425,12 @@ impl TerminalWindow {
         let terminal = draft.draft.terminal;
         let editor = draft.draft.editor;
         let sticky = draft.draft.ui.tree_sticky_scroll;
-        let graphite = draft.draft.appearance.mode == PanelAppearance::Graphite;
-        let mode_help = if graphite {
-            "Opaque window. Your opacity values are kept."
-        } else if !cfg!(target_os = "macos") {
-            "Graphite on this platform. Native blur requires macOS."
-        } else if self.frame.system_material == crate::material::Material::Graphite {
-            "Using Graphite. Native blur is unavailable."
-        } else {
-            "Glass uses native macOS blur."
-        };
         match draft.selected_section {
             0 => vec![
-                select_row(
-                    "settings-appearance",
-                    "Appearance",
-                    mode_help,
-                    None,
-                    roles,
-                    &draft.mode,
-                    saving,
-                ),
-                appearance::previews(draft, self.frame.system_material, roles, cx),
-                div()
-                    .id("settings-opacity-help")
-                    .test_support()
-                    .aria_label(OPACITY_HELP)
-                    .text_xs()
-                    .text_color(roles.text_muted)
-                    .child(OPACITY_HELP)
-                    .into_any_element(),
-                select_row(
-                    "settings-terminal-opacity",
-                    "Terminal opacity",
-                    "",
-                    None,
-                    roles,
-                    &draft.terminal_opacity,
-                    saving || graphite,
-                ),
-                select_row(
-                    "settings-editor-opacity",
-                    "Editor opacity",
-                    "",
-                    None,
-                    roles,
-                    &draft.editor_opacity,
-                    saving || graphite,
-                ),
-                select_row(
-                    "settings-diff-opacity",
-                    "Diff opacity",
-                    "",
-                    None,
-                    roles,
-                    &draft.diff_opacity,
-                    saving || graphite,
-                ),
+                appearance::controls(draft, self.frame.system_material, roles, cx),
                 size_row(
                     "settings-ui-font-size",
-                    "Font size",
+                    "Interface font size",
                     "",
                     roles,
                     &draft.ui_font_size,
@@ -1436,7 +1440,7 @@ impl TerminalWindow {
                     view.clone(),
                     "settings-ui-sticky",
                     "Sticky folder rows",
-                    "Keep parent folders visible while scrolling.",
+                    "Keep parent folders visible while scrolling the file tree.",
                     roles,
                     sticky,
                     |settings, checked| settings.ui.tree_sticky_scroll = checked,
@@ -1447,7 +1451,7 @@ impl TerminalWindow {
                 size_row(
                     "settings-terminal-font-size",
                     "Font size",
-                    "The size the grid is drawn at. Read when the app starts.",
+                    "Terminal text size. Restart Muster to apply.",
                     roles,
                     &draft.terminal_font_size,
                     saving,
@@ -1456,7 +1460,7 @@ impl TerminalWindow {
                     view.clone(),
                     "settings-terminal-ligatures",
                     "Ligatures",
-                    "Joins the sequences the font draws as one glyph, such as => or !=.",
+                    "Combine symbols like => or != when the font supports it.",
                     roles,
                     terminal.ligatures,
                     |settings, checked| settings.terminal.ligatures = checked,
@@ -1465,7 +1469,7 @@ impl TerminalWindow {
                 select_row(
                     "settings-terminal-cursor",
                     "Cursor",
-                    "The cell it fills, a line beside it, or a line under it.",
+                    "Choose a block, bar or underline.",
                     None,
                     roles,
                     &draft.cursor,
@@ -1485,7 +1489,7 @@ impl TerminalWindow {
                     view.clone(),
                     "settings-terminal-selection-copy",
                     "Copy on selection",
-                    "Puts what a selection gesture selects in the terminal on the clipboard.",
+                    "Copy selected text to the clipboard automatically.",
                     roles,
                     terminal.selection_copy,
                     |settings, checked| settings.terminal.selection_copy = checked,
@@ -1513,7 +1517,7 @@ impl TerminalWindow {
                 select_row(
                     "settings-terminal-follow-worktree",
                     "Follow worktree",
-                    "Moves a terminal's row when its work moves to another worktree. The process and its scrollback stay as they are.",
+                    "Move the sidebar row when the worktree changes. Keep the process and scrollback.",
                     None,
                     roles,
                     &draft.follow_worktree,
@@ -1524,7 +1528,7 @@ impl TerminalWindow {
                 size_row(
                     "settings-editor-font-size",
                     "Font size",
-                    "The size the document and the diff are drawn at. Read when the app starts.",
+                    "Text size for files and diffs. Restart Muster to apply.",
                     roles,
                     &draft.editor_font_size,
                     saving,
@@ -1561,7 +1565,7 @@ impl TerminalWindow {
                 size_row(
                     "settings-editor-indent-size",
                     "Indent size",
-                    "Columns one level of indent is.",
+                    "Columns per indent level.",
                     roles,
                     &draft.indent_size,
                     saving,
@@ -1605,7 +1609,7 @@ impl TerminalWindow {
                     select_row(
                         "settings-review-storage",
                         "Exported notes",
-                        "Where a review round is written when it is sent as a file rather than to an agent.",
+                        "Where to save reviews exported as Markdown files.",
                         folder.map(|folder| ("settings-review-folder", folder)),
                         roles,
                         &draft.review_storage_picker,
@@ -1613,7 +1617,7 @@ impl TerminalWindow {
                     ),
                     settings_actions(
                         "Stored rounds",
-                        "Cached exports and delivered rounds stay where they are until one of these removes them.",
+                        "Manage cached files and the history of delivered reviews separately.",
                         roles,
                         vec![
                             Button::new("settings-review-clear")

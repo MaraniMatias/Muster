@@ -140,11 +140,10 @@ fn note_row(
     message: &str,
     depth: usize,
     width: gpui_kit::Pixels,
-    of: (Repo, Checkout),
+    owner: Rc<(Repo, Checkout)>,
     weak: gpui_kit::WeakEntity<TerminalWindow>,
     roles: Roles,
 ) -> AnyElement {
-    let (repo, checkout) = of;
     let retry_path = path.to_owned();
     row_chrome(
         div()
@@ -175,8 +174,8 @@ fn note_row(
                     .on_click(move |_, window, cx| {
                         let _ = weak.update(cx, |app, cx| {
                             app.request_directory(
-                                repo.clone(),
-                                checkout.clone(),
+                                owner.0.clone(),
+                                owner.1.clone(),
                                 retry_path.clone(),
                                 window,
                                 cx,
@@ -340,7 +339,7 @@ pub(crate) fn change_marker(status: &str) -> String {
 ///
 /// The key names the row: an element id is a window-wide identity, so a letter
 /// alone would put the same id on every modified row in the list.
-fn status_chip(key: &str, marker: &str, roles: Roles) -> impl IntoElement + use<> {
+pub(crate) fn status_chip(key: &str, marker: &str, roles: Roles) -> impl IntoElement + use<> {
     div()
         .id(format!("row-{key}-status"))
         .test_support()
@@ -379,8 +378,193 @@ fn count_chips(
 }
 
 enum ChangeRow {
-    Directory(String),
-    File(muster_core::navigation::ChangedFile),
+    Directory(usize),
+    File {
+        index: usize,
+        context: Option<usize>,
+    },
+}
+
+fn change_path(path: &str) -> (&str, &str) {
+    path.rsplit_once('/').unwrap_or(("/", path))
+}
+
+// Keep Git's order. Only duplicate names need an inline directory, starting
+// after the shared ancestors so the distinguishing part survives truncation.
+fn change_rows(files: &[muster_core::navigation::ChangedFile]) -> Vec<ChangeRow> {
+    let mut names = HashMap::<&str, (&str, bool)>::with_capacity(files.len());
+    for file in files {
+        let (directory, name) = change_path(&file.path);
+        names
+            .entry(name)
+            .and_modify(|(prefix, duplicate)| {
+                let shared = prefix
+                    .split_inclusive('/')
+                    .zip(directory.split_inclusive('/'))
+                    .take_while(|(a, b)| a == b && a.ends_with('/'))
+                    .map(|(part, _)| part.len())
+                    .sum::<usize>();
+                *prefix = &prefix[..shared];
+                *duplicate = true;
+            })
+            .or_insert((directory, false));
+    }
+    let mut rows = Vec::with_capacity(files.len());
+    let mut parent = None;
+    for (index, file) in files.iter().enumerate() {
+        let (directory, name) = change_path(&file.path);
+        if parent != Some(directory) {
+            rows.push(ChangeRow::Directory(index));
+            parent = Some(directory);
+        }
+        let (prefix, duplicate) = names[name];
+        rows.push(ChangeRow::File {
+            index,
+            context: duplicate.then_some(prefix.len()),
+        });
+    }
+    rows
+}
+
+fn change_label(file: &muster_core::navigation::ChangedFile) -> String {
+    use std::fmt::Write;
+
+    let mut label = match &file.old_path {
+        Some(old) => format!("{old} → {}", file.path),
+        None => file.path.clone(),
+    };
+    if let Some(added) = file.additions {
+        let _ = write!(label, "  +{added}");
+    }
+    if let Some(removed) = file.deletions {
+        let _ = write!(label, "  −{removed}");
+    }
+    label
+}
+
+fn change_file_row(
+    file: &muster_core::navigation::ChangedFile,
+    context: Option<usize>,
+    checkout: &str,
+    selected: bool,
+    view: &gpui_kit::WeakEntity<TerminalWindow>,
+    roles: Roles,
+) -> AnyElement {
+    let path = file.path.clone();
+    let (directory, name) = change_path(&path);
+    let label = change_label(file);
+    let id = checkout.to_owned();
+    let weak = view.clone();
+    // Each sign keeps its own slot even with two u64-sized totals. The
+    // tooltip and accessible name always carry the unabridged values.
+    let per_sign = if file.additions.is_some() && file.deletions.is_some() {
+        0.23
+    } else {
+        0.36
+    };
+    let count = |kind: &str, text: String, ink: gpui_kit::Hsla| {
+        div()
+            .id(format!("row-{path}-{kind}"))
+            .test_support()
+            .flex_none()
+            .min_w_0()
+            .max_w(gpui_kit::relative(per_sign))
+            .truncate()
+            .text_size(px(ROW_TEXT_PX))
+            .text_color(ink)
+            .child(text)
+    };
+    row_chrome(
+        div()
+            .id(format!("change-{path}"))
+            .group(format!("change-row-{path}"))
+            .flex()
+            .items_center()
+            .relative()
+            .w_full()
+            .h(px(ROW_HEIGHT))
+            .gap(px(TREE_GAP))
+            .pl(px(4.))
+            .pr(px(INSET))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .gap(px(4.))
+                    .child(file_icons::element(
+                        format!("change-icon-{path}"),
+                        name,
+                        false,
+                        px(ICON),
+                        &roles,
+                    ))
+                    .child(status_chip(&path, &change_marker(&file.status), roles)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .id(format!("change-name-{path}"))
+                            .test_support()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(ROW_TEXT_PX))
+                            .text_color(roles.text)
+                            .child(name.to_owned()),
+                    )
+                    .when_some(
+                        context.and_then(|start| directory.get(start..)),
+                        |row, hint| {
+                            row.child(
+                                div()
+                                    .id(format!("change-context-{path}"))
+                                    .test_support()
+                                    .flex_none()
+                                    .min_w_0()
+                                    .max_w(gpui_kit::relative(0.4))
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(roles.text_muted)
+                                    .child(hint.to_owned()),
+                            )
+                        },
+                    ),
+            )
+            .when_some(file.additions.filter(|n| *n > 0), |row, n| {
+                row.child(count("add", format!("+{n}"), roles.status.success))
+            })
+            .when_some(file.deletions.filter(|n| *n > 0), |row, n| {
+                row.child(count("del", format!("−{n}"), roles.status.danger_text))
+            })
+            .child(row_control(
+                format!("change-control-{path}"),
+                label.clone(),
+                Some(label),
+                selected,
+                None,
+                move |_, window, cx| {
+                    let _ = weak.update(cx, |app, cx| {
+                        // The status may have refreshed since this row was painted.
+                        if app.navigation.active_checkout.as_ref() == Some(&id)
+                            && app.files_panel.git_status.get(&id).is_some_and(|status| {
+                                status.files.iter().any(|file| file.path == path)
+                            })
+                        {
+                            app.request_open_changes(&id, Some(path.clone()), window, cx);
+                        }
+                    });
+                },
+            )),
+        roles,
+        selected,
+    )
+    .into_any_element()
 }
 
 /// A folder open above a row, and how deep in the tree it sits.
@@ -1045,6 +1229,11 @@ impl TerminalWindow {
                         if let Some(image) = preview.image() {
                             app.document_pane.document_assets.admit(image.clone(), cx);
                         }
+                        // The tree follows the last successful preview, not a
+                        // pending decision, a loading target or a failed read.
+                        if app.navigation.active_checkout.as_ref() == Some(&checkout_id) {
+                            app.files_panel.selected_file.insert(key.0, key.1);
+                        }
                         app.document_pane.open_document = Some((checkout_id, preview));
                     }
                     Err(error) => {
@@ -1616,138 +1805,59 @@ impl TerminalWindow {
         roles: Roles,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut rows = Vec::new();
-        let mut parent = None;
-        for file in &status.files {
-            let directory = file
-                .path
-                .rsplit_once('/')
-                .map(|(dir, _)| dir)
-                .unwrap_or("/");
-            if parent != Some(directory) {
-                rows.push(ChangeRow::Directory(directory.to_owned()));
-                parent = Some(directory);
-            }
-            rows.push(ChangeRow::File(file.clone()));
-        }
+        let rows = change_rows(&status.files);
         let id = checkout_id.to_owned();
-        let selected = self.diff_pane.open_diff.clone();
         let weak = cx.weak_entity();
-        // The change set is read in a panel that can be resized and
-        // is never wider than it is drawn: a row that wanted its
-        // whole name made the panel scroll sideways to find the rest
-        // of it. It is the panel's width now, and the row spends it
-        // in Legacy's column order — the letter and the counts, which
-        // answer what Git did, keep their room, and the name takes
-        // what is left and ends in an ellipsis.
-        let list = gpui_kit::uniform_list("changes-list", rows.len(), move |range, _, _cx| {
+        // Keep only indices for offscreen files. Like the review list, borrow
+        // the current checkout's data for the visible range, never for a click.
+        let list = gpui_kit::uniform_list("changes-list", rows.len(), move |range, _, cx| {
+            let Some(view) = weak.upgrade() else {
+                return Vec::new();
+            };
+            let app = view.read(cx);
+            let Some(status) = app.files_panel.git_status.get(&id) else {
+                return Vec::new();
+            };
             range
-                .map(|index| match &rows[index] {
-                    // A heading and not a row: no surface at
-                    // rest, nothing to choose, set apart by its
-                    // ink rather than by a box.
-                    ChangeRow::Directory(directory) => div()
-                        .id(format!("change-group-{directory}"))
-                        .test_support()
-                        .flex()
-                        .items_center()
-                        .w_full()
-                        .h(px(ROW_HEIGHT))
-                        .px(px(INSET))
-                        .text_size(px(11.))
-                        .text_color(roles.text_muted)
-                        .child(div().flex_1().min_w_0().truncate().child(directory.clone()))
-                        .into_any_element(),
-                    ChangeRow::File(file) => {
-                        let path = file.path.clone();
-                        let selected = selected.as_ref().is_some_and(|(owner, selected)| {
-                            owner == &id && selected.as_ref() == Some(&path)
-                        });
-                        let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
-                        let id = id.clone();
-                        let weak = weak.clone();
-                        let tooltip = file
-                            .old_path
-                            .as_ref()
-                            .map(|old| format!("{old} → {path}"))
-                            .unwrap_or_else(|| path.clone());
-                        row_chrome(
+                .filter_map(|row| match rows[row] {
+                    ChangeRow::Directory(index) => {
+                        let file = status.files.get(index)?;
+                        let (directory, _) = change_path(&file.path);
+                        // A later run can return to the same parent, including root.
+                        Some(
                             div()
-                                .id(format!("change-{path}"))
-                                .group(format!("change-row-{path}"))
-                                .flex()
-                                .items_center()
-                                .relative()
+                                .id(format!("change-heading-{}", file.path))
                                 .w_full()
                                 .h(px(ROW_HEIGHT))
-                                .gap(px(7.))
-                                // Keep the marker at x=22 and leave the
-                                // filename its original width at 200 px.
-                                .pl(px(4.))
-                                .pr(px(INSET))
                                 .child(
                                     div()
+                                        .id(format!("change-group-{directory}"))
+                                        .test_support()
+                                        .relative()
                                         .flex()
                                         .items_center()
-                                        .flex_none()
-                                        .gap(px(4.))
-                                        .child(file_icons::element(
-                                            format!("change-icon-{path}"),
-                                            &name,
-                                            false,
-                                            px(ICON),
-                                            &roles,
-                                        ))
-                                        .child(status_chip(
-                                            &path,
-                                            &change_marker(&file.status),
-                                            roles,
-                                        )),
+                                        .size_full()
+                                        .px(px(INSET))
+                                        .text_size(px(11.))
+                                        .text_color(roles.text_muted)
+                                        .child(
+                                            div().min_w_0().truncate().child(directory.to_owned()),
+                                        )
+                                        .resting_tooltip(directory.to_owned()),
                                 )
-                                .child(
-                                    div()
-                                        .id(format!("change-name-{path}"))
-                                        .test_support()
-                                        .flex_1()
-                                        // `flex_1` alone will not shrink
-                                        // past a name's own width: the
-                                        // row would push its counts off
-                                        // the panel rather than shorten
-                                        // the name.
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(if selected {
-                                            roles.text
-                                        } else {
-                                            roles.text_muted
-                                        })
-                                        .group_hover(format!("change-row-{path}"), |style| {
-                                            style.text_color(roles.text)
-                                        })
-                                        .child(name),
-                                )
-                                .child(count_chips(&path, (file.additions, file.deletions), roles))
-                                .child(row_control(
-                                    format!("change-control-{path}"),
-                                    tooltip.clone(),
-                                    Some(tooltip),
-                                    selected,
-                                    None,
-                                    move |_, window, cx| {
-                                        let _ = weak.update(cx, |app, cx| {
-                                            app.request_open_changes(
-                                                &id,
-                                                Some(path.clone()),
-                                                window,
-                                                cx,
-                                            )
-                                        });
-                                    },
-                                )),
-                            roles,
-                            selected,
+                                .into_any_element(),
                         )
-                        .into_any_element()
+                    }
+                    ChangeRow::File { index, context } => {
+                        let file = status.files.get(index)?;
+                        let selected =
+                            app.diff_pane
+                                .open_diff
+                                .as_ref()
+                                .is_some_and(|(owner, path)| {
+                                    owner == &id && path.as_ref() == Some(&file.path)
+                                });
+                        Some(change_file_row(file, context, &id, selected, &weak, roles))
                     }
                 })
                 .collect::<Vec<_>>()
@@ -1764,6 +1874,25 @@ impl TerminalWindow {
             .py(px(4.))
             .child(list)
             .into_any_element()
+    }
+
+    // A click can outlive the frame that supplied the inspector's checkout.
+    fn inspector_review_available(&self, checkout: &str) -> bool {
+        self.navigation.active_checkout.as_deref() == Some(checkout)
+            && !self.navigation.archived.contains(checkout)
+            && self.navigation.repos.iter().any(|repo| {
+                repo.kind == RepoKind::Git
+                    && repo.checkouts.iter().any(|item| {
+                        item.id == checkout && item.repo_id == repo.id && !item.is_missing
+                    })
+            })
+    }
+
+    fn inspector_review_is_open(&self, checkout: &str) -> bool {
+        self.diff_pane
+            .open_diff
+            .as_ref()
+            .is_some_and(|(owner, _)| owner == checkout)
     }
 
     fn review_entry(
@@ -1842,7 +1971,7 @@ impl TerminalWindow {
                 None,
                 move |_, window, cx| {
                     let _ = weak.update(cx, |app, cx| {
-                        if app.navigation.active_checkout.as_deref() != Some(&checkout) {
+                        if !app.inspector_review_available(&checkout) {
                             return;
                         }
                         let path = app
@@ -1862,22 +1991,117 @@ impl TerminalWindow {
 
     const REVIEW_ROW_HEIGHT: f32 = 46.;
 
-    /// Project saved notes, including outdated anchors, without creating a second
-    /// delivery route. The diff remains the owner of editing and export.
+    /// Project the diff's explicit Copy review command, never its mutable default.
+    fn changes_review_output(
+        &self,
+        checkout_id: &str,
+        included: usize,
+        roles: Roles,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use gpui_kit::component::Disableable;
+
+        let checkout = checkout_id.to_owned();
+        let busy = self.review.output_busy();
+        let label = match included {
+            0 => "Copy review".to_owned(),
+            1 => "Copy review · 1 note".to_owned(),
+            count => format!("Copy review · {count} notes"),
+        };
+        let mut help = if busy {
+            "Review operation in progress."
+        } else if included == 0 {
+            "Include outdated notes in the diff to copy them."
+        } else {
+            "Copying completes only the included notes."
+        }
+        .to_owned();
+        if self
+            .review
+            .composer
+            .as_ref()
+            .is_some_and(|draft| draft.checkout_id == checkout_id)
+        {
+            help.push_str(" Unsaved edits aren’t included.");
+        }
+        if self.review.opencode_selected() && !busy && included > 0 {
+            help.push_str(" OpenCode stays selected.");
+        }
+        div()
+            .id("changes-review-output")
+            .test_support()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p(px(INSET))
+            .border_t_1()
+            .border_color(roles.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child("Review output"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(roles.text_muted)
+                            .child("Markdown"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("changes-review-help")
+                    .test_support()
+                    .aria_label(help.clone())
+                    .text_xs()
+                    .text_color(roles.text_muted)
+                    .child(help),
+            )
+            .child(
+                Button::new("changes-copy-review")
+                    .small()
+                    .w_full()
+                    .icon(IconName::Copy)
+                    .accessibility_label(label.clone())
+                    .label(label)
+                    .disabled(busy || included == 0)
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        if app.inspector_review_available(&checkout)
+                            && app.inspector_review_is_open(&checkout)
+                        {
+                            // The export path rechecks busy state and snapshots eligible notes.
+                            if app.review.notes_for(&checkout, None) > 0 {
+                                app.copy_review(window, cx);
+                            }
+                        }
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// The list and output are siblings in the Changes scroll region. The list
+    /// owns its own wheel events; the footer must not shrink the last row away.
     fn changes_review_notes(
         &self,
         checkout_id: &str,
         roles: Roles,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let notes = self
-            .review
-            .notes
-            .get(checkout_id)
-            .filter(|notes| !notes.is_empty())?;
-        let saved = notes.len();
+    ) -> Vec<AnyElement> {
+        use gpui_kit::component::Disableable;
+
+        let saved = self.review.notes.get(checkout_id).map_or(0, Vec::len);
+        if saved == 0 || !self.inspector_review_available(checkout_id) {
+            return Vec::new();
+        }
         let included = self.review.notes_for(checkout_id, None);
         let summary = crate::diff::review_note_summary(saved, included);
+        let open = self.inspector_review_is_open(checkout_id);
         let collapsed = self.files_panel.review_notes_collapsed;
         let header = Button::new("changes-review-toggle")
             .ghost()
@@ -1888,24 +2112,28 @@ impl TerminalWindow {
             } else {
                 IconName::ChevronDown
             })
+            .min_w_0()
             .max_w_full()
             .aria_expanded(!collapsed)
             .accessibility_label(format!("Review notes: {summary}"))
-            .label(summary)
+            .label("Review notes")
             .resting_tooltip(if collapsed {
                 "Show review notes"
             } else {
                 "Hide review notes"
             })
-            .on_click(cx.listener(|app, _, _, cx| {
+            .on_click(cx.listener(move |app, _, _, cx| {
                 app.files_panel.review_notes_collapsed = !app.files_panel.review_notes_collapsed;
-                if !app.files_panel.review_notes_collapsed {
-                    // At the minimum split the header fits but the first
-                    // note would otherwise open below the visible panel.
+                if !app.files_panel.review_notes_collapsed && !open {
+                    // With no output footer, scrolling to the end reveals the
+                    // first note even at the minimum split.
                     app.frame.changes_scroll.scroll_to_bottom();
                 }
                 cx.notify();
             }));
+        // Both header lines plus a full note fit below the tabs at 120px.
+        const TOGGLE_HEIGHT: f32 = 20.;
+        const SUMMARY_HEIGHT: f32 = 16.;
         let min_list_height = if collapsed {
             0.
         } else {
@@ -1917,20 +2145,52 @@ impl TerminalWindow {
             .flex()
             .flex_col()
             .max_h(gpui_kit::relative(0.45))
-            .min_h(px(29. + min_list_height))
+            .min_h(px(1. + TOGGLE_HEIGHT + SUMMARY_HEIGHT + min_list_height))
             .child(
                 div()
                     .flex_none()
                     .flex()
                     .items_center()
-                    .pl_1()
-                    .h(px(28.))
-                    .child(
-                        Icon::new(IconName::MessageSquare)
-                            .size_3()
-                            .text_color(roles.accent),
-                    )
-                    .child(div().min_w_0().child(header)),
+                    .justify_between()
+                    .px_1()
+                    .h(px(TOGGLE_HEIGHT))
+                    .child(header)
+                    .when(!open, |row| {
+                        let checkout = checkout_id.to_owned();
+                        row.child(
+                            Button::new("changes-open-review")
+                                .xsmall()
+                                .compact()
+                                .icon(IconName::SquareArrowOutUpRight)
+                                .accessibility_label("Open review")
+                                .resting_tooltip("Open review")
+                                .disabled(self.review.output_busy())
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    if app.inspector_review_available(&checkout)
+                                        && !app.inspector_review_is_open(&checkout)
+                                        && !app.review.output_busy()
+                                        && app
+                                            .review
+                                            .notes
+                                            .get(&checkout)
+                                            .is_some_and(|notes| !notes.is_empty())
+                                    {
+                                        app.request_open_changes(&checkout, None, window, cx);
+                                    }
+                                })),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(INSET))
+                    .h(px(SUMMARY_HEIGHT))
+                    .line_height(px(SUMMARY_HEIGHT))
+                    .truncate()
+                    .text_xs()
+                    .text_color(roles.text_muted)
+                    .child(summary),
             );
         if !collapsed {
             let checkout = checkout_id.to_owned();
@@ -1963,7 +2223,11 @@ impl TerminalWindow {
                     .child(list),
             );
         }
-        Some(section.into_any_element())
+        let mut sections = vec![section.into_any_element()];
+        if open {
+            sections.push(self.changes_review_output(checkout_id, included, roles, cx));
+        }
+        sections
     }
 
     fn changes_body(
@@ -2049,12 +2313,12 @@ impl TerminalWindow {
         prepared: &PreparedTree<'_>,
         row: (&muster_core::files::FileEntry, usize),
         selected_path: Option<&str>,
-        of: (&Repo, &Checkout),
+        owner: Rc<(Repo, Checkout)>,
         weak: gpui_kit::WeakEntity<TerminalWindow>,
         roles: Roles,
     ) -> AnyElement {
         let (entry, depth) = row;
-        let (repo, checkout) = of;
+        let checkout = &owner.1;
         let path = entry.path.clone();
         let directory = entry.directory;
         let key = (checkout.id.clone(), path.clone());
@@ -2067,8 +2331,6 @@ impl TerminalWindow {
         } = status_of(prepared.statuses, &path);
         let (added, removed) = (additions, deletions);
         let selected = selected_path == Some(path.as_str());
-        let repo = repo.clone();
-        let checkout = checkout.clone();
         // A dotfile is quieted rather than recoloured: a colour of
         // its own would win over the one the row hands down.
         let quiet = entry.name.starts_with('.');
@@ -2140,6 +2402,10 @@ impl TerminalWindow {
                     (directory && !empty).then_some(open),
                     move |event, window, cx| {
                         let _ = weak.update(cx, |app, cx| {
+                            let (repo, checkout) = owner.as_ref();
+                            if app.navigation.active_checkout.as_ref() != Some(&checkout.id) {
+                                return;
+                            }
                             // Ctrl on Linux and Windows, cmd on
                             // macOS: the modifier that means "open
                             // this somewhere else". It is the row's
@@ -2179,9 +2445,6 @@ impl TerminalWindow {
                                     app.forget_subtree(&key);
                                 }
                             } else {
-                                app.files_panel
-                                    .selected_file
-                                    .insert(checkout.id.clone(), path.clone());
                                 app.request_document(
                                     repo.clone(),
                                     checkout.clone(),
@@ -2205,11 +2468,10 @@ impl TerminalWindow {
         prepared: &PreparedTree<'_>,
         row: &TreeRow<'_>,
         selected: Option<&str>,
-        of: (&Repo, &Checkout),
+        owner: &Rc<(Repo, Checkout)>,
         weak: gpui_kit::WeakEntity<TerminalWindow>,
         roles: Roles,
     ) -> AnyElement {
-        let (repo, checkout) = of;
         match row {
             TreeRow::Note {
                 path,
@@ -2221,13 +2483,18 @@ impl TerminalWindow {
                 message,
                 *depth,
                 px(prepared.widest),
-                (repo.clone(), checkout.clone()),
+                owner.clone(),
                 weak,
                 roles,
             ),
-            TreeRow::Entry { entry, depth, .. } => {
-                self.entry_row_element(prepared, (entry, *depth), selected, of, weak, roles)
-            }
+            TreeRow::Entry { entry, depth, .. } => self.entry_row_element(
+                prepared,
+                (entry, *depth),
+                selected,
+                owner.clone(),
+                weak,
+                roles,
+            ),
         }
     }
 
@@ -2235,7 +2502,7 @@ impl TerminalWindow {
         &self,
         prepared: &PreparedTree<'_>,
         top_row: usize,
-        of: (&Repo, &Checkout),
+        owner: &Rc<(Repo, Checkout)>,
         weak: gpui_kit::WeakEntity<TerminalWindow>,
         scroll: &gpui_kit::ScrollHandle,
         roles: Roles,
@@ -2244,7 +2511,7 @@ impl TerminalWindow {
         let selected = self
             .files_panel
             .selected_file
-            .get(&of.1.id)
+            .get(&owner.1.id)
             .map(String::as_str);
         div()
             .id("files-tree")
@@ -2260,7 +2527,7 @@ impl TerminalWindow {
                     prepared,
                     &prepared.rows[index],
                     selected,
-                    of,
+                    owner,
                     weak.clone(),
                     roles,
                 )
@@ -2519,19 +2786,19 @@ impl TerminalWindow {
         // The stack is laid inside the tree's box and clipped by it, so what it may cover
         // is that box's height: the window's is taller, and a stack sized to it hides
         // more of the tree than it has room for.
-        let stacked = sticky_ancestors(
-            &prepared.rows,
-            top_row,
-            stack_room(scroll.bounds().size.height),
-        );
-        let list = self.files_tree_list(
-            &prepared,
-            top_row,
-            (&repo, &checkout),
-            weak.clone(),
-            &scroll,
-            roles,
-        );
+        let stacked = if self.files_panel.tree_sticky_scroll {
+            sticky_ancestors(
+                &prepared.rows,
+                top_row,
+                stack_room(scroll.bounds().size.height),
+            )
+        } else {
+            Vec::new()
+        };
+        // One snapshot per render, not a deep clone of every session and
+        // branch for each file's click handler.
+        let owner = Rc::new((repo, checkout));
+        let list = self.files_tree_list(&prepared, top_row, &owner, weak.clone(), &scroll, roles);
         let root = (checkout_id.clone(), String::new());
         let mut body = div().flex_1().min_h_0().flex().flex_col();
         // The stack is drawn over the rows it names rather than above them, which is
@@ -2540,15 +2807,15 @@ impl TerminalWindow {
         body = body.child(self.files_tree_section(
             list,
             &stacked,
-            &checkout.id,
+            &checkout_id,
             prepared.widest,
             weak,
             roles,
         ));
         body = body.children(self.root_state_children(
             &root,
-            &repo,
-            &checkout,
+            &owner.0,
+            &owner.1,
             &checkout_id,
             roles,
             cx,
@@ -2602,6 +2869,68 @@ mod tests {
             &entries,
             &("checkout".into(), "unread".into())
         ));
+    }
+
+    fn changed_file(path: &str) -> muster_core::navigation::ChangedFile {
+        muster_core::navigation::ChangedFile {
+            path: path.to_owned(),
+            old_path: None,
+            status: "M".into(),
+            additions: None,
+            deletions: None,
+        }
+    }
+
+    #[test]
+    fn change_rows_keep_git_order_and_disambiguate_repeated_names() {
+        let files = [
+            "lib.rs",
+            "crates/東京/app/src/main.rs",
+            "crates/東京/app/src/unique.rs",
+            "crates/東京/core/src/main.rs",
+            "crates/東京/core/src/lib.rs",
+            "README.md",
+        ]
+        .map(changed_file);
+        let rows = change_rows(&files);
+        let labels: Vec<_> = rows
+            .iter()
+            .map(|row| match *row {
+                ChangeRow::Directory(index) => (change_path(&files[index].path).0, None),
+                ChangeRow::File { index, context } => {
+                    let (directory, name) = change_path(&files[index].path);
+                    (name, context.map(|start| &directory[start..]))
+                }
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                ("/", None),
+                ("lib.rs", Some("/")),
+                ("crates/東京/app/src", None),
+                ("main.rs", Some("app/src")),
+                ("unique.rs", None),
+                ("crates/東京/core/src", None),
+                ("main.rs", Some("core/src")),
+                ("lib.rs", Some("crates/東京/core/src")),
+                ("/", None),
+                ("README.md", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn change_labels_keep_renames_exact_counts_and_unknowns() {
+        let mut file = changed_file("src/new.rs");
+        file.old_path = Some("src/old.rs".into());
+        assert_eq!(change_label(&file), "src/old.rs → src/new.rs");
+        file.additions = Some(u64::MAX);
+        file.deletions = Some(0);
+        assert_eq!(
+            change_label(&file),
+            "src/old.rs → src/new.rs  +18446744073709551615  −0"
+        );
     }
 
     #[test]

@@ -56,7 +56,12 @@ and tooltips. Closing a menu stops preparing its rows. On wide Macs the
 path starts near the work area, capped to leave room for long names.
 Focus mode brings it back beside Toggle panels. Commands and Settings
 stay on the right with at least 48 px of free drag space before them.
-Below 1140 px Commands keeps its icon, tooltip and shortcut.
+Below 1140 px Commands keeps its icon, tooltip and shortcut. In focus
+mode on macOS at 1140 px and above, the same panel control reads
+**Show panels** and shows ⌘/. Smaller windows keep its icon, accessible
+name and tooltip. Restoring panels preserves the split. If a focused
+inspector disappears over a diff or document, the workspace keeps the
+restore shortcut available without sending keys to a hidden terminal.
 
 Use the toolkit's semantic button variants consistently: default for ordinary
 actions, primary only for the commit action in a decision area, danger for
@@ -122,6 +127,14 @@ more the action shows its label; in narrower and stacked layouts it uses a
 named magnifier to keep room for files. Both buttons respect the
 same modal and editing exclusions as command shortcuts.
 
+Find files uses 26 px rows with the file icon, basename, parent directory
+and an available Git marker. Search and confirmation use the full path,
+not the shortened label. The highlighted result follows the keyboard even
+when a background notification redraws the dialog. A file becomes the
+tree selection only when the latest read succeeds in the active checkout.
+Cancel, an obsolete read and a failed open leave the previous selection
+alone; a successful retry updates it.
+
 The scrollable Workspaces header and the pinned Open directory footer
 open the same directory chooser. Where space permits, the toolbar and
 footer display the same key combinations as the shortcuts reference.
@@ -129,9 +142,12 @@ footer display the same key combinations as the shortcuts reference.
 Commands → Switch session… includes folded worktrees. Each search word
 must match the session, repository or branch, ignoring case. Full session
 names rank first, then whole tokens, prefixes and other matches, retaining
-workspace order within each group. The list shows the session,
-repository, checkout and Pi status at opening. The leading number distinguishes
-duplicate labels; confirmation uses stable IDs, not the number. Missing,
+workspace order within each group. A 26 px row separates the program
+icon, session, repository, checkout and Pi status at opening. The current
+session is distinct from the highlighted destination. An empty result
+offers Escape, not an invalid switch. The leading number distinguishes
+duplicates and stays fixed during filtering. Confirmation uses stable IDs,
+not the number. Missing,
 archived or removing checkouts and exited sessions are excluded. The target
 is checked before and after the ordinary unsaved-document decision. If
 the target closes while the prompt is up, Discard leaves the editor and
@@ -269,6 +285,21 @@ The rules it depends on, each pinned by a test:
 - **The window's size is kept while it is there, and reaches its file.**
   `the_window_keeps_the_size_it_was_left_at` and
   `the_window_keeps_its_size_in_its_own_file` in `app/src/app_tests.rs`.
+
+## Compact sidebar
+
+Workspaces groups 32 px repository headings and 26 px worktree and session
+rows. A repository keeps its disclosure, folder and actions visible even
+when folded. The path yields to the repository name first. Indentation
+separates repositories, worktrees and sessions. The active worktree name
+stays bold when its terminal or document owns the selection. The plus
+and label in **New terminal** line up with the sessions; the entire row
+remains clickable.
+
+The active, expanded worktree can show the last known file count beside
+the Git signs when status and line totals are available. A status error
+suppresses the count. Hover or keyboard focus replaces the summary with
+line totals. The close action keeps its own slot.
 
 ## The unfinished work in the sidebar
 
@@ -475,6 +506,13 @@ scroll on either axis, Page Up and Page Down overlap by one row, and Home
 and End reach the first and last rows. Source preserves multiline and
 long values that the preview abbreviates.
 
+The header shares the column layout with every visible record. At the
+default font size the rows are 26 px high. A complete column with 2–200
+rows can align numeric values to the right; padded identifiers like
+`001`, mixed or partial columns and uncertain formats stay left. Values
+are not reformatted. A comparison reports truncation even if the parser
+already applied the 5,000-record limit before comparison.
+
 **A change of a delimited file is read both ways too.** The diff already holds
 the whole text of both sides, so the two tables are parsed from what Git
 compared and never from the checkout a second time. The patch stays the reading
@@ -506,6 +544,11 @@ It is deliberately **not** `gpui::uniform_list`: that does not publish where it 
 scrolled to, and the folder stack drawn over the rows it names is exactly that number.
 `ScrollHandle::offset()` is.
 
+Settings → Interface → Sticky folder rows controls the folder overlay.
+The tree reads it at startup and after successful Apply. Turning it off
+keeps the same scroll position and row spacing. Cancel and failed saves
+do not change the overlay.
+
 Three rules the tree depends on, each pinned by a test:
 
 - Opening a folder opens it **inside** the tree that is already open. A listing arriving
@@ -521,17 +564,35 @@ outdated ones. The header counts saved notes and those included by the
 current outdated-note policy, not delivery confirmations. The active Files
 or Changes segment has a filled 24 px selection. Counts above 999 show
 as 999+ with the exact count in the tooltip. Changes rows keep the file
-icon, Git marker and available line counts on a single 26 px line. A stacked
+icon, Git marker and available line counts on a single 26 px line. When
+basenames repeat, a secondary label shows the differing directory suffix.
+The tooltip carries the full path, previous path for a rename and exact
+known totals, even when the row is narrow. A stacked
 column keeps at least 120 px for each panel, including when restoring a
 split in a smaller window. Collapse the list to give changed files more
 room. Reopening it scrolls the notes into view when the panel is short.
+
+The Changes footer offers Open review when the matching checkout has no
+open diff. With that diff open, Copy review is explicitly Markdown and
+leaves the default destination alone. The action is unavailable while busy
+or with no included notes. It completes only the included saved versions,
+not drafts or excluded notes. The diff toolbar still owns the destination
+menu and OpenCode recovery controls.
 Choosing a note opens the file's
 diff; it does not export or complete notes. The inline composer identifies
 unsaved text as a draft.
 
 ## The document pane
 
-The header names the active reading for Markdown, SVG and delimited files.
+The header pairs Preview and Source for Markdown and SVG, or Table and
+Source for delimited files. Unsaved edits disable the stale preview.
+The active control returns focus to its view. The filename takes priority
+over its directory; the tooltip retains the path. On narrow panes the
+controls wrap rather than covering the title or close action.
+
+Markdown uses a centered reading column up to 48 rem wide. A checkerboard
+behind SVG and raster artwork exposes transparent pixels. Only an SVG
+has editable source; a raster image does not offer that action.
 A table reports displayed records and columns; truncated reads also say how
 many records exist. Hovering a preview row highlights it across columns.
 Diff rows keep their change colors instead.
@@ -803,7 +864,14 @@ takes back that padding with `m_neg_3` so the card sits flush between diff lines
 
 Keyboard behavior is part of the composer contract: the platform modifier+Return
 saves by intercepting Return before the `Textarea`, plain Return inserts a newline,
-and Escape cancels. The shortcut is not currently shown in the card.
+and Escape cancels. The composer shows the shortcut, identifies new and
+edited drafts, and separates Save note and Cancel from saved-note actions.
+
+The comparison toolbar shows file count and only the line totals known
+for every displayed file. Previous and Next cycle through saved notes in
+loaded patches without replacing the line selection or opening unrelated
+files. They are disabled while composing. The comparison origin remains
+a searchable title-bar control, not a second selector in the toolbar.
 
 Both sides of a change are sides: a note opens on a line the diff **removed** as
 readily as on one it added, widens over removed lines, is washed over them, and is
@@ -978,9 +1046,10 @@ answer this, which is why the OS is asked.
 or Failed beside its name. Only Working spins. Blocked is a static warning,
 not a guess about the question or permission involved. Idle, unknown and
 unrelated foreground processes get no Pi badge. A folded worktree counts
-blocked Pi sessions in its accessible name and tooltip. It shows the count
-in the row only if the branch and Git controls still fit. Closing sessions
-and unavailable worktrees contribute nothing.
+blocked Pi sessions in its accessible name and tooltip. At narrower widths
+the row uses a question glyph with the count, then omits the badge if the
+branch and Git controls would no longer fit. Closing sessions and unavailable
+worktrees contribute nothing.
 
 **Pi is not a review destination.** Reviews can be copied or saved as Markdown
 or sent to OpenCode. Pi's sidebar status and worktree protection stay independent.
@@ -1119,6 +1188,21 @@ create directories or confirm that Git can use them. Invalid task names
 show an explanation instead of a path. While Git is creating the worktree,
 the inputs and Cancel are disabled.
 
+## Dialogs, menus and dismissible notices
+
+The create and removal dialogs identify the repository, branch and
+destination. Long descriptions and errors scroll independently of the
+footer. Confirmations focus Cancel first and keep the decision buttons
+visible. Terminal menus group rename, ordering, worktree moves and close.
+Destinations are collected when opening the menu, not on every sidebar
+frame. A command from the old menu cannot act on a moved or closing
+session. Moving the row does not change the shell's working directory.
+
+In-app notices keep a separate dismiss action for each message. Long
+text scrolls within its own notice. Pointer dismissal leaves terminal
+input alone; keyboard dismissal moves focus before removing the button.
+These are not native macOS notifications.
+
 ## The preferences panel
 
 `app/src/settings.rs` is the panel, and the shape it draws is
@@ -1140,6 +1224,8 @@ Three things about it are decisions rather than arrangement:
   Apply refuses, because that file is the only copy of somebody's preferences.
 
 **The preferences are in four sections, and the panel is a card with a sidebar.**
+The section heading stays in place as fields scroll. A bounded error area
+sits above the footer with the settings path, Reset, Cancel and Apply.
 Interface, Terminal, Editor and Review notes are the four sections, and the panel
 draws a sidebar of them on the left and the rows of the one on screen on the
 right: a card of a fixed size, where the sidebar does not change with the section

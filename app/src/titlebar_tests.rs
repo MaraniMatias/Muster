@@ -113,16 +113,31 @@ fn a_long_document_path_preserves_the_drag_strip_and_panel_toggle(cx: &mut TestA
             window.bounds_changed(cx);
             window.render_frame(cx);
             window.render_frame(cx);
-            let toggle = window.find("toggle-panels").bounds();
-            let item = window.find("item-crumb");
-            let drag = window.find("titlebar-drag-space").bounds();
-            let commands = window.find("titlebar-commands").bounds();
-            assert_eq!(item.label(), Some(path.as_str()));
-            assert!(toggle.right() <= window.find("repo-crumb").bounds().left());
-            assert!(item.bounds().right() <= drag.left());
-            assert!(drag.size.width >= px(48.) && drag.right() <= commands.left());
-            assert!(commands.right() <= window.find("settings").bounds().left());
-            assert!(window.find("settings").bounds().right() <= window.viewport_size().width);
+            for (expanded, label) in [(true, "Hide panels"), (false, "Show panels")] {
+                let toggle = window.find("toggle-panels");
+                let item = window.find("item-crumb");
+                let drag = window.find("titlebar-drag-space").bounds();
+                let commands = window.find("titlebar-commands").bounds();
+                assert_eq!(toggle.expanded(), Some(expanded));
+                assert_eq!(toggle.label(), Some(label));
+                let hint = window.try_find("titlebar-panels-hint");
+                assert_eq!(
+                    hint.is_some(),
+                    cfg!(target_os = "macos") && !expanded && width >= 1140.
+                );
+                if let Some(hint) = hint {
+                    assert!(hint.visible() && hint.bounds().right() <= toggle.bounds().right());
+                }
+                assert_eq!(toggle.bounds().size.height, px(24.));
+                assert_eq!(item.label(), Some(path.as_str()));
+                assert!(toggle.bounds().right() <= window.find("repo-crumb").bounds().left());
+                assert!(item.bounds().right() <= drag.left());
+                assert!(drag.size.width >= px(48.) && drag.right() <= commands.left());
+                assert!(commands.right() <= window.find("settings").bounds().left());
+                assert!(window.find("settings").bounds().right() <= window.viewport_size().width);
+                window.click("toggle-panels", cx);
+                window.render_frame(cx);
+            }
         })
         .unwrap();
     }
@@ -759,6 +774,121 @@ fn a_long_name_gives_up_segments_and_keeps_saying_what_it_names(cx: &mut TestApp
     })
     .unwrap();
     close(&fixture, cx);
+}
+
+const PANELS_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-/"
+} else {
+    "ctrl-/"
+};
+
+#[gpui_kit::test]
+async fn focus_mode_keeps_the_pty_and_restores_the_stacked_split(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    let terminal = fixture
+        .view
+        .read_with(cx, |app, _| app.terminal().unwrap().clone());
+    let session = terminal.read_with(cx, |view, _| Arc::clone(view.session()));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.click("inspector-layout", cx);
+        window.render_frame(cx);
+        let sidebar = window.find("navigation-panel").bounds();
+        let inspector = window.find("inspector-panel").bounds();
+        assert_eq!(sidebar.bottom(), inspector.top());
+        let body = window.find("muster-terminal").bounds();
+        let (columns, rows) = terminal.read(cx).applied_size();
+
+        window.press(PANELS_KEY, cx);
+        window.render_frame(cx);
+        let focused = window.find("muster-terminal").bounds();
+        assert_eq!(focused.top(), px(HEADER_HEIGHT));
+        assert_eq!(focused.size.width, window.viewport_size().width);
+        assert_eq!(focused.size.height, body.size.height);
+        let grid = terminal.read(cx).applied_size();
+        assert!(grid.0 > columns);
+        assert_eq!(grid.1, rows);
+        assert!(terminal.read(cx).focus_handle(cx).is_focused(window));
+        window.press("q", cx);
+
+        window.click("toggle-panels", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("navigation-panel").bounds(), sidebar);
+        assert_eq!(window.find("inspector-panel").bounds(), inspector);
+        assert_eq!(window.find("muster-terminal").bounds(), body);
+        assert_eq!(terminal.read(cx).applied_size(), (columns, rows));
+        let active = fixture.view.read(cx).terminal().unwrap();
+        assert_eq!(active.entity_id(), terminal.entity_id());
+        assert!(Arc::ptr_eq(active.read(cx).session(), &session));
+        assert!(active.read(cx).focus_handle(cx).is_focused(window));
+        window.press("z", cx);
+    })
+    .unwrap();
+    // The fixture's unsubmitted input is echoed by the PTY, not by the view.
+    let echo_row = || {
+        session.snapshot().rows.iter().position(|row| {
+            row.cells
+                .iter()
+                .map(|cell| cell.c)
+                .take_while(|&c| c != ' ')
+                .eq(['q', 'z'])
+        })
+    };
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        session.applied_size() == terminal.read(cx).applied_size() && echo_row().is_some()
+    })
+    .await;
+    // Hit the same two cells from the restored grid's origin, not the
+    // full-width canvas that was on screen when the first key was typed.
+    cx.update_window(fixture.handle, |_, window, cx| {
+        let bounds = window.find("muster-terminal").bounds();
+        let view = terminal.read(cx);
+        let (columns, rows) = view.applied_size();
+        let width = bounds.size.width / f32::from(columns);
+        let height = (view.drawn_bottom().unwrap() - bounds.top()) / f32::from(rows);
+        let y = bounds.top() + height * (echo_row().unwrap() as f32 + 0.6);
+        let cell = |column: f32| gpui_kit::point(bounds.left() + width * column, y);
+        window.drag(cell(0.7), cell(1.7), cx);
+        assert_eq!(session.selection_text().as_deref(), Some("qz"));
+    })
+    .unwrap();
+    dispose(&fixture, cx);
+}
+
+#[gpui_kit::test]
+fn hiding_a_focused_inspector_keeps_the_restore_shortcut_over_a_diff(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            app.diff_pane.open_diff = Some((fixture.checkout.clone(), None));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let inspector = fixture.view.read(cx).frame.files_panel_focus.clone();
+        inspector.focus(window, cx);
+        window.render_frame(cx);
+        assert!(inspector.is_focused(window));
+        window.press(PANELS_KEY, cx);
+        window.render_frame(cx);
+        assert!(window.try_find("inspector-panel").is_none());
+        assert!(fixture
+            .view
+            .read(cx)
+            .frame
+            .workspace_focus
+            .is_focused(window));
+        window.press(PANELS_KEY, cx);
+        assert!(window.find("inspector-panel").visible());
+        let app = fixture.view.read(cx);
+        assert!(app.diff_pane.open_diff.is_some());
+        assert!(!app
+            .terminal()
+            .unwrap()
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window));
+    })
+    .unwrap();
+    dispose(&fixture, cx);
 }
 
 /// Hiding the panels is not a reason to take the keyboard off what is being read.

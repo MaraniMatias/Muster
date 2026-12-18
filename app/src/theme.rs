@@ -1489,6 +1489,25 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn sidebar_status_words_stay_legible_on_the_selected_row(cx: &mut TestAppContext) {
+        let roles = dark(cx);
+        for ink in [
+            roles.status.success,
+            roles.status.warning,
+            roles.status.danger_text,
+        ] {
+            for surface in [
+                roles.surface,
+                roles.hover,
+                roles.selected,
+                gpui_kit::rgb(0x353a47).into(),
+            ] {
+                assert!(contrast(ink, surface) >= 4.5, "{ink:?} on {surface:?}");
+            }
+        }
+    }
+
+    #[gpui_kit::test]
     fn selection_wins_over_hover(cx: &mut TestAppContext) {
         let roles = dark(cx);
         assert_eq!(roles.row_rest(false), roles.surface);

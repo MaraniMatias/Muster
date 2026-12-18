@@ -13,22 +13,24 @@
 
 use std::path::PathBuf;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
-    dialog::{Dialog, DialogContent, DialogFooter},
+    dialog::{Dialog, DialogFooter},
     input::{Input, InputState},
-    Disableable, Sizable,
+    Disableable, Icon,
 };
 use gpui_kit::{
-    div, prelude::FluentBuilder, px, AnyElement, Context, Entity, InteractiveElement, IntoElement,
-    ParentElement, StatefulInteractiveElement, Styled, Subscription, TestSupportExt,
+    div, prelude::FluentBuilder, px, relative, AnyElement, Context, Entity, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
+    Subscription, TestSupportExt,
 };
 use muster_core::navigation::WorktreeRemovalInfo;
-use muster_core::workspace::RepoKind;
+use muster_core::workspace::{Repo, RepoKind};
 
-use crate::app::TerminalWindow;
-use crate::theme::Roles;
+use crate::app::{TerminalWindow, MONO_FONT_FAMILY};
+use crate::theme::{compact, Roles};
 use crate::tooltip::RestingTooltip;
 
 /// The one worktree this window is removing, if it is removing one.
@@ -127,7 +129,109 @@ pub(crate) fn close_worktree_dialog(app: &mut TerminalWindow, cx: &mut Context<T
     cx.notify();
 }
 
-/// The draft this window is creating, drawn as the conversation it is.
+fn repository_identity(repo: &Repo, roles: Roles) -> impl IntoElement + use<> {
+    let name = escape_git_path(&repo.name);
+    let root = escape_git_path(&repo.root);
+    let tooltip = match repo
+        .checkouts
+        .iter()
+        .find(|item| item.is_primary)
+        .and_then(|item| item.branch.as_deref())
+    {
+        Some(branch) => format!("{name} · Primary branch: {branch}"),
+        None => name.clone(),
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .min_w_0()
+        .child(
+            Icon::new(IconName::Folder)
+                .size(px(compact::ICON))
+                .text_color(roles.accent),
+        )
+        .child(
+            div()
+                .id("worktree-repo")
+                .test_support()
+                .max_w(relative(0.45))
+                .min_w_0()
+                .truncate()
+                .text_size(px(compact::ROW_TEXT_PX))
+                .font_weight(FontWeight::SEMIBOLD)
+                .aria_label(name.clone())
+                .child(name)
+                .resting_tooltip(tooltip),
+        )
+        .child(
+            div()
+                .id("worktree-root")
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_ellipsis_start()
+                .text_xs()
+                .text_color(roles.text_muted)
+                .aria_label(root.clone())
+                .child(root.clone())
+                .resting_tooltip(root),
+        )
+}
+
+fn worktree_path(id: &'static str, path: &str) -> impl IntoElement + use<> {
+    let label = escape_git_path(path);
+    div()
+        .id(id)
+        .test_support()
+        .min_w_0()
+        .truncate()
+        .text_ellipsis_start()
+        .font_family(MONO_FONT_FAMILY)
+        .text_xs()
+        .aria_label(label.clone())
+        .child(label.clone())
+        .resting_tooltip(label)
+}
+
+// Dialog scrolls its children, not its footer. Keep failures in sight even
+// after scrolling through a long removal preview, without displacing actions.
+fn worktree_footer(
+    roles: Roles,
+    error: Option<&str>,
+    status: Option<&'static str>,
+    actions: DialogFooter,
+) -> impl IntoElement + use<> {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .border_t_1()
+        .border_color(roles.border)
+        .pt_3()
+        .when_some(error, |footer, error| {
+            footer.child(
+                div()
+                    .id("worktree-error")
+                    .test_support()
+                    .role(gpui_kit::Role::Alert)
+                    .flex_none()
+                    .min_w_0()
+                    .max_h(px(64.))
+                    .overflow_y_scroll()
+                    .text_xs()
+                    .text_color(roles.status.danger_text)
+                    .aria_label(error.to_owned())
+                    .child(error.to_owned()),
+            )
+        })
+        .when_some(status, |footer, status| {
+            footer.child(div().text_xs().text_color(roles.text_muted).child(status))
+        })
+        .child(actions)
+}
+
 impl TerminalWindow {
     pub(crate) fn worktree_dialog(
         &self,
@@ -140,32 +244,46 @@ impl TerminalWindow {
             .location
             .as_deref()
             .map(|location| muster_core::navigation::worktree_destination(location, &task_name));
-        let ready = matches!(destination, Some(Ok(_)))
-            && !draft.busy
-            && !draft.loading_defaults
-            && !draft.branch.read(cx).value().trim().is_empty()
-            && !draft.base.read(cx).value().trim().is_empty();
-        // The content builder is called again on every repaint, so it holds the
-        // three input entities and builds the fields itself rather than closing
-        // over elements it would have to hand out twice.
-        let task = draft.task.clone();
-        let branch = draft.branch.clone();
-        let base = draft.base.clone();
-        let busy = draft.busy;
-        let error = draft.error.clone();
-        let loading_defaults = draft.loading_defaults;
-        let context = self
+        let repo = self
             .navigation
             .repos
             .iter()
-            .find(|repo| repo.id == draft.repo_id)
-            .map(|repo| {
-                let root = repo.checkouts.iter().find(|checkout| checkout.is_primary);
-                let context = root
-                    .map(|checkout| checkout.branch.as_deref().unwrap_or(&checkout.path))
-                    .unwrap_or(&repo.root);
-                format!("{context} · {}", repo.name)
-            });
+            .find(|repo| repo.id == draft.repo_id);
+        let busy = draft.busy;
+        let ready = repo.is_some()
+            && matches!(destination, Some(Ok(_)))
+            && !busy
+            && !draft.loading_defaults
+            && !draft.branch.read(cx).value().trim().is_empty()
+            && !draft.base.read(cx).value().trim().is_empty();
+        let field =
+            |id: &'static str, label: &'static str, state: &Entity<InputState>, branch: bool| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(compact::ROW_TEXT_PX))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(label),
+                    )
+                    .child(
+                        Input::new(state)
+                            .id(id)
+                            .disabled(busy)
+                            .bg(roles.surface_base)
+                            .aria_label(label)
+                            .when(branch, |input| {
+                                input.prefix(
+                                    Icon::new(IconName::GitBranch)
+                                        .size(px(compact::ICON))
+                                        .text_color(roles.text_muted),
+                                )
+                            })
+                            .w_full(),
+                    )
+            };
         let cancel_button = cx.weak_entity();
         let cancel_dialog = cx.weak_entity();
         let submit_button = cx.weak_entity();
@@ -173,103 +291,64 @@ impl TerminalWindow {
             .bg(roles.surface_raised)
             .border_color(roles.border_strong)
             .width(px(496.))
+            .centered()
             .title("Create worktree")
-            .content(move |content: DialogContent, _, _| {
-                let content = content.when_some(context.clone(), |content, context| {
-                    content.child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(roles.text_muted)
-                            .child(context),
-                    )
-                });
-                if loading_defaults {
-                    return content.child(
-                        div()
-                            .py_4()
-                            .text_size(px(12.))
-                            .child("Checking Git worktree…"),
-                    );
-                }
-                let mut content = content
-                    .child(div().text_size(px(12.)).child("Task name"))
-                    .child(
-                        Input::new(&task)
-                            .disabled(busy)
-                            .small()
-                            .bg(roles.surface_base)
-                            .aria_label("Task name")
-                            .w_full(),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(roles.text_muted)
-                            .child("The task name determines the folder, not the branch."),
-                    )
-                    .child(div().mt_3().text_size(px(12.)).child("New branch"))
-                    .child(
-                        Input::new(&branch)
-                            .disabled(busy)
-                            .small()
-                            .bg(roles.surface_base)
-                            .aria_label("New branch")
-                            .w_full(),
-                    )
-                    .child(
-                        div()
-                            .mt_3()
-                            .text_size(px(12.))
-                            .child("Starting from branch"),
-                    )
-                    .child(
-                        Input::new(&base)
-                            .disabled(busy)
-                            .small()
-                            .bg(roles.surface_base)
-                            .aria_label("Starting from branch")
-                            .w_full(),
-                    );
-                if let Some(preview) = &destination {
-                    let (label, color) = match preview {
-                        Ok(path) => (escape_git_path(&path.to_string_lossy()), roles.text),
-                        Err(reason) => (reason.clone(), roles.status.warning),
-                    };
-                    content = content.child(
-                        div()
-                            .mt_2()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(roles.text_muted)
-                                    .child("New directory"),
-                            )
-                            .child(
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .min_w_0()
+                    .when_some(repo, |body, repo| {
+                        body.child(repository_identity(repo, roles))
+                    })
+                    .child(field("worktree-task", "Task name", &draft.task, false))
+                    .child(field("worktree-branch", "New branch", &draft.branch, true))
+                    .child(field(
+                        "worktree-base",
+                        "Starting from branch",
+                        &draft.base,
+                        true,
+                    ))
+                    .when_some(destination, |body, preview| {
+                        let directory = div().flex().flex_col().gap_1().min_w_0().child(
+                            div()
+                                .text_xs()
+                                .text_color(roles.text_muted)
+                                .child("New directory"),
+                        );
+                        body.child(match preview {
+                            Ok(path) => {
+                                directory
+                                    .child(worktree_path(
+                                        "worktree-destination",
+                                        &path.to_string_lossy(),
+                                    ))
+                                    .child(div().text_xs().text_color(roles.text_muted).child(
+                                        "The task name determines the folder, not the branch.",
+                                    ))
+                            }
+                            Err(reason) => directory.child(
                                 div()
                                     .id("worktree-destination")
                                     .test_support()
-                                    .text_size(px(12.))
-                                    .text_color(color)
-                                    .truncate()
-                                    .aria_label(label.clone())
-                                    .child(label.clone())
-                                    .resting_tooltip(label),
+                                    .role(gpui_kit::Role::Alert)
+                                    .text_xs()
+                                    .text_color(roles.status.warning)
+                                    .aria_label(reason.clone())
+                                    .child(reason),
                             ),
-                    );
-                }
-                if let Some(error) = error.clone() {
-                    content = content.child(
-                        div()
-                            .mt_2()
-                            .text_size(px(12.))
-                            .text_color(roles.status.danger_text)
-                            .child(error),
-                    );
-                }
-                content
-            })
-            .footer(
+                        })
+                    }),
+            )
+            .footer(worktree_footer(
+                roles,
+                draft.error.as_deref().or_else(|| {
+                    repo.is_none()
+                        .then_some("This repository is no longer available.")
+                }),
+                draft.loading_defaults.then_some("Checking Git defaults…"),
                 DialogFooter::new()
                     .child(
                         Button::new("worktree-cancel")
@@ -296,7 +375,7 @@ impl TerminalWindow {
                                     .update(cx, |app, cx| app.submit_worktree(window, cx));
                             }),
                     ),
-            )
+            ))
             .on_cancel(move |_, _, cx| {
                 let _ = cancel_dialog.update(cx, |app, cx| {
                     close_worktree_dialog(app, cx);
@@ -315,34 +394,28 @@ impl TerminalWindow {
         let roles = Roles::of(cx);
         let id = draft.checkout_id.clone();
         let request_id = draft.request_id;
-        let info = draft.info.clone();
+        let info = draft.info.as_ref();
         let loading = draft.loading;
         let busy = draft.busy;
         let dirty_confirmed = draft.dirty_confirmed;
         let unmerged_confirmed = draft.unmerged_confirmed;
         let delete_branch = draft.delete_branch;
-        let error = draft.error.clone();
         let checkout = self.navigation.checkout(&id);
         let repo = self
             .navigation
             .repos
             .iter()
             .find(|repo| repo.id == draft.repo_id);
-        let branch = info
-            .as_ref()
-            .and_then(|info| info.branch.as_deref())
-            .or_else(|| checkout.and_then(|checkout| checkout.branch.as_deref()))
-            .unwrap_or("detached HEAD");
-        let label = format!(
-            "{} · {}",
-            branch,
-            repo.map_or("Git repository", |repo| repo.name.as_str())
-        );
+        // A fresh detached HEAD takes precedence over an older sidebar branch.
+        let branch = match info {
+            Some(info) => info.branch.as_deref(),
+            None => checkout.and_then(|checkout| checkout.branch.as_deref()),
+        }
+        .unwrap_or("detached HEAD");
         let path = info
-            .as_ref()
-            .map(|info| info.path.clone())
-            .or_else(|| checkout.map(|checkout| checkout.canonical_path.clone()))
-            .unwrap_or_else(|| id.clone());
+            .map(|info| info.path.as_str())
+            .or_else(|| checkout.map(|checkout| checkout.canonical_path.as_str()))
+            .unwrap_or(&id);
         let valid_checkout = repo.is_some_and(|repo| repo.kind == RepoKind::Git)
             && checkout.is_some_and(|checkout| {
                 !checkout.is_primary
@@ -381,7 +454,7 @@ impl TerminalWindow {
             && !busy
             && valid_checkout
             && !has_terminal
-            && info.as_ref().is_some_and(|info| {
+            && info.is_some_and(|info| {
                 (info.dirty_files.is_empty() || dirty_confirmed)
                     && (info.branch.is_some() || info.unmerged_commits == 0 || unmerged_confirmed)
             });
@@ -398,43 +471,53 @@ impl TerminalWindow {
             .bg(roles.surface_raised)
             .border_color(roles.border_strong)
             .width(px(520.))
+            .centered()
             .title("Archive or delete worktree")
-            .content(move |mut content: DialogContent, _, _| {
-                content = content
+            .child({
+                let mut content = div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .gap_2()
+                    .when_some(repo, |body, repo| body.child(repository_identity(repo, roles)))
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .child("Archive hides this worktree, keeps every file and branch, and does not run Git. Delete removes this selected worktree directory and its Git registration."),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .child(Icon::new(IconName::GitBranch).size(px(compact::ICON)).text_color(roles.text_muted))
+                            .child(
+                                div()
+                                    .id("worktree-removal-branch")
+                                    .test_support()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_ellipsis_middle()
+                                    .text_size(px(compact::ROW_TEXT_PX))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .aria_label(branch.to_owned())
+                                    .child(branch.to_owned())
+                                    .resting_tooltip(branch.to_owned()),
+                            ),
                     )
+                    .child(worktree_path("worktree-removal-path", path))
                     .child(
                         div()
-                            .mt_2()
-                            .text_size(px(11.))
-                            .text_color(roles.text_muted)
-                            .child(format!("{label} · {}", escape_git_path(&path))),
+                            .text_xs()
+                            .child("Archive hides this worktree, keeps every file and branch, and does not run Git. Delete removes this worktree directory and its Git registration."),
                     );
-                if loading {
-                    content = content.child(
-                        div()
-                            .mt_3()
-                            .text_size(px(12.))
-                            .text_color(roles.text_muted)
-                            .child("Checking Git worktree…"),
-                    );
-                }
-                if let Some(info) = info.clone() {
+                if let Some(info) = info {
                     if info.dirty_files.is_empty() {
                         content = content.child(
                             div()
-                                .mt_3()
-                                .text_size(px(12.))
+                                .text_xs()
                                 .text_color(roles.text_muted)
                                 .child("No uncommitted files."),
                         );
                     } else {
-                        let toggle_dirty = toggle_dirty.clone();
                         let mut preview = div()
-                            .mt_3()
                             .p_2()
                             .bg(roles.surface_inset)
                             .text_size(px(12.))
@@ -444,11 +527,16 @@ impl TerminalWindow {
                                 if info.dirty_files.len() == 1 { "" } else { "s" }
                             ));
                         for file in info.dirty_files.iter().take(8) {
+                            let path = escape_git_path(file);
                             preview = preview.child(
                                 div()
-                                    .text_size(px(11.))
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_ellipsis_middle()
+                                    .text_xs()
                                     .text_color(roles.text_muted)
-                                    .child(escape_git_path(file)),
+                                    .child(path.clone())
+                                    .resting_tooltip(path),
                             );
                         }
                         if info.dirty_files.len() > 8 {
@@ -459,8 +547,6 @@ impl TerminalWindow {
                                     .child(format!("and {} more…", info.dirty_files.len() - 8)),
                             );
                         }
-                        let open_shell = open_shell.clone();
-                        let shell_checkout_id = shell_checkout_id.clone();
                         content = content
                             .child(preview)
                             .child(Button::new("worktree-commit-shell")
@@ -476,6 +562,7 @@ impl TerminalWindow {
                                 }))
                             .child(
                                 Checkbox::new("worktree-confirm-dirty")
+                                    .disabled(busy)
                                     .checked(dirty_confirmed)
                                     .label("I understand uncommitted files may be lost; delete anyway.")
                                     .on_change(move |checked, _, cx| {
@@ -498,8 +585,7 @@ impl TerminalWindow {
                             div()
                                 .id("worktree-submodules")
                                 .test_support()
-                                .mt_2()
-                                .text_size(px(12.))
+                                .text_xs()
                                 .text_color(roles.text_muted)
                                 .child(note),
                         );
@@ -522,16 +608,15 @@ impl TerminalWindow {
                         };
                         content = content.child(
                             div()
-                                .mt_2()
                                 .p_2()
                                 .bg(roles.surface_inset)
                                 .text_size(px(12.))
                                 .child(warning),
                         );
                         if info.branch.is_none() {
-                            let toggle_unmerged = toggle_unmerged.clone();
                             content = content.child(
                                 Checkbox::new("worktree-confirm-unmerged")
+                                    .disabled(busy)
                                     .checked(unmerged_confirmed)
                                     .label("I understand these detached commits may be lost; delete anyway.")
                                     .on_change(move |checked, _, cx| {
@@ -551,9 +636,9 @@ impl TerminalWindow {
                         }
                     }
                     if let Some(branch) = info.branch.as_deref() {
-                        let toggle_branch = toggle_branch.clone();
                         content = content.child(
                             Checkbox::new("worktree-delete-branch")
+                                .disabled(busy)
                                 .checked(delete_branch)
                                 .label(format!(
                                     "Delete local branch {}{}",
@@ -587,8 +672,7 @@ impl TerminalWindow {
                 }
                 if has_terminal {
                     let mut sessions = div()
-                        .mt_2()
-                        .text_size(px(12.))
+                        .text_xs()
                         .text_color(roles.status.warning)
                         .child("Close these terminal sessions before archiving or deleting:");
                     for name in &session_names {
@@ -609,18 +693,16 @@ impl TerminalWindow {
                     }
                     content = content.child(pending);
                 }
-                if let Some(error) = error.clone() {
-                    content = content.child(
-                        div()
-                            .mt_2()
-                            .text_size(px(12.))
-                            .text_color(roles.status.danger_text)
-                            .child(error),
-                    );
-                }
                 content
             })
-            .footer(
+            .footer(worktree_footer(
+                roles,
+                draft.error.as_deref(),
+                if busy {
+                    Some("Worktree operation in progress…")
+                } else {
+                    loading.then_some("Checking Git worktree…")
+                },
                 DialogFooter::new()
                     // The destructive action stands on its own at the far end of
                     // the footer: it is the one button here that cannot be taken
@@ -632,7 +714,7 @@ impl TerminalWindow {
                             // it is a button like the two beside it, and the
                             // one that cannot be taken back.
                             .outline()
-                            .label(if busy { "Deleting…" } else { "Delete worktree" })
+                            .label("Delete worktree")
                             .disabled(!can_delete)
                             .on_click(move |_, window, cx| {
                                 let _ = delete.update(cx, |app, cx| {
@@ -653,13 +735,13 @@ impl TerminalWindow {
                     )
                     .child(
                         Button::new("worktree-archive")
-                            .label(if busy { "Archiving…" } else { "Archive" })
+                            .label("Archive")
                             .disabled(!can_archive)
                             .on_click(move |_, _, cx| {
                                 let _ = archive.update(cx, |app, cx| app.submit_worktree_archive(cx));
                             }),
                     ),
-            )
+            ))
             .on_cancel(move |_, _, cx| {
                 let _ = close_for_escape.update(cx, close_worktree_dialog);
                 false

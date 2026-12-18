@@ -1,6 +1,7 @@
 //! The file picker's catalog is local to one dialog and one checkout.
 
 use std::{
+    cell::Cell,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -9,10 +10,11 @@ use std::{
     },
 };
 
-use gpui_kit::component::command::{Command, CommandItem, CommandState};
+use gpui_kit::component::command::{Command, CommandState};
 use gpui_kit::{
-    div, AppContext, Context, InteractiveElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Task, TestSupportExt, Window,
+    div, prelude::FluentBuilder, px, relative, AppContext, Context, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Task,
+    TestSupportExt, Window,
 };
 use muster_core::{
     files::{quick_find, QuickFindResults, QuickFindSnapshot, MAX_QUICK_FIND_RESULTS},
@@ -20,7 +22,10 @@ use muster_core::{
 };
 
 use super::{dismiss, open_search_dialog, TerminalWindow};
-use crate::theme::Roles;
+use crate::theme::{
+    compact::{CONTROL_RADIUS, ICON, INSET, ROW_TEXT_PX},
+    Roles,
+};
 
 pub(super) struct Scan {
     cancelled: Arc<AtomicBool>,
@@ -125,12 +130,14 @@ pub(super) fn open(
     let view = cx.weak_entity();
     let render_source = source.clone();
     let render_search = search.clone();
+    // Re-rendering the open dialog must not reset the painted selection.
+    let selected = Rc::new(Cell::new(0));
     open_search_dialog(
         app,
         window,
         cx,
         command.clone(),
-        "Find files",
+        |dialog, cx| super::compact_dialog(dialog, cx, "Find files"),
         move |command, _, cx| {
             let query = command.read(cx).query(cx);
             let search = render_search.read(cx);
@@ -155,15 +162,83 @@ pub(super) fn open(
             let view = view.clone();
             let source = render_source.clone();
             let limited = results.limited;
-            let items = results
-                .paths
-                .iter()
-                .map(|path| CommandItem::new().label(path.clone()));
+            let selected = selected.clone();
+            selected.set(
+                command
+                    .read(cx)
+                    .selected_index()
+                    .map_or(0, |index| index.row),
+            );
+            let owner = view.upgrade();
+            let statuses = owner.as_ref().and_then(|view| {
+                let panel = &view.read(cx).files_panel;
+                panel
+                    .status_index
+                    .get(&source.checkout)
+                    .filter(|_| !panel.git_status_errors.contains_key(&source.checkout))
+            });
+            let items = results.paths.iter().enumerate().map(|(index, path)| {
+                let selected = selected.clone();
+                let marker = statuses
+                    .and_then(|statuses| statuses.get(path))
+                    .map_or("", |status| status.marker);
+                let path = SharedString::from(path.clone());
+                super::compact_result(path.clone(), move |cx| {
+                    let roles = Roles::of(cx);
+                    let (parent, name) = path.rsplit_once('/').unwrap_or(("/", path.as_str()));
+                    div()
+                        .id(format!("quick-file-{index}"))
+                        .test_support()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(INSET))
+                        .px(px(INSET))
+                        .rounded(px(CONTROL_RADIUS))
+                        .when(selected.get() == index, |row| row.bg(roles.selected))
+                        .child(crate::file_icons::element(
+                            format!("quick-icon-{index}"),
+                            name,
+                            false,
+                            px(ICON),
+                            &roles,
+                        ))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .max_w(relative(0.43))
+                                .truncate()
+                                .text_size(px(ROW_TEXT_PX))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(roles.text)
+                                .child(name.to_owned()),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(roles.text_muted)
+                                .child(parent.to_owned()),
+                        )
+                        .when(!marker.is_empty(), |row| {
+                            row.child(crate::inspector::status_chip(
+                                &format!("quick-{index}"),
+                                marker,
+                                roles,
+                            ))
+                        })
+                        .into_any_element()
+                })
+            });
             let picker = Command::new(command)
+                .aria_label("Find files")
                 .placeholder("Search file names or paths…")
                 .bordered(false)
                 .filterable(false)
                 .items(items)
+                .on_select(move |index, _, _| selected.set(index.row))
                 .empty(move |_, _, cx| {
                     div()
                         .id("quick-find-empty")

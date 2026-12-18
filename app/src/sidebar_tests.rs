@@ -578,6 +578,17 @@ fn the_repository_heading_left_aligns_its_name_and_path(cx: &mut TestAppContext)
         let content = window.find(format!("heading-content-{repo}")).bounds();
         let name = window.find(format!("repo-name-{repo}")).bounds();
         let path = window.find(format!("repo-path-{repo}")).bounds();
+        let folder = window.find(format!("repo-glyph-{repo}")).bounds();
+        let disclosure = window.find(format!("repo-disclosure-{repo}")).bounds();
+        assert!(disclosure.right() <= folder.left() && folder.right() <= content.left());
+        assert_eq!(
+            window
+                .find(format!("fold-repo-{repo}"))
+                .bounds()
+                .size
+                .height,
+            px(32.)
+        );
         assert!(
             path.size.width > px(0.),
             "the fixture's repository has no path"
@@ -616,7 +627,7 @@ fn the_repository_heading_shares_one_baseline(cx: &mut TestAppContext) {
             - px(baseline_from_bottom(
                 window,
                 HEADING_NAME_SIZE,
-                gpui_kit::FontWeight::MEDIUM,
+                gpui_kit::FontWeight::SEMIBOLD,
             ));
         let path_baseline = path.bottom()
             - px(baseline_from_bottom(
@@ -1496,6 +1507,54 @@ async fn diff_refresh_is_immediate_coalesced_and_skips_plain_folders(cx: &mut Te
 }
 
 #[gpui_kit::test]
+fn a_file_count_yields_to_line_totals_without_moving_the_branch(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    let id = fixture.checkout.clone();
+    fixture.view.update(cx, |app, cx| {
+        app.files_panel
+            .git_status
+            .insert(id.clone(), status_of(&[("a.rs", "M"), ("b.rs", "A")]));
+        app.files_panel.diff_totals.insert(
+            id.clone(),
+            DiffTotals {
+                additions: 15,
+                deletions: 3,
+            },
+        );
+        cx.notify();
+    });
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        let count = format!("change-count-{id}");
+        let branch = format!("checkout-name-{id}");
+        let name = window.find(branch.clone()).bounds();
+        assert!(window.find(count.clone()).bounds().size.width > px(0.));
+        pointer_move(window, name.center(), None, cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(branch).bounds().origin, name.origin);
+        assert_eq!(window.find(count.clone()).bounds().size.width, px(0.));
+        assert!(
+            window
+                .find(format!("diff-figures-{id}"))
+                .bounds()
+                .size
+                .width
+                > px(0.)
+        );
+        fixture.view.update(cx, |app, cx| {
+            app.files_panel
+                .git_status_errors
+                .insert(id.clone(), "unavailable".into());
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.try_find(count).is_none());
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
 async fn hovering_a_checkout_opens_its_line_counts(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
     std::fs::write(fixture.root.join("changed"), "one\ntwo\n").unwrap();
@@ -1528,7 +1587,7 @@ async fn hovering_a_checkout_opens_its_line_counts(cx: &mut TestAppContext) {
         window.render_frame(cx);
     })
     .unwrap();
-    // At rest the row says `+2` in the width it has always reserved.
+    // At rest the addition mark remains visible even if status arrived first.
     assert_eq!(
         width(cx, &format!("diff-figures-{}", fixture.checkout)),
         Some(0.),
@@ -1814,7 +1873,7 @@ fn figures_right_of(window: &mut Window, checkout: &str) -> f32 {
 }
 
 #[gpui_kit::test]
-fn the_row_that_adds_a_terminal_is_centred_across_the_panel(cx: &mut TestAppContext) {
+fn the_new_terminal_action_spans_the_panel_and_aligns_with_sessions(cx: &mut TestAppContext) {
     let fixture = open(cx);
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
@@ -1834,6 +1893,21 @@ fn the_row_that_adds_a_terminal_is_centred_across_the_panel(cx: &mut TestAppCont
             "the row is {}px narrower than the panel's rows",
             terminal.right().as_f32() - row.right().as_f32()
         );
+        let label = window
+            .find(format!("new-terminal-label-{}", fixture.checkout))
+            .bounds();
+        let session = window
+            .find(format!("session-name-{}", fixture.sessions[0]))
+            .bounds();
+        let branch = window
+            .find(format!("checkout-name-{}", fixture.checkout))
+            .bounds();
+        assert!(
+            (label.left() - session.left()).as_f32().abs() <= 1.,
+            "{label:?} vs {session:?}"
+        );
+        assert!(session.left() >= branch.left() + px(12.));
+        assert_eq!(row.size.height, px(26.));
         let offset = action.center().x.as_f32() - row.center().x.as_f32();
         assert!(
             offset.abs() <= 1.,
@@ -1853,6 +1927,33 @@ fn worktree_creation_cannot_submit_while_defaults_are_loading(cx: &mut TestAppCo
             assert!(app.dialogs.worktree.as_ref().unwrap().loading_defaults);
             app.submit_worktree(window, cx);
             assert!(!app.dialogs.worktree.as_ref().unwrap().busy);
+        });
+        window.render_frame(cx);
+        assert!(window.find("worktree-task").visible());
+        assert!(window.find("worktree-branch").visible());
+        assert!(window.find("worktree-base").visible());
+        assert_eq!(window.find("worktree-create").disabled(), Some(true));
+        fixture.view.update(cx, |app, cx| {
+            let draft = app.dialogs.worktree.as_ref().unwrap();
+            let request = draft.request_id;
+            draft
+                .base
+                .update(cx, |input, cx| input.set_value("release", window, cx));
+            app.apply_worktree_defaults(
+                &fixture.repo_id,
+                request,
+                Ok(navigation::WorktreeDefaults {
+                    location: fixture.root.join(".worktrees"),
+                    default_branch: "main".into(),
+                    start_ref: "refs/heads/main".into(),
+                }),
+                window,
+                cx,
+            );
+            let draft = app.dialogs.worktree.as_ref().unwrap();
+            assert!(!draft.loading_defaults);
+            assert_eq!(draft.base.read(cx).value(), "release");
+            close_worktree_dialog(app, cx);
         });
     })
     .unwrap();
@@ -3151,6 +3252,65 @@ async fn a_new_terminal_takes_the_preview_and_a_later_preview_keeps_the_keyboard
 }
 
 #[gpui_kit::test]
+fn terminal_menu_rename_and_stale_actions_recheck_the_source(cx: &mut TestAppContext) {
+    for state in ["ready", "closing", "moved"] {
+        let fixture = open(cx);
+        let id = fixture.sessions[0].clone();
+        cx.update_window(fixture.handle, |_, window, cx| {
+            window.right_click(format!("select-session-{id}"), cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(fixture.handle, |_, window, cx| {
+            window.render_frame(cx);
+            let rename = window.within("items").find(0usize);
+            assert!(rename.visible());
+            // Model a press that started before a background move. The
+            // old menu may be unmounted before release; don't look it up
+            // again under a different checkout or click the new row.
+            let position = rename.bounds().center();
+            pointer_move(window, position, None, cx);
+            pointer_down(window, position, cx);
+            fixture.view.update(cx, |app, _| {
+                if state == "closing" {
+                    app.interaction.closing_sessions.insert(id.clone());
+                } else if state == "moved" {
+                    let mut other = app.navigation.checkout(&fixture.checkout).unwrap().clone();
+                    other.id = "follow-worktree".into();
+                    other.is_primary = false;
+                    other.sessions.clear();
+                    app.navigation.repos[0].checkouts.push(other);
+                    app.navigation
+                        .move_session(&id, "follow-worktree", 0)
+                        .unwrap();
+                    app.terminals_state
+                        .terminals
+                        .get_mut(&id)
+                        .unwrap()
+                        .checkout_id = "follow-worktree".into();
+                }
+            });
+            pointer_up(window, position, cx);
+            window.render_frame(cx);
+            assert_eq!(
+                fixture.view.read(cx).interaction.editing.is_some(),
+                state == "ready"
+            );
+            if state == "ready" {
+                window.press("escape", cx);
+            }
+            fixture.view.update(cx, |app, _| {
+                app.interaction.closing_sessions.remove(&id);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        dispose(&fixture, cx);
+    }
+}
+
+#[gpui_kit::test]
 fn double_click_rename_accepts_enter_and_escape_discards_edit(cx: &mut TestAppContext) {
     let fixture = open(cx);
     let id = fixture.sessions[1].clone();
@@ -4184,6 +4344,74 @@ async fn the_destructive_action_comes_first_in_the_removal_dialog(cx: &mut TestA
             "the destructive action stands apart from the others, but the gap \
              between them is {gap}px"
         );
+
+        // Stress the preview without issuing either mutation. A fresh detached
+        // HEAD must not borrow the old branch from the navigation snapshot.
+        window.resize(size(px(900.), px(600.)));
+        window.bounds_changed(cx);
+        let error = "Git could not remove the selected checkout.\n".repeat(24);
+        fixture.view.update(cx, |app, cx| {
+            let draft = app.dialogs.worktree_removal.as_mut().unwrap();
+            let info = draft.info.as_mut().unwrap();
+            info.branch = None;
+            info.unmerged_commits = 4;
+            info.dirty_files = (0..12).map(|n| format!("src/{n}/unsaved.rs")).collect();
+            info.submodules = vec!["nested/module".into(); 32];
+            draft.error = Some(error.clone());
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("worktree-removal-branch").label(),
+            Some("detached HEAD")
+        );
+        assert!(window.try_find("worktree-delete-branch").is_none());
+        assert_eq!(window.find("worktree-delete").disabled(), Some(true));
+        let action = window.find("worktree-delete").bounds();
+        let message = window.find("worktree-error");
+        assert_eq!(message.label(), Some(error.as_str()));
+        assert!(message.visible() && message.bounds().bottom() <= action.top());
+        assert!(action.bottom() <= window.viewport_size().height);
+        window.scroll(
+            "worktree-removal-path",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-1500.))),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(window.find("worktree-confirm-unmerged").visible());
+        assert_eq!(window.find("worktree-delete").bounds(), action);
+        assert!(window.find("worktree-error").visible());
+        fixture.view.update(cx, |app, cx| {
+            app.dialogs.worktree_removal.as_mut().unwrap().busy = true;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        for id in [
+            "worktree-delete",
+            "worktree-removal-cancel",
+            "worktree-archive",
+        ] {
+            assert_eq!(window.find(id).disabled(), Some(true), "{id}");
+        }
+        window.press("escape", cx);
+        assert!(
+            fixture
+                .view
+                .read(cx)
+                .dialogs
+                .worktree_removal
+                .as_ref()
+                .unwrap()
+                .busy
+        );
+        fixture.view.update(cx, |app, cx| {
+            app.dialogs.worktree_removal.as_mut().unwrap().busy = false;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click("worktree-removal-cancel", cx);
+        assert!(fixture.view.read(cx).dialogs.worktree_removal.is_none());
     })
     .unwrap();
     close(&fixture, cx);
@@ -5026,9 +5254,83 @@ async fn worktree_preview_follows_the_task_after_a_manual_branch_edit(cx: &mut T
                 .unwrap()
                 .ends_with(expected));
             assert_eq!(branch.read(cx).value(), "fix/keep-this");
+            if typed == ".." {
+                assert_eq!(window.find("worktree-create").disabled(), Some(true));
+            }
         })
         .unwrap();
     }
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.resize(size(px(900.), px(600.)));
+        window.bounds_changed(cx);
+        let root = format!("/fixtures/{}studio", "very-long-path/".repeat(24));
+        let error = "The branch already exists. Choose another branch.\n".repeat(24);
+        fixture.view.update(cx, |app, cx| {
+            let repo = app
+                .navigation
+                .repos
+                .iter_mut()
+                .find(|repo| repo.id == fixture.repo_id)
+                .unwrap();
+            repo.name = "Studio".into();
+            repo.root.clone_from(&root);
+            let draft = app.dialogs.worktree.as_mut().unwrap();
+            draft.location = Some(PathBuf::from(&root).join(".worktrees"));
+            draft.error = Some(error.clone());
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let name = window.find("worktree-repo");
+        let path = window.find("worktree-root");
+        assert_eq!(name.label(), Some("Studio"));
+        assert_eq!(path.label(), Some(root.as_str()));
+        assert!(name.bounds().right() < path.bounds().left());
+        let task = window.find("worktree-task").bounds();
+        let branch_field = window.find("worktree-branch").bounds();
+        let base = window.find("worktree-base").bounds();
+        assert_eq!(task.left(), branch_field.left());
+        assert_eq!(task.right(), base.right());
+        assert!(path.bounds().bottom() < task.top());
+        assert!(task.bottom() < branch_field.top() && branch_field.bottom() < base.top());
+        let destination = window.find("worktree-destination");
+        let expected = format!("{root}/.worktrees/menu-scroll");
+        assert_eq!(destination.label(), Some(expected.as_str()));
+        assert!(destination.visible() && destination.bounds().top() > base.bottom());
+        assert!(destination.bounds().right() <= base.right());
+        let message = window.find("worktree-error");
+        assert_eq!(message.label(), Some(error.as_str()));
+        let create = window.find("worktree-create").bounds();
+        assert!(message.visible() && message.bounds().bottom() <= create.top());
+        assert!(create.bottom() <= window.viewport_size().height);
+        assert_eq!(branch.read(cx).value(), "fix/keep-this");
+        fixture.view.update(cx, |app, cx| {
+            app.dialogs.worktree.as_mut().unwrap().busy = true;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert_eq!(window.find("worktree-cancel").disabled(), Some(true));
+        assert_eq!(window.find("worktree-create").disabled(), Some(true));
+        window.press("escape", cx);
+        assert!(
+            fixture
+                .view
+                .read(cx)
+                .dialogs
+                .worktree
+                .as_ref()
+                .unwrap()
+                .busy
+        );
+        fixture.view.update(cx, |app, cx| {
+            app.dialogs.worktree.as_mut().unwrap().busy = false;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click("worktree-cancel", cx);
+        assert!(fixture.view.read(cx).dialogs.worktree.is_none());
+    })
+    .unwrap();
     assert!(!fixture.root.join(".worktrees/menu-scroll").exists());
     close(&fixture, cx);
 }

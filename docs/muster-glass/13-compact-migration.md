@@ -76,12 +76,199 @@ marked Reference is a concept; the 900 px pair has no mock.
   the next pass on the work-area frame. Do not add terminal padding or
   a second title bar to imitate the larger concept.
 
+## P04 · Sidebar hierarchy and agent status
+
+[Compare reference 01, P03, P04 and the folded case](evidence/p04-sidebar.png).
+The three app crops use a 240 px sidebar at 1440 × 884 over a white test
+backdrop. The comparison scales the crops to the same width. The P04
+fixture also supplies completed Git status for the active checkout; the
+original crop had line totals only.
+
+![Repository, worktree and agent states before and after the compact pass](evidence/p04-sidebar.png)
+
+- A disclosure, folder and visible actions identify each repository.
+  Headers share the 32 px strip height. Branches move one step inward;
+  a guide joins the child rows. The active branch stays bold but only
+  the active child owns selection. **New terminal** aligns with the
+  session glyph and label without narrowing the hit area.
+- The active branch can show a file count without hiding the Git signs.
+  Both readings can arrive in either order. Hover and keyboard focus
+  reveal the original line totals. No extra Git process runs for a row.
+- A working Pi shows a green status and activity glyph; a blocked Pi
+  shows a static question glyph and warning text. At 240 px an initial
+  version shortened `fix/scroll` to make room for the warning. The final
+  compact badge keeps the branch, count, line totals and close control
+  together. Long OpenCode details truncate before consuming the whole row.
+- Verification: macOS arm64, release profile, Rust 1.100.1. The mounted
+  test uses disposable PTYs and foreground status fixtures, not a live
+  service. It verifies the count, active and blocked sessions and folding.
+  A separate test checks the error fallback and pointer transition.
+  Contrast, row height, baseline, alignment, drag and existing close
+  checks passed. The 102-image Metal run measured p95 15.08 ms Glass
+  and 14.86 ms Graphite for the standard 1440 px toggle fixture. This
+  does not measure the populated sidebar or establish a speedup.
+- Still open: real long worktree names with duplicate leaves, a large
+  restored workspace, live OpenCode updates, keyboard-only and mixed-scale
+  testing. Worktree
+  dialogs and note delivery remain separate from the row changes.
+
+## P05 · Switch sessions without leaving focus mode
+
+[Compare the concept and both implementations](evidence/p05-sessions.jpg).
+The P04 capture had one live session. The updated fixture also covers two
+**Test suite** terminals on different branches, two Pi foreground fixtures
+and an existing shell. Compare the 900 px single-session case to see the
+same data. P05 keeps the existing close button and uses the title
+**Sessions**, not **Recent sessions**: the order is not an activation log.
+
+![Picker rows, filtered results, empty state and restore control](evidence/p05-sessions.jpg)
+
+- Open **Commands → Switch session…**. Search, keyboard selection and
+  confirmation stay with GPUI Kit. The row separates program, session,
+  repository, worktree, current marker and Pi state. It shares glyphs
+  with the sidebar. Only visible slots build rich content. The full row
+  label remains on the keyboard-accessible option.
+- Filter by branch, move down, then cancel. Selection alone does not
+  change checkout or send input to the shell. Confirm checks membership
+  again after a dirty-document decision. A moved target is rejected.
+- The 32 px bar exposes **Show panels** and ⌘/ in wide macOS focus mode.
+  No new shortcut or terminal decoration. Tested with a stacked split,
+  the same PTY, restored columns and rows, selection by mouse and a
+  focused inspector over a diff. Two real PTYs verified that the first
+  key after cancel or confirmation went to the expected child.
+- macOS arm64, Rust 1.100.1, release profile, `f3d4ed1` plus P04/P05.
+  1,004 regular workspace tests passed, then all eight opt-in tests.
+  106 Metal PNGs include four picker states: list, branch, next, empty.
+  The test checks the selected pixels, accessible selection and 26 px
+  stride. A separate fixture verifies 66 results and wraparound.
+- Mean headless filter and layout time for a full all → none → all
+  cycle over 32 repetitions: 3.14 ms at 64 rows and 12.81 ms at 1,024.
+  These measurements share a test PTY and exclude startup and GPU work.
+  Visible row rendering is bounded, but the search still examines the
+  full list. No speedup or native frame-rate claim.
+- Pending: interactive testing with real Pi and Neovim on this build,
+  VoiceOver, and status changes while the picker is already open.
+
+## P06 · Files, search and Git changes
+
+[Open the comparison](evidence/p06-files.jpg). The previous fixture used
+two files; the updated one uses five, including two main.rs files, a
+rename and a four-digit addition count. The search fixture uses real
+temporary paths and synthetic Git markers. No personal checkout was read.
+
+![Changes at two widths, keyboard search and folder pinning](evidence/p06-files.jpg)
+
+- Files, Changes and Find files retain the 26 px stride. The compact
+  results share the same virtual content slots as Sessions. In the first
+  capture, Down moved the command selection but left the first row blue.
+  The new test samples both row backgrounds. A separate mounted test
+  opens the second of two same-name files and checks its text and path.
+- A successful current read now owns tree selection. Tests cover Cancel,
+  Save, failed open, Retry and superseded reads. Sticky folders use the
+  saved preference. Cancel and failed saves leave the mounted tree alone.
+- Changes keeps Git order. Duplicate basenames get a directory hint,
+  not a second row. Compare 200 and 280 px. The initial +1024 truncation
+  at 200 px was corrected. Extreme totals can still truncate; the full
+  label includes exact values and both sides of a rename.
+- Tree rows share a checkout snapshot. Changes holds indices for offscreen
+  results. It still walks the status list to group by directory. Warm
+  preparation for 908 tree rows averaged 104 μs on this machine; this
+  excludes painting, Git I/O and scanning the filesystem.
+- macOS arm64, Rust 1.100.1, release profile on f3d4ed1 plus local work:
+  1,010 regular workspace tests, eight opt-in tests and 111 Metal PNGs.
+  Full-width Files intentionally retains horizontal scrolling: at 200 px
+  a long sibling may push some totals outside the viewport. Check native
+  scrolling and keyboard accessibility before closing the interactive pass.
+
+## P07 · Diff, draft and review output
+
+[Reference 05, P06 and P07](evidence/p07-review.jpg) compare the concept,
+the earlier single-file fixture and the new two-file comparison. The blue
+backdrop is synthetic. The panels are not captures of a user's checkout.
+
+![Review diff, included and excluded notes, draft and busy states](evidence/p07-review.jpg)
+
+- Files keep Git status, glyph, parent and filename. The comparison shows
+  per-side totals only when complete. The origin chooser stays in the
+  title bar. Previous/next visit loaded notes in saved order, preserving
+  the mark. A draft disables the arrows and is never counted as saved.
+- The inspector can open the review or explicitly copy Markdown, not
+  silently send to the default agent. Both entry points share the output
+  guard and saved-version selection. Tests cover changed notes, additions,
+  exclusions, busy state, a different checkout and dirty-editor cancellation.
+- The first 200 px layout overflowed; Open review is now a named icon.
+  Saving a removed-line note initially shifted its center by 16.5 px.
+  Adjusted card spacing restored the existing two-pixel tolerance without
+  loosening the test. The mounted fixture checks required controls at
+  900 × 600 and 1440 × 884, plus separate stacked-panel tests.
+- macOS arm64, Rust 1.100.1 release, f3d4ed1 plus local work: 1,013
+  regular workspace tests and eight opt-in tests passed. 119 Metal PNGs
+  include eight review cases (outdated, saved, draft, busy at two widths).
+  The 5,000-row diff fixture averaged 2.38 ms for preparation and render.
+  No external delivery was initiated. Live OpenCode interaction, native
+  focus and accessibility still require separate validation.
+
+## P08 · Document editor, Markdown, images and tables
+
+[Compare references 07 and 08, P07 and P08](evidence/p08-documents.jpg).
+The first two rows compare the same synthetic Markdown and CSV cases.
+The other crops show narrow panes, not images from a personal project.
+
+![Document controls, centered reading column, table and transparent image fixtures](evidence/p08-documents.jpg)
+
+- The selected reading is explicit. Markdown, SVG and TSV round trips
+  preserve source text and transfer keyboard focus. A draft blocks its
+  stale preview; Cancel restores the original. A separate temporary CSV
+  test saves a draft and verifies the new row count, data and focus.
+- The 900 px capture initially showed two very short path fragments.
+  The directory now gets at most 30% of the available path label,
+  leaving space for the filename. Controls can wrap in a dirty editor.
+  The complete path remains available. PNG exposes no Source action.
+- Table headers and rows use one layout. Numeric alignment is conservative
+  and does not rewrite text. Both sides of comparisons propagate parser
+  truncation. Tests cover the exact row cap and one extra record.
+- macOS arm64, Rust 1.100.1, release profile, f3d4ed1 plus local work:
+  1,020 regular tests and eight opt-in tests passed. The 129 Metal captures
+  include ten new document states at 900 × 600 and 1440 × 884. Opening,
+  highlighting and rendering 3,000 Rust lines averaged 29.73 ms; redrawing
+  the retained editor averaged 0.98 ms. These are headless measurements.
+- Remaining checks: live IME, trackpad scrolling and linked images on a
+  native desktop.
+
+## P09 · Settings, dialogs, menus and notices
+
+[Reference 06 and 09 vs P08 and P09](evidence/p09-overlays.jpg) ·
+[All four settings sections and error cases](evidence/p09-controls.jpg).
+The review section shows the unavailable-path fallback because the fixture
+does not represent a real registered checkout. The notices and worktree
+warnings are synthetic. The capture performs no Git deletion or export.
+
+![Compact dialogs, menus and in-app notices](evidence/p09-overlays.jpg)
+
+- Appearance previews share the keyboard selector and live above the
+  three opacity values. The heading and footer stay accessible while the
+  section scrolls. A rejected Apply leaves the draft open for correction.
+- Worktree dialogs distinguish the repository, branch and directory.
+  Cancel remains reachable in the 900 × 600 error case. A dirty checkout
+  cannot be deleted merely by opening the dialog or pressing Enter.
+- The menus read current destinations on opening. Tests model a terminal
+  closing or moving between pointer down and up. Long confirmation text
+  and notices scroll independently of their actions.
+- Release, macOS arm64, Rust 1.100.1, f3d4ed1 plus local work: 1,025
+  regular tests, eight opt-in tests and 163 Metal captures. The 1440 px
+  Glass toggle/layout p95 reached 80.92 ms during the combined run.
+  Two standalone reruns measured 15.25 and 15.44 ms. Keep the outlier for
+  P10; these runs do not establish a cause or native display frame rate.
+- Open: native assistive technology, live destructive-flow confirmation
+  in a disposable checkout, and packaged OS notification delivery.
+  Next: P10, runtime performance, maintainability and stability.
+
 ## Technical debt and order of work
 
 | Priority | Evidence | Next change and regression check |
 | --- | --- | --- |
-| Data correctness | [Files](../../app/src/inspector.rs) records `selected_file` before the document decision. | Reproduce Cancel and failed reads. Update selection only at an accepted destination; verify tree clicks, search, terminal links and checkout changes. Do not discard a dirty draft or change its badge on Cancel. |
-| Preference correctness | [Settings](../../app/src/settings.rs) saves `tree_sticky_scroll`; the tree calculates `sticky_ancestors` without consulting it. | Wire the saved value to startup and successful Apply. Check enable, disable, cancel, failed save, deep scrolling and focus. |
+| Data correctness · P06 | [Files](../../app/src/inspector.rs) selects after the current read succeeds. | Keep the new regressions. Verify terminal links and checkout changes interactively. |
+| Preference correctness · P06 | [Settings](../../app/src/settings.rs) applies `tree_sticky_scroll` at startup and after saving. | Keep the deep-scroll, focus and failure tests. |
 | CI reliability | [Prior checks run](https://github.com/MaraniMatias/Muster/actions/runs/49703791027) stopped at the empty profile argument expansion in [perf-native.sh](../../scripts/perf-native.sh). | Reproduce both profiles with the runner's shell. Preserve strict mode, locked graph and failure propagation. This is not a timing regression. |
 | P03–P04 | [Sidebar](../../app/src/sidebar.rs) builds expanded rows and action closures on render. | Profile large real trees before adding caches. Split expensive construction from interaction handling only where measured. Preserve drag regions, active-item reveal, focus and the pinned footer. |
 | P05–P06 | [Session results](../../app/src/command_palette/sessions.rs) and the [tree](../../app/src/inspector.rs) still prepare data beyond visible controls. | Measure filter churn, repeated folder walks, width cache growth and repaint costs. Preserve normalized search, current-owner validation, fixed scroll stride and late async-result rejection. |

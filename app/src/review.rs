@@ -281,6 +281,10 @@ pub(crate) fn can_start_opencode_round(rounds: &[muster_core::opencode::ReviewRo
 }
 
 impl ReviewState {
+    pub(crate) fn output_busy(&self) -> bool {
+        self.exporting || self.destination_busy || self.opencode_loading
+    }
+
     pub(crate) fn opencode_selected(&self) -> bool {
         use muster_core::opencode::Destination;
         matches!(
@@ -368,22 +372,19 @@ impl ReviewState {
         true
     }
 
-    /// The notes `checkout` holds, and of `path` within it when one is named,
-    /// counted the way the diff counts them: an outdated note is one the person
-    /// has said is not part of this review.
-    ///
-    /// A whole change set asks for every note in its checkout, because that is
-    /// what it draws and what a save sends.
+    /// Counts and Markdown output use the same saved versions, never draft text.
+    fn included_notes(&self, checkout: &str) -> impl Iterator<Item = &ReviewNote> {
+        self.notes
+            .get(checkout)
+            .into_iter()
+            .flatten()
+            .filter(|note| self.include_outdated || !note.outdated)
+    }
+
     pub(crate) fn notes_for(&self, checkout: &str, path: Option<&str>) -> usize {
-        self.notes.get(checkout).map_or(0, |notes| {
-            notes
-                .iter()
-                .filter(|note| {
-                    (self.include_outdated || !note.outdated)
-                        && path.is_none_or(|path| note.path == path)
-                })
-                .count()
-        })
+        self.included_notes(checkout)
+            .filter(|note| path.is_none_or(|path| note.path == path))
+            .count()
     }
 
     /// The paths in `checkout` that hold a note, with how many of them count,
@@ -393,14 +394,7 @@ impl ReviewState {
     /// file it has no note on, and cannot forget one it does.
     pub(crate) fn noted_paths(&self, checkout: &str) -> Vec<(&str, usize)> {
         let mut paths: Vec<(&str, usize)> = Vec::new();
-        for note in self
-            .notes
-            .get(checkout)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-            .iter()
-            .filter(|note| self.include_outdated || !note.outdated)
-        {
+        for note in self.included_notes(checkout) {
             match paths
                 .iter_mut()
                 .find(|(path, _)| *path == note.path.as_str())
@@ -1353,7 +1347,7 @@ impl TerminalWindow {
         destination: muster_core::opencode::Destination,
         cx: &mut Context<Self>,
     ) {
-        if self.review.destination_busy || self.review.opencode_loading || self.review.exporting {
+        if self.review.output_busy() {
             return;
         }
         let Some((checkout_id, _)) = self.diff_pane.open_diff.as_ref() else {
@@ -1470,11 +1464,7 @@ impl TerminalWindow {
     }
 
     pub(crate) fn send_review_to_opencode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.review.destination_busy
-            || self.review.opencode_loading
-            || self.review.exporting
-            || !can_start_opencode_round(&self.review.opencode_rounds)
-        {
+        if self.review.output_busy() || !can_start_opencode_round(&self.review.opencode_rounds) {
             return;
         }
         let Some(review) = self.prepare_opencode_review(cx) else {
@@ -2289,7 +2279,7 @@ impl TerminalWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.review.exporting || self.review.destination_busy || self.review.opencode_loading {
+        if self.review.output_busy() {
             return;
         }
         let Some((checkout_id, _)) = self.diff_pane.open_diff.as_ref() else {
@@ -2319,12 +2309,7 @@ impl TerminalWindow {
         };
         let notes = self
             .review
-            .notes
-            .get(&checkout_id)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-            .iter()
-            .filter(|note| self.review.include_outdated || !note.outdated)
+            .included_notes(&checkout_id)
             .cloned()
             .collect::<Vec<_>>();
         if notes.is_empty() {
@@ -2611,17 +2596,23 @@ mod tests {
         let mut state = ReviewState::default();
         state.notes.insert(
             "checkout-1".into(),
-            vec![saved.clone(), edited.clone(), new.clone(), excluded.clone()],
+            vec![saved.clone(), before_edit.clone(), excluded.clone()],
         );
         state.notes.insert("checkout-2".into(), vec![saved.clone()]);
         state.marked = Some(saved.id.clone());
-        let completed = [saved, before_edit]
-            .iter()
-            .map(review::review_note_key)
-            .collect();
+        let snapshot: Vec<_> = state.included_notes("checkout-1").cloned().collect();
+        assert_eq!(snapshot, [saved, before_edit]);
+        assert_eq!(state.notes_for("checkout-1", None), snapshot.len());
+        let completed = snapshot.iter().map(review::review_note_key).collect();
 
+        // Save an edit and a new note while the original Markdown is in flight.
+        let notes = state.notes.get_mut("checkout-1").unwrap();
+        notes[1] = edited.clone();
+        notes.push(new.clone());
+        state.include_outdated = true;
         assert!(state.complete_notes("checkout-1", &completed));
-        assert_eq!(state.notes["checkout-1"], vec![edited, new, excluded]);
+        assert_eq!(state.notes["checkout-1"], vec![edited, excluded, new]);
+        assert_eq!(state.notes_for("checkout-1", None), 3);
         assert_eq!(state.notes["checkout-2"].len(), 1);
         assert!(state.marked.is_none());
     }
@@ -2649,6 +2640,12 @@ mod tests {
             state.restore_pending_notes("checkout-1", std::slice::from_ref(&round));
             assert!(state.notes["checkout-1"].is_empty(), "{status:?}");
             assert_eq!(round, history, "the pending send remains intact");
+            let mut other_window = ReviewState::default();
+            other_window.restore_pending_notes("checkout-1", std::slice::from_ref(&round));
+            assert_eq!(
+                other_window.notes["checkout-1"], history.notes,
+                "{status:?}"
+            );
 
             // A changed snapshot is pending work, even with the same note id.
             let mut edited = round.clone();

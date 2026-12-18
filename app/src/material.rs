@@ -105,8 +105,8 @@ pub fn open_workspace(
         .map_or(Material::Graphite, macos::DisplayObserver::current);
     #[cfg(not(target_os = "macos"))]
     let system = Material::Graphite;
-    let appearance = crate::settings::preferences().appearance;
-    let initial = system.requested(appearance);
+    let preferences = crate::settings::preferences();
+    let initial = system.requested(preferences.appearance);
 
     let mut options = app::window_bounds(geometry, cx);
     options.window_background = initial.appearance();
@@ -117,7 +117,7 @@ pub fn open_workspace(
             let mut workspace = TerminalWindow::new(window, geometry, cx);
             workspace.frame.material = initial;
             workspace.frame.system_material = system;
-            workspace.frame.appearance = appearance;
+            workspace.apply_display_preferences(preferences, window, cx);
             #[cfg(target_os = "macos")]
             if let Some(observer) = observer {
                 workspace.frame.display_watch = Some(observer.watch(window, cx));

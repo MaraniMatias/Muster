@@ -5,63 +5,95 @@ use crate::material::Material;
 use gpui_kit::{component::Icon, linear_color_stop, linear_gradient, relative};
 
 fn sample(material: Material, draft: AppearanceSettings, roles: Roles) -> Div {
-    // Use a known backdrop, never the desktop. Paint each of the three
-    // content strips independently so even a one-pane edit has a preview.
-    let pane = |opacity, ink| {
+    // Only the miniature's background is synthetic. The panels and each
+    // content strip use the same opacity calculation as the live workspace.
+    let pane = |opacity, ink, width| {
         div()
             .flex_1()
             .flex()
             .items_center()
-            .px_1()
+            .px_2()
             .bg(material.work_surface(roles.content, opacity))
-            .child(div().w(relative(0.64)).h(px(2.)).rounded_full().bg(ink))
+            .child(div().w(relative(width)).h(px(3.)).rounded_full().bg(ink))
     };
     div()
         .w_full()
-        .h(px(36.))
-        .rounded(px(4.))
+        .h_16()
+        .flex()
+        .flex_col()
+        .rounded(px(compact::CONTROL_RADIUS))
         .overflow_hidden()
         .bg(linear_gradient(
             115.,
             linear_color_stop(roles.accent, 0.),
             linear_color_stop(roles.status.removed, 1.),
         ))
-        .child(div().h(px(6.)).bg(material.panel(&roles)))
         .child(
             div()
                 .flex()
-                .h(px(30.))
+                .gap_1()
+                .p_1()
+                .bg(material.panel(&roles))
+                .children(
+                    [
+                        roles.status.removed,
+                        roles.status.warning,
+                        roles.status.added,
+                    ]
+                    .map(|ink| div().size_1().rounded_full().bg(ink)),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_1()
                 .child(
                     div()
-                        .w(relative(0.24))
-                        .h_full()
+                        .w(relative(0.30))
                         .flex()
                         .flex_col()
-                        .gap_1()
-                        .p_1()
+                        .justify_between()
+                        .p_2()
                         .bg(material.panel(&roles))
-                        .children([true, false, true].map(|long| {
+                        .children([1., 0.66, 1., 0.75, 1.].map(|width| {
                             div()
+                                .w(relative(width))
                                 .h(px(2.))
                                 .rounded_full()
                                 .bg(roles.text_muted.opacity(0.6))
-                                .when(!long, |line| line.w(relative(0.66)))
                         })),
                 )
                 .child(
                     div()
                         .flex_1()
-                        .h_full()
                         .flex()
                         .flex_col()
-                        .child(pane(draft.terminal_opacity, roles.accent))
-                        .child(pane(draft.editor_opacity, roles.content_text))
-                        .child(pane(draft.diff_opacity, roles.status.added)),
+                        .child(pane(draft.terminal_opacity, roles.accent, 0.64))
+                        .child(pane(draft.editor_opacity, roles.content_text, 0.84))
+                        .child(pane(draft.diff_opacity, roles.status.added, 0.52)),
                 ),
         )
 }
 
-pub(super) fn previews(
+fn mode_help(mode: PanelAppearance, system: Material) -> &'static str {
+    match (mode, system) {
+        (PanelAppearance::Graphite, _) => {
+            "Graphite uses opaque panels and keeps your opacity settings."
+        }
+        (_, Material::Graphite) if !cfg!(target_os = "macos") => {
+            "Using Graphite. Glass requires macOS."
+        }
+        (_, Material::Graphite) => "Using Graphite. System settings prevent background blur.",
+        (PanelAppearance::Automatic, Material::Glass) => {
+            "Automatic uses Glass on this Mac and respects Reduce Transparency."
+        }
+        (PanelAppearance::Glass, Material::Glass) => {
+            "Glass uses macOS blur. Set each work area’s opacity below."
+        }
+    }
+}
+
+fn previews(
     draft: &SettingsDraft,
     system: Material,
     roles: Roles,
@@ -69,11 +101,11 @@ pub(super) fn previews(
 ) -> AnyElement {
     let ids = ["preview-automatic", "preview-glass", "preview-graphite"];
     let appearance = draft.draft.appearance;
+    let radius = gpui_kit::component::Theme::global(cx).radius_lg;
     div()
         .flex()
         .flex_none()
-        .gap_2()
-        .mb_1()
+        .gap_3()
         .children(MODES.into_iter().enumerate().map(|(index, mode)| {
             let selected = appearance.mode == mode;
             let material = match mode {
@@ -86,27 +118,52 @@ pub(super) fn previews(
                 .relative()
                 .flex_1()
                 .min_w_0()
-                .p(px(3.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(if selected {
-                    roles.accent
-                } else {
-                    roles.border_strong
-                })
-                .child(sample(material, appearance, roles))
                 .child(
                     div()
-                        .flex()
-                        .gap_1()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(11.))
-                        .line_height(px(16.))
-                        .text_color(roles.text)
-                        .when(selected, |row| {
-                            row.child(Icon::new(IconName::Check).size_3().text_color(roles.accent))
+                        .relative()
+                        .p_1()
+                        .rounded(radius)
+                        .border_1()
+                        .border_color(if selected {
+                            roles.accent
+                        } else {
+                            roles.border_strong
                         })
+                        .when(selected, |tile| tile.bg(roles.row_rest(true)))
+                        .child(sample(material, appearance, roles))
+                        .when(selected, |tile| {
+                            tile.child(
+                                div()
+                                    .absolute()
+                                    .bottom_2()
+                                    .right_2()
+                                    .size_4()
+                                    .rounded_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(roles.accent)
+                                    .child(
+                                        Icon::new(IconName::Check)
+                                            .size_3()
+                                            .text_color(roles.surface_base),
+                                    ),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .mt_1()
+                        .flex()
+                        .justify_center()
+                        .text_size(px(compact::ROW_TEXT_PX))
+                        .line_height(px(16.))
+                        .text_color(if selected {
+                            roles.text
+                        } else {
+                            roles.text_muted
+                        })
+                        .when(selected, |row| row.font_weight(FontWeight::SEMIBOLD))
                         .child(label),
                 )
                 .child(
@@ -135,5 +192,91 @@ pub(super) fn previews(
                         })),
                 )
         }))
+        .into_any_element()
+}
+
+pub(super) fn controls(
+    draft: &SettingsDraft,
+    system: Material,
+    roles: Roles,
+    cx: &mut Context<TerminalWindow>,
+) -> AnyElement {
+    let mode = draft.draft.appearance.mode;
+    let help = mode_help(mode, system);
+    let disabled = draft.saving || mode == PanelAppearance::Graphite;
+    let opacities = [
+        (
+            "settings-terminal-opacity",
+            "Terminal opacity",
+            &draft.terminal_opacity,
+        ),
+        (
+            "settings-editor-opacity",
+            "Editor opacity",
+            &draft.editor_opacity,
+        ),
+        ("settings-diff-opacity", "Diff opacity", &draft.diff_opacity),
+    ];
+
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap_2()
+        .pb_2()
+        .mb_1()
+        .border_b_1()
+        .border_color(roles.border)
+        .child(select_row(
+            "settings-appearance",
+            "Appearance",
+            "",
+            None,
+            roles,
+            &draft.mode,
+            draft.saving,
+        ))
+        .child(previews(draft, system, roles, cx))
+        .child(
+            div()
+                .id("settings-appearance-help")
+                .test_support()
+                .aria_label(help)
+                .text_xs()
+                .line_height(px(16.))
+                .text_color(roles.text_muted)
+                .child(help),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_3()
+                .pt_2()
+                .border_t_1()
+                .border_color(roles.border)
+                .children(opacities.map(|(id, label, picker)| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .text_size(px(compact::ROW_TEXT_PX))
+                        .line_height(px(16.))
+                        .text_color(roles.text)
+                        .child(label)
+                        .child(select_control(id, label, roles, picker, disabled))
+                })),
+        )
+        .child(
+            div()
+                .id("settings-opacity-help")
+                .test_support()
+                .aria_label(OPACITY_HELP)
+                .text_xs()
+                .line_height(px(16.))
+                .text_color(roles.text_muted)
+                .child(OPACITY_HELP),
+        )
         .into_any_element()
 }

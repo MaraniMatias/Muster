@@ -561,7 +561,8 @@ impl TerminalWindow {
         let labelled = width >= WIDE_WINDOW;
         // GPUI owns the traffic lights / native window controls. Align the
         // path with the work area only when labels and drag space still fit.
-        let leading = self.titlebar_leading_width(window, badge_width);
+        let (panels_action, panels_width) = self.titlebar_panels_action(window, labelled, cx);
+        let leading = self.titlebar_leading_width(window, panels_width + INSET + badge_width);
         // Reserve the native controls even while they are hidden, so
         // entering fullscreen doesn't change which labels fit.
         let controls = if cfg!(target_os = "macos") {
@@ -635,7 +636,7 @@ impl TerminalWindow {
             .flex_none()
             .items_center()
             .w(px(leading))
-            .child(self.titlebar_panels_action(cx));
+            .child(panels_action);
         if dev {
             start = start.child(
                 div()
@@ -686,8 +687,7 @@ impl TerminalWindow {
             .into_any_element()
     }
 
-    fn titlebar_leading_width(&self, window: &Window, badge_width: f32) -> f32 {
-        let minimum = CONTROL_HEIGHT + INSET + badge_width;
+    fn titlebar_leading_width(&self, window: &Window, minimum: f32) -> f32 {
         let width = window.viewport_size().width.as_f32();
         if !cfg!(target_os = "macos")
             || self.frame.injected
@@ -1240,24 +1240,45 @@ impl TerminalWindow {
             .into_any_element()
     }
 
-    fn titlebar_panels_action(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (panels_icon, panels_label) = if self.all_panels_visible() {
-            (IconName::PanelLeftClose, "Hide side panels")
+    fn titlebar_panels_action(
+        &self,
+        window: &Window,
+        labelled: bool,
+        cx: &mut Context<Self>,
+    ) -> (Button, f32) {
+        let expanded = self.all_panels_visible();
+        let (icon, label) = if expanded {
+            (IconName::PanelLeftClose, "Hide panels")
         } else {
-            (IconName::PanelLeftOpen, "Show side panels")
+            (IconName::PanelLeftOpen, "Show panels")
         };
-        Button::new("toggle-panels")
+        // Spend the missing sidebar's leading space on the way back. Closing
+        // just Files leaves the sidebar and the path alignment intact.
+        let restore_hint = cfg!(target_os = "macos") && labelled && !self.navigation.panels_visible;
+        let width = if restore_hint { 144. } else { CONTROL_HEIGHT };
+        let button = Button::new("toggle-panels")
             .ghost()
             .small()
             .compact()
-            .size(px(CONTROL_HEIGHT))
-            .icon(panels_icon)
-            .accessibility_label(panels_label)
-            .resting_tooltip(format!("{panels_label} — {TOGGLE_PANELS_SHORTCUT}"))
+            .h(px(CONTROL_HEIGHT))
+            .w(px(width))
+            .icon(icon)
+            .when(restore_hint, |button| {
+                button.label(label).children(shortcut_hint(
+                    window,
+                    "titlebar-panels-hint",
+                    TOGGLE_PANELS_SHORTCUT,
+                    32.,
+                    Roles::of(cx).text_muted,
+                ))
+            })
+            .aria_expanded(expanded)
+            .accessibility_label(label)
+            .resting_tooltip(format!("{label} — {TOGGLE_PANELS_SHORTCUT}"))
             // The bar moves the window from the press; a press on an action
             // is the action, not a drag that starts one.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|app, _, window, cx| app.toggle_panels(window, cx)))
-            .into_any_element()
+            .on_click(cx.listener(|app, _, window, cx| app.toggle_panels(window, cx)));
+        (button, width)
     }
 }

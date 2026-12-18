@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 
 use super::*;
-use crate::app::sidebar_tests::{close, open_git, GitFixture};
+use crate::app::sidebar_tests::{close, open_git, Fixture, GitFixture};
 use crate::terminal::Palette;
 
 /// How long a test waits for a child before deciding it is not coming.
@@ -464,6 +464,161 @@ fn switching_with_hidden_panels_routes_input_only_to_the_chosen_pty(cx: &mut Tes
     crate::app::sidebar_tests::dispose(&fixture, cx);
 }
 
+/// Split the two identically named fixture shells between synthetic worktrees.
+/// Only the membership changes; both PTYs still run cat in the temporary directory.
+fn sessions_in_focus_mode(cx: &mut TestAppContext) -> Fixture {
+    let fixture = super::sidebar_tests::open(cx);
+    fixture.view.update(cx, |app, cx| {
+        let repo = &mut app.navigation.repos[0];
+        repo.kind = RepoKind::Git;
+        repo.name = "Atlas".into();
+        repo.checkouts[0].branch = Some("main".into());
+        let mut other = repo.checkouts[0].clone();
+        other.id = "scroll-worktree".into();
+        other.is_primary = false;
+        other.path = format!("{}/scroll", repo.root);
+        other.canonical_path.clone_from(&other.path);
+        other.branch = Some("fix/scroll".into());
+        other.sessions.clear();
+        repo.checkouts.push(other);
+        app.navigation
+            .folded_checkouts
+            .insert("scroll-worktree".into());
+        move_background_session(app, &fixture, "scroll-worktree");
+        cx.notify();
+    });
+    let panels = if cfg!(target_os = "macos") {
+        "cmd-/"
+    } else {
+        "ctrl-/"
+    };
+    cx.update_window(fixture.handle, |_, window, cx| window.press(panels, cx))
+        .unwrap();
+    settle(cx, fixture.handle);
+    fixture
+}
+
+fn move_background_session(app: &mut TerminalWindow, fixture: &Fixture, checkout: &str) {
+    let id = &fixture.sessions[0];
+    app.navigation.move_session(id, checkout, 0).unwrap();
+    app.terminals_state
+        .terminals
+        .get_mut(id)
+        .unwrap()
+        .checkout_id = checkout.into();
+    assert!(app.navigation.select_session(&fixture.sessions[1]));
+}
+
+fn filter_sessions_by_worktree(fixture: &Fixture, cx: &mut TestAppContext) {
+    let commands = if cfg!(target_os = "macos") {
+        "cmd-shift-p"
+    } else {
+        "ctrl-shift-p"
+    };
+    let handle = fixture.handle;
+    cx.update_window(handle, |_, window, cx| window.press(commands, cx))
+        .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| window.input("switch session", cx))
+        .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        for id in &fixture.sessions {
+            assert!(window.find(format!("session-choice-{id}")).visible());
+        }
+        window.input("ATLAS  scroll", cx);
+    })
+    .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window
+            .find(format!("session-choice-{}", fixture.sessions[0]))
+            .visible());
+        assert!(window
+            .try_find(format!("session-choice-{}", fixture.sessions[1]))
+            .is_none());
+        let app = fixture.view.read(cx);
+        assert_eq!(
+            app.navigation.active_session.as_ref(),
+            Some(&fixture.sessions[1])
+        );
+        let terminal = app.terminal().unwrap().read(cx);
+        assert!(!terminal.focus_handle(cx).is_focused(window));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn session_picker_cancel_and_reopen_in_focus_mode_route_keys_to_distinct_worktrees(
+    cx: &mut TestAppContext,
+) {
+    let fixture = sessions_in_focus_mode(cx);
+    for (key, index, sentinel) in [("escape", 1, 'q'), ("enter", 0, 'z')] {
+        filter_sessions_by_worktree(&fixture, cx);
+        let expected = &fixture.sessions[index];
+        let (terminal, session) = fixture.view.read_with(cx, |app, _| {
+            let live = &app.terminals_state.terminals[expected];
+            (live.view.clone(), live.shell.session.clone())
+        });
+        cx.update_window(fixture.handle, |_, window, cx| window.press(key, cx))
+            .unwrap();
+        settle(cx, fixture.handle);
+        cx.update_window(fixture.handle, |_, window, cx| {
+            assert!(!window.has_active_dialog(cx));
+            assert!(window.try_find("navigation-panel").is_none());
+            assert!(window.try_find("inspector-panel").is_none());
+            let app = fixture.view.read(cx);
+            assert_eq!(app.navigation.active_session.as_ref(), Some(expected));
+            assert_eq!(
+                app.navigation.active_checkout.as_ref(),
+                Some(&app.terminals_state.terminals[expected].checkout_id)
+            );
+            assert!(terminal.read(cx).focus_handle(cx).is_focused(window));
+            window.press(&sentinel.to_string(), cx);
+        })
+        .unwrap();
+        assert!(wait_for_grid(&session, sentinel));
+        // The unsubmitted input is echoed by the PTY. A leaked filter or
+        // command would precede the first key even if focus ended up correct.
+        assert!(session.snapshot().rows.iter().any(|row| {
+            row.cells
+                .iter()
+                .map(|cell| cell.c)
+                .take_while(|&c| c != ' ')
+                .eq([sentinel])
+        }));
+    }
+    super::sidebar_tests::dispose(&fixture, cx);
+}
+
+#[gpui_kit::test]
+fn session_picker_rejects_a_filtered_row_that_changed_worktrees(cx: &mut TestAppContext) {
+    let fixture = sessions_in_focus_mode(cx);
+    filter_sessions_by_worktree(&fixture, cx);
+    fixture.view.update(cx, |app, cx| {
+        assert!(app.interaction.toasts.latest_error().is_none());
+        move_background_session(app, &fixture, &fixture.checkout);
+        cx.notify();
+    });
+    settle(cx, fixture.handle);
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.click(format!("session-choice-{}", fixture.sessions[0]), cx);
+    })
+    .unwrap();
+    settle(cx, fixture.handle);
+    fixture.view.read_with(cx, |app, _| {
+        assert_eq!(
+            app.navigation.active_session.as_ref(),
+            Some(&fixture.sessions[1])
+        );
+        assert!(app.interaction.toasts.latest_error().is_some());
+    });
+    super::sidebar_tests::dispose(&fixture, cx);
+}
+
 /// Alternate-buffer programs rely on retained VT state across a resize.
 /// The marker is written *after* entering the buffer, before any UI action.
 #[gpui_kit::test]
@@ -853,6 +1008,151 @@ async fn a_path_the_terminal_printed_opens_the_file_in_the_preview(cx: &mut Test
         "a name outside the checkout took the pane off the file it was showing"
     );
     close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+fn long_notices_keep_their_own_dismiss_targets_and_leave_input_alone(cx: &mut TestAppContext) {
+    let backend = Arc::new(TerminalBackend::default());
+    let session = session(&backend, "cat");
+    let (handle, view) = open(cx, size(px(900.), px(600.)), &backend, &session);
+    cx.update_window(handle, |_, window, _| window.activate_window())
+        .unwrap();
+    settle(cx, handle);
+
+    cx.update_window(handle, |_, window, cx| {
+        let focus = window.focused(cx).expect("the terminal has focus");
+        let error = format!(
+            "Couldn’t read {}\n{}",
+            "資料/".repeat(100),
+            "details\n".repeat(40)
+        );
+        let (first, second, third) = view.update(cx, |app, cx| {
+            app.push_error(error.as_str(), cx);
+            let first = app.interaction.toasts.newest_id().unwrap();
+            app.push_info("Copied review", cx);
+            let second = app.interaction.toasts.newest_id().unwrap();
+            app.push_error(error.as_str(), cx);
+            app.push_error("Another failure\n".repeat(40), cx);
+            (first, second, app.interaction.toasts.newest_id().unwrap())
+        });
+        window.render_frame(cx);
+        assert!(focus.is_focused(window));
+        let stack = window.find("toast-stack").bounds();
+        assert!(stack.origin.y >= px(0.) && stack.bottom() <= window.viewport_size().height);
+        for (id, role, label) in [
+            (first, gpui_kit::Role::Alert, "Dismiss error"),
+            (second, gpui_kit::Role::Status, "Dismiss message"),
+            (third, gpui_kit::Role::Alert, "Dismiss error"),
+        ] {
+            let toast = window.find(format!("toast-{id}"));
+            assert_eq!(toast.role(), Some(role));
+            let message = window.find(format!("toast-message-{id}")).bounds();
+            let dismiss = window.find(format!("dismiss-toast-{id}"));
+            assert!(dismiss.visible());
+            assert_eq!(dismiss.label(), Some(label));
+            assert!(message.size.height > px(0.) && message.size.height <= px(54.));
+            assert!(message.right() <= dismiss.bounds().origin.x);
+            assert!(dismiss.bounds().right() <= toast.bounds().right());
+            assert!(dismiss.bounds().size.width >= px(crate::theme::compact::CONTROL_HEIGHT));
+        }
+        let repeated = format!("{error} ×2");
+        assert_eq!(
+            window.find(format!("toast-{first}")).label(),
+            Some(repeated.as_str())
+        );
+        window.click(format!("dismiss-toast-{first}"), cx);
+        window.render_frame(cx);
+        assert!(focus.is_focused(window));
+        assert!(window.try_find(format!("toast-{first}")).is_none());
+        assert!(window.find(format!("toast-{second}")).visible());
+        assert!(window.find(format!("toast-{third}")).visible());
+
+        let target = format!("dismiss-toast-{third}");
+        for _ in 0..40 {
+            window.focus_next(cx);
+            window.render_frame(cx);
+            if window.find(target.clone()).focused() == Some(true) {
+                break;
+            }
+        }
+        assert_eq!(window.find(target).focused(), Some(true));
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(format!("toast-{third}")).is_none());
+        assert_eq!(
+            window.find(format!("dismiss-toast-{second}")).focused(),
+            Some(true)
+        );
+    })
+    .unwrap();
+    let _ = session.close().wait();
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn long_confirmations_keep_the_decision_and_restore_focus(cx: &mut TestAppContext) {
+    let backend = Arc::new(TerminalBackend::default());
+    let session = session(&backend, "cat");
+    let (handle, _) = open(cx, size(px(900.), px(600.)), &backend, &session);
+    cx.update_window(handle, |_, window, _| window.activate_window())
+        .unwrap();
+    settle(cx, handle);
+
+    let title = format!("Remove “{}” from the panel?", "資料/checkout/".repeat(80));
+    let detail = "No files will be deleted.\n".repeat(60);
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    for cancel in [true, false] {
+        cx.update_window(handle, |_, window, cx| {
+            let focus = window.focused(cx).expect("the terminal has focus");
+            let recorded = answers.clone();
+            crate::confirmation::ask(
+                window,
+                cx,
+                title.clone(),
+                detail.clone(),
+                &[
+                    ("Cancel", ButtonVariant::Default),
+                    ("Remove from panel", ButtonVariant::Danger),
+                ],
+                move |choice, _, _| recorded.borrow_mut().push(choice),
+            );
+            window.render_frame(cx);
+            assert!(!focus.is_focused(window));
+            let heading = window.find("confirmation-title");
+            let body = window.find("confirmation-detail");
+            assert_eq!(heading.label(), Some(title.as_str()));
+            assert_eq!(body.label(), Some(detail.as_str()));
+            assert!(heading.bounds().origin.y >= px(0.));
+            assert!(heading.bounds().bottom() <= body.bounds().origin.y);
+            let action = ("confirmation-choice", 1usize);
+            let button = window.find(action).bounds();
+            assert!(body.bounds().bottom() <= button.origin.y);
+            assert!(button.bottom() <= window.viewport_size().height);
+            assert!(window.find(("confirmation-choice", 0usize)).visible());
+            window.scroll(
+                "confirmation-detail",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-500.))),
+                cx,
+            );
+            window.render_frame(cx);
+            assert_eq!(window.find(action).bounds(), button);
+            if cancel {
+                window.press("escape", cx);
+            } else {
+                window.click(action, cx);
+            }
+            window.render_frame(cx);
+            assert!(!window.has_active_dialog(cx));
+            assert!(focus.is_focused(window));
+        })
+        .unwrap();
+        settle(cx, handle);
+    }
+    assert_eq!(*answers.borrow(), [0, 1]);
+    let _ = session.close().wait();
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .unwrap();
 }
 
 /// A refusal reaches the window's toast stack.

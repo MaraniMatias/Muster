@@ -327,6 +327,10 @@ fn a_broken_file_opens_the_panel_says_so_and_is_never_written_over(cx: &mut Test
     std::fs::write(panel.path(), "{ not json").unwrap();
     panel.reopen(cx);
     cx.update_window(panel.fixture.handle, |_, window, _| {
+        let failure = window.find("settings-error");
+        assert!(failure.visible());
+        assert_eq!(failure.role(), Some(gpui_kit::Role::Alert));
+        assert!(failure.label().unwrap().contains("settings.json"));
         assert!(
             window.find("settings-apply").visible(),
             "the panel opens on a file it could not read"
@@ -454,6 +458,71 @@ fn the_body_scrolls_to_the_rows_that_do_not_fit(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
+    dispose(&panel.fixture, cx);
+}
+
+#[gpui_kit::test]
+fn settings_rows_are_reachable_without_scrolling_the_footer(cx: &mut TestAppContext) {
+    let panel = open_panel(cx);
+    for (width, height) in [(900., 600.), (1440., 884.)] {
+        cx.update_window(panel.fixture.handle, |_, window, cx| {
+            window.resize(gpui_kit::size(px(width), px(height)));
+            window.render_frame(cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        for (section, (button, rows)) in SECTIONS.iter().enumerate() {
+            select_section(cx, &panel, section);
+            scroll_to_the_top(cx, &panel);
+            let footer = cx
+                .update_window(panel.fixture.handle, |_, window, _| {
+                    let content = window.find("settings-content").bounds();
+                    let apply = window.find("settings-apply").bounds();
+                    assert!(content.bottom() <= apply.top());
+                    assert!(apply.bottom() <= window.viewport_size().height);
+                    assert_eq!(window.find(*button).selected(), Some(true));
+                    assert_eq!(
+                        window.find("settings-heading").label(),
+                        window.find(*button).label()
+                    );
+                    for id in [
+                        "settings-show-shortcuts",
+                        "settings-path",
+                        "settings-reset",
+                        "settings-cancel",
+                        "settings-apply",
+                    ] {
+                        assert!(window.find(id).visible(), "{id} at {width} × {height}");
+                    }
+                    for &id in *rows {
+                        let bounds = window.find(id).bounds();
+                        assert!(
+                            bounds.left() >= content.left() && bounds.right() <= content.right(),
+                            "{id}: {bounds:?} in {content:?}"
+                        );
+                        if section == 0 {
+                            assert!(
+                                bounds.top() >= content.top()
+                                    && bounds.bottom() <= content.bottom(),
+                                "{id}: {bounds:?} in {content:?}"
+                            );
+                        }
+                    }
+                    apply
+                })
+                .unwrap();
+            scroll_body(cx, &panel, -600.);
+            cx.update_window(panel.fixture.handle, |_, window, _| {
+                let last = window.find(*rows.last().unwrap());
+                assert!(last.visible(), "{button} at {width} × {height}");
+                assert!(
+                    last.bounds().bottom() <= window.find("settings-content").bounds().bottom()
+                );
+                assert_eq!(window.find("settings-apply").bounds(), footer);
+            })
+            .unwrap();
+        }
+    }
     dispose(&panel.fixture, cx);
 }
 
@@ -771,6 +840,158 @@ fn a_checkbox_changes_only_the_draft_until_apply(cx: &mut TestAppContext) {
     dispose(&panel.fixture, cx);
 }
 
+/// Mount the real inspector without a terminal or the user's startup preferences.
+fn open_sticky_tree(
+    cx: &mut TestAppContext,
+    directory: &std::path::Path,
+    saved: AppSettings,
+) -> (
+    gpui_kit::AnyWindowHandle,
+    gpui_kit::Entity<super::TerminalWindow>,
+) {
+    use muster_core::{files::FileEntry, navigation::OpenedDirectory, workspace::Repo};
+
+    let repo = Repo::plain(directory, "test").unwrap();
+    let checkout_id = repo.checkouts[0].id.clone();
+    let task = cx.update(|cx| {
+        gpui_kit::init(cx);
+        super::load_fonts(cx);
+        crate::theme::install_palette(cx, saved.editor.font_size as f32);
+        cx.set_reduce_motion(true);
+        gpui_kit::open_window(
+            super::window_bounds(Default::default(), cx),
+            cx,
+            move |window, cx| {
+                cx.new(|cx| {
+                    let mut app = super::TerminalWindow::empty(Default::default(), true, cx);
+                    app.apply_display_preferences(&saved, window, cx);
+                    let key = |path: &str| (checkout_id.clone(), path.to_owned());
+                    for (parent, name, path) in
+                        [("", "src", "src"), ("src", "nested", "src/nested")]
+                    {
+                        app.files_panel.expanded_files.insert(key(path));
+                        app.files_panel.file_entries.insert(
+                            key(parent),
+                            vec![FileEntry {
+                                name: name.into(),
+                                path: path.into(),
+                                directory: true,
+                            }],
+                        );
+                    }
+                    app.files_panel.file_entries.insert(
+                        key("src/nested"),
+                        (0..160)
+                            .map(|i| FileEntry {
+                                name: format!("f{i}.rs"),
+                                path: format!("src/nested/f{i}.rs"),
+                                directory: false,
+                            })
+                            .collect(),
+                    );
+                    app.navigation
+                        .merge(OpenedDirectory { repo, checkout_id }, true);
+                    app
+                })
+            },
+        )
+    });
+    crate::test_window::finish(cx, task).unwrap()
+}
+
+#[gpui_kit::test]
+fn sticky_folders_follow_only_saved_settings_without_moving_the_tree(cx: &mut TestAppContext) {
+    use crate::theme::compact::ROW_HEIGHT;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("settings.json");
+    std::fs::write(&path, r#"{"ui":{"treeStickyScroll":false}}"#).unwrap();
+    let (handle, view) = open_sticky_tree(cx, directory.path(), settings::load(&path).unwrap());
+    let offset = point(px(0.), px(-80. * ROW_HEIGHT));
+    let row = "file-name-src/nested/f82.rs";
+    let geometry = cx
+        .update_window(handle, |_, window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            let scroll = view.read(cx).frame.files_scroll.clone();
+            scroll.set_offset(offset);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find("file-stack").is_none());
+            assert!(window.find(row).visible());
+            assert_eq!(scroll.offset(), offset);
+            (scroll.bounds(), window.find(row).bounds())
+        })
+        .unwrap();
+
+    let toggle_draft = |cx: &mut TestAppContext, current: bool| {
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |app, cx| app.open_settings_at(path.clone(), window, cx));
+            window.render_frame(cx);
+            assert_eq!(window.find("settings-ui-sticky").checked(), Some(current));
+            window.click("settings-ui-sticky", cx);
+            assert_eq!(window.find("settings-ui-sticky").checked(), Some(!current));
+            assert_eq!(window.try_find("file-stack").is_some(), current);
+        })
+        .unwrap();
+    };
+    for enabled in [true, false] {
+        toggle_draft(cx, !enabled);
+        cx.update_window(handle, |_, window, cx| {
+            // Isolate the asynchronous Apply from the checkbox's own focus transfer.
+            let inspector = view.read(cx).frame.files_panel_focus.clone();
+            inspector.focus(window, cx);
+            view.update(cx, |app, cx| app.apply_settings_draft(window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let app = view.read(cx);
+            assert!(app.dialogs.settings.is_none());
+            assert!(app.frame.files_panel_focus.is_focused(window));
+            assert_eq!(app.frame.files_scroll.offset(), offset);
+            assert_eq!(
+                (app.frame.files_scroll.bounds(), window.find(row).bounds()),
+                geometry
+            );
+            assert_eq!(window.try_find("file-stack").is_some(), enabled);
+            if enabled {
+                assert!(window.find("file-stack-name-src/nested").visible());
+                assert_eq!(
+                    window.find("file-stack").bounds().size.height,
+                    px(2. * ROW_HEIGHT)
+                );
+            }
+        })
+        .unwrap();
+    }
+
+    toggle_draft(cx, false);
+    cx.update_window(handle, |_, window, cx| {
+        window.click("settings-cancel", cx);
+        assert!(view.read(cx).dialogs.settings.is_none());
+        assert!(window.try_find("file-stack").is_none());
+    })
+    .unwrap();
+
+    toggle_draft(cx, false);
+    // The file became invalid after the panel opened. Apply must refuse the write.
+    std::fs::write(&path, "{").unwrap();
+    cx.update_window(handle, |_, window, cx| window.click("settings-apply", cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let draft = view.read(cx).dialogs.settings.as_ref().unwrap();
+        assert!(draft.error.is_some());
+        assert!(draft.draft.ui.tree_sticky_scroll);
+        assert!(window.try_find("file-stack").is_none());
+    })
+    .unwrap();
+    super::sidebar_tests::close_window(handle, &view, cx);
+}
+
 #[gpui_kit::test]
 fn interface_names_the_opacity_controls_and_explains_the_scale(cx: &mut TestAppContext) {
     let panel = open_panel(cx);
@@ -817,6 +1038,7 @@ fn appearance_previews_and_the_keyboard_picker_share_one_draft(cx: &mut TestAppC
             window.click(preview, cx);
             window.render_frame(cx);
             assert_eq!(window.find("settings-appearance").value(), Some(label));
+            assert_eq!(window.find(preview).selected(), Some(true));
             assert_eq!(
                 window
                     .find("settings-editor-opacity")
@@ -833,6 +1055,49 @@ fn appearance_previews_and_the_keyboard_picker_share_one_draft(cx: &mut TestAppC
     })
     .unwrap();
     assert!(!panel.path().exists());
+    dispose(&panel.fixture, cx);
+}
+
+#[gpui_kit::test]
+fn system_veto_updates_the_explanation_without_replacing_the_glass_request(
+    cx: &mut TestAppContext,
+) {
+    use crate::material::Material;
+
+    let panel = open_panel(cx);
+    let view = &panel.fixture.view;
+    cx.update_window(panel.fixture.handle, |_, window, cx| {
+        view.update(cx, |app, cx| Material::Glass.apply(app, window, cx));
+        window.render_frame(cx);
+        window.click("preview-glass", cx);
+        window.render_frame(cx);
+        assert!(window
+            .find("settings-appearance-help")
+            .label()
+            .unwrap()
+            .contains("Glass"));
+        view.update(cx, |app, cx| Material::Graphite.apply(app, window, cx));
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).frame.material, Material::Graphite);
+        assert_eq!(window.find("settings-appearance").value(), Some("Glass"));
+        assert_eq!(window.find("preview-glass").selected(), Some(true));
+        assert!(window
+            .find("settings-appearance-help")
+            .label()
+            .unwrap()
+            .contains("Graphite"));
+        window.click("settings-apply", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        settings::load(&panel.path()).unwrap().appearance.mode,
+        PanelAppearance::Glass
+    );
+    assert_eq!(
+        view.read_with(cx, |app, _| app.frame.material),
+        Material::Graphite
+    );
     dispose(&panel.fixture, cx);
 }
 
@@ -868,6 +1133,8 @@ fn graphite_preserves_independent_opacities_and_reset_can_be_canceled(cx: &mut T
     cx.update_window(panel.fixture.handle, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find("settings-appearance").value(), Some("Graphite"));
+        assert_eq!(window.find("preview-graphite").selected(), Some(true));
+        assert_eq!(window.find("preview-automatic").selected(), Some(false));
         for id in opacity_ids {
             assert_eq!(window.find(id).disabled(), Some(true));
         }
@@ -1122,6 +1389,23 @@ fn blocked_apply_keeps_the_ui_responsive_and_failure_keeps_the_draft(cx: &mut Te
             .as_deref()
             .is_some_and(|error| error.contains("blocked test failure"))
     }));
+    cx.update_window(panel.fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        let error = window.find("settings-error");
+        assert!(error.visible());
+        assert!(error.label().unwrap().contains("blocked test failure"));
+        assert!(error.bounds().bottom() <= window.find("settings-apply").bounds().top());
+        assert!(window.find("settings-cancel").visible());
+        assert_ne!(window.find("settings-apply").disabled(), Some(true));
+        window.click("settings-apply", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |app, _| app.dialogs.settings.is_none()));
+    assert_eq!(
+        settings::load(&panel.path()).unwrap().terminal.font_size,
+        23.
+    );
     dispose(&panel.fixture, cx);
 }
 

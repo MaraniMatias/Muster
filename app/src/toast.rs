@@ -3,15 +3,19 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::Sizable;
+use gpui_kit::component::{Icon, Sizable, Theme};
 use gpui_kit::{
     div, px, AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement, Styled, TestSupportExt,
+    SharedString, StatefulInteractiveElement, Styled, TestSupportExt,
 };
 
-use crate::{app::TerminalWindow, theme::Roles};
+use crate::{
+    app::TerminalWindow,
+    theme::{compact, Roles},
+};
 
 const MAX_TOASTS: usize = 3;
+const MESSAGE_LINE_HEIGHT: f32 = 18.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Level {
@@ -24,13 +28,6 @@ impl Level {
         match self {
             Self::Error => Duration::from_secs(6),
             Self::Info => Duration::from_secs(3),
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Error => "Error",
-            Self::Info => "Info",
         }
     }
 }
@@ -167,6 +164,7 @@ impl TerminalWindow {
             return None;
         }
         let roles = Roles::of(cx);
+        let radius = Theme::global(cx).radius_lg;
         let weak = cx.weak_entity();
         Some(
             div()
@@ -175,64 +173,77 @@ impl TerminalWindow {
                 .absolute()
                 .left_0()
                 .right_0()
-                .bottom(px(16.))
+                .bottom_4()
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(6.))
+                .gap_1()
                 .children(self.interaction.toasts.items.iter().map(|toast| {
                     let id = toast.id;
-                    let message = if toast.occurrences > 1 {
+                    let message = SharedString::from(if toast.occurrences > 1 {
                         format!("{} ×{}", toast.message, toast.occurrences)
                     } else {
                         toast.message.clone()
-                    };
-                    let label = toast.level.label();
-                    let ink = match toast.level {
-                        Level::Error => roles.status.danger,
-                        Level::Info => roles.text_muted,
+                    });
+                    let (role, icon, ink, dismiss_label) = match toast.level {
+                        Level::Error => (
+                            Role::Alert,
+                            IconName::TriangleAlert,
+                            roles.status.danger_text,
+                            "Dismiss error",
+                        ),
+                        Level::Info => (
+                            Role::Status,
+                            IconName::Info,
+                            roles.text_muted,
+                            "Dismiss message",
+                        ),
                     };
                     let dismiss = weak.clone();
                     div()
                         .id(format!("toast-{id}"))
-                        .role(match toast.level {
-                            Level::Error => Role::Alert,
-                            Level::Info => Role::Status,
-                        })
+                        .role(role)
+                        .aria_label(message.clone())
                         .test_support()
+                        .occlude()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(compact::INSET))
                         .w_full()
                         .max_w(px(420.))
-                        .rounded(px(8.))
-                        .px(px(10.))
-                        .py(px(8.))
-                        .relative()
+                        .rounded(radius)
+                        .px(px(compact::INSET))
+                        .py_1()
                         .border_1()
                         .border_color(roles.border_strong)
                         .bg(roles.surface_raised)
                         .text_color(roles.text)
-                        .text_size(px(13.))
+                        .text_size(px(compact::ROW_TEXT_PX))
                         .shadow_md()
+                        .child(Icon::new(icon).size(px(compact::ICON)).text_color(ink))
+                        // Scroll the message, never its dismiss button or the other notices.
                         .child(
                             div()
-                                .absolute()
-                                .left_0()
-                                .top_0()
-                                .bottom_0()
-                                .w(px(3.))
-                                .bg(ink),
+                                .id(format!("toast-message-{id}"))
+                                .test_support()
+                                .flex_1()
+                                .min_w_0()
+                                .line_height(px(MESSAGE_LINE_HEIGHT))
+                                .max_h(px(3. * MESSAGE_LINE_HEIGHT))
+                                .overflow_y_scroll()
+                                .child(message),
                         )
-                        .child(div().flex_1().min_w_0().child(message.clone()))
                         .child(
                             Button::new(format!("dismiss-toast-{id}"))
                                 .ghost()
                                 .small()
-                                .compact()
+                                .size(px(compact::CONTROL_HEIGHT))
                                 .icon(IconName::X)
-                                .accessibility_label(format!("Dismiss {label}: {message}"))
-                                .on_click(move |_, _, cx| {
+                                .accessibility_label(dismiss_label)
+                                .on_click(move |event, window, cx| {
+                                    if event.is_keyboard() {
+                                        window.focus_prev(cx);
+                                    }
                                     let _ = dismiss.update(cx, |app, cx| app.dismiss_toast(id, cx));
                                 }),
                         )

@@ -54,6 +54,8 @@ pub(crate) struct DiffView {
     pub(crate) ready: std::collections::HashSet<String>,
     pointer_down: bool,
     resume_composer: bool,
+    /// Scroll cursor only. Never replace the reader’s selection or a draft mark.
+    pub(crate) note_cursor: Option<String>,
     _events: Subscription,
 }
 
@@ -458,10 +460,15 @@ fn diff_file_header_row(
     roles: Roles,
 ) -> AnyElement {
     let (status, added, removed) = stats.get(file.path().as_str()).cloned().unwrap_or_default();
-    // Legacy's column order: the letter that says what Git did,
+    // Git status, file glyph and path, then counts and the open button.
     // then the path, then the counts.
     let marker = crate::inspector::change_marker(&status);
     let path = file.path().to_string();
+    let (parent, name) = path
+        .rsplit_once('/')
+        .map_or(("", path.as_str()), |(folder, name)| {
+            (&path[..=folder.len()], name)
+        });
     // The pinned copy is named in a namespace of its own rather than
     // with a suffix: a suffix is a name a file can have, so the copy
     // of `a.rs` and the row of `a.rs-pinned` would be one id.
@@ -503,15 +510,42 @@ fn diff_file_header_row(
                     .child(marker),
             )
         })
+        .child(crate::file_icons::element(
+            format!("diff-{copy}icon-{path}"),
+            name,
+            false,
+            px(crate::theme::compact::ICON),
+            &roles,
+        ))
         .child(
             div()
                 .id(format!("diff-{copy}path-{}", file.path()))
                 .test_support()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .text_size(px(11.))
-                .child(file.path().clone()),
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .text_size(px(12.))
+                .aria_label(path.clone())
+                .when(!parent.is_empty(), |line| {
+                    line.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(roles.text_muted)
+                            .child(parent.to_owned()),
+                    )
+                })
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w_full()
+                        .truncate()
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .child(name.to_owned()),
+                )
+                .resting_tooltip(path.clone()),
         )
         .when_some(added.filter(|n| *n != 0), |row, n| {
             row.child(
@@ -561,25 +595,57 @@ fn diff_file_header_row(
         .into_any_element()
 }
 
+fn review_position(note: &muster_core::review::ReviewNote) -> DiffLinePosition {
+    DiffLinePosition::new(
+        note.path.clone(),
+        match note.side {
+            ReviewSide::Old => DiffSide::Original,
+            ReviewSide::New => DiffSide::Modified,
+        },
+        note.line_end.unwrap_or(note.line_start),
+    )
+}
+
+fn review_card_heading(label: &'static str, roles: Roles) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_1()
+        .text_color(roles.accent)
+        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+        .child(
+            gpui_kit::component::Icon::new(IconName::MessageSquare)
+                .size(px(crate::theme::compact::ICON)),
+        )
+        .child(label)
+}
+
+fn review_card_range(side: &str, start: usize, end: usize) -> String {
+    if start == end {
+        format!("{side} line {start}")
+    } else {
+        format!("{side} lines {start}–{end}")
+    }
+}
+
 fn review_composer_card(
-    composer_input: Option<&Entity<gpui_kit::component::input::TextareaState>>,
-    composer_picker: Option<&Entity<gpui_kit::component::select::SelectState<Vec<SharedString>>>>,
-    composer_lines: (usize, usize),
-    composer_side: &str,
-    composer_can_save: bool,
+    composer: ComposerInputs<'_>,
     annotation_weak: &gpui_kit::WeakEntity<TerminalWindow>,
     roles: Roles,
 ) -> AnyElement {
-    let (Some(input), Some(picker)) = (composer_input, composer_picker) else {
+    let (Some(input), Some(picker)) = (composer.input, composer.picker) else {
         return div().into_any_element();
     };
     let save = annotation_weak.clone();
     let cancel = annotation_weak.clone();
-    let (start, end) = composer_lines;
-    let range = if start == end {
-        format!("{composer_side} line {start}")
+    let (start, end) = composer.lines;
+    let range = review_card_range(composer.side, start, end);
+    let composer_can_save = composer.can_save;
+    let draft_hint = if composer.editing {
+        "Unsaved edits aren’t included."
     } else {
-        format!("{composer_side} lines {start}–{end}")
+        "Draft · Not included yet"
     };
     let save_shortcut_hint = if cfg!(target_os = "macos") {
         "Cmd+Return to save"
@@ -591,20 +657,16 @@ fn review_composer_card(
         .id("review-composer-card")
         .test_support()
         .font_family(UI_FONT_FAMILY)
-        .text_size(px(12.))
-        // The toolkit draws every annotation inside a padded box.
-        // The composer is the one annotation that is a row of the
-        // diff rather than a card laid over it, so it takes that
-        // padding back — twelve pixels is the wrapper's own
-        // `px_3 py_3` — and sits flush between the lines above and
-        // below it.
+        .text_xs()
+        .text_color(roles.text_muted)
+        .min_w_0()
+        // Cancel the annotation wrapper's padding so the draft sits flush between lines.
         .m_neg_3()
         .border_1()
         .border_color(roles.accent)
         .bg(roles.surface)
-        // What is inside the box is Legacy's: the field has room
-        // to write in and the buttons are not glued to it.
-        .p_2()
+        .px_2()
+        .py_1()
         .on_key_down(move |event, _, cx| {
             if event.keystroke.key.eq_ignore_ascii_case("escape") {
                 let _ = cancel_escape.update(cx, |app, cx| app.cancel_review_note(cx));
@@ -612,57 +674,68 @@ fn review_composer_card(
             }
         })
         .child(
-            // Keep the range label and its start picker together.
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
-                .text_size(px(11.))
-                .text_color(roles.text_muted)
+                .child(review_card_heading(
+                    if composer.editing {
+                        "Edit note"
+                    } else {
+                        "Draft note"
+                    },
+                    roles,
+                ))
                 .child(
                     div()
-                        .id("review-composer-range")
-                        .test_support()
+                        .flex()
                         .min_w_0()
-                        .flex_shrink_0()
-                        .aria_label(range.clone())
-                        .child(range),
-                )
-                .child(
-                    // The select fills whatever the wrapper is,
-                    // so the row's own width is what makes it
-                    // compact rather than a whole-field control.
-                    div().w(px(56.)).flex_shrink_0().child(
-                        Select::new(picker)
-                            .id("review-range-start")
-                            .xsmall()
-                            .bg(roles.surface_base)
-                            .menu_width(px(96.))
-                            .accessibility_label("First line of the range"),
-                    ),
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .id("review-composer-range")
+                                .test_support()
+                                .min_w_0()
+                                .aria_label(range.clone())
+                                .child(range),
+                        )
+                        .child(
+                            div()
+                                .w(px(56.))
+                                .flex_none()
+                                .child(
+                                    Select::new(picker)
+                                        .id("review-range-start")
+                                        .xsmall()
+                                        .bg(roles.surface_base)
+                                        .menu_width(px(96.))
+                                        .accessibility_label("First line of the range"),
+                                )
+                                .resting_tooltip("Choose the first line of the range"),
+                        ),
                 )
                 .child(
                     div()
-                        .id("review-draft-hint")
+                        .id("review-composer-save-shortcut")
                         .test_support()
-                        .min_w_0()
-                        .text_color(roles.accent)
-                        .child("Draft · Unsaved edits aren’t included"),
+                        .ml_auto()
+                        .aria_label(save_shortcut_hint)
+                        .child(save_shortcut_hint),
                 ),
         )
         .child(
-            // Legacy's field: a field of its own that turns the
-            // accent blue while it has focus, which is what
-            // `.review-note-input:focus` did there. The state
-            // grows it from one row to six as the note is written.
             Textarea::new(input)
+                .small()
                 .w_full()
-                .mt_2()
+                .mt_1()
                 .bg(roles.surface_base)
                 .px_2()
                 .py_1()
                 .font_family(UI_FONT_FAMILY)
-                .text_size(px(12.))
+                .text_size(px(crate::theme::compact::ROW_TEXT_PX))
+                .text_color(roles.text)
                 .aria_label("Review note")
                 .into_any_element(),
         )
@@ -670,36 +743,49 @@ fn review_composer_card(
             div()
                 .flex()
                 .items_center()
+                .flex_wrap()
                 .gap_1()
-                .mt_2()
-                .flex_row_reverse()
-                .child(
-                    Button::new("save-review-note")
-                        .primary()
-                        .xsmall()
-                        .label("Save")
-                        .disabled(!composer_can_save)
-                        .on_click(move |_, _, cx| {
-                            let _ = save.update(cx, |app, cx| app.save_review_note(cx));
-                        }),
-                )
-                .child(
-                    Button::new("cancel-review-note")
-                        .ghost()
-                        .xsmall()
-                        .label("Cancel")
-                        .on_click(move |_, _, cx| {
-                            let _ = cancel.update(cx, |app, cx| app.cancel_review_note(cx));
-                        }),
-                )
+                .mt_1()
                 .child(
                     div()
-                        .id("review-composer-save-shortcut")
+                        .id("review-draft-hint")
                         .test_support()
-                        .text_size(px(10.))
-                        .text_color(roles.text_muted)
-                        .aria_label(save_shortcut_hint)
-                        .child(save_shortcut_hint),
+                        .min_w_0()
+                        .aria_label(draft_hint)
+                        .child(draft_hint),
+                )
+                // Keep the actions together, in tab order, even when the hint needs its own row.
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .ml_auto()
+                        .gap_1()
+                        .child(
+                            Button::new("cancel-review-note")
+                                .ghost()
+                                .small()
+                                .label("Cancel")
+                                .resting_tooltip("Cancel editing (Esc)")
+                                .on_click(move |_, _, cx| {
+                                    let _ = cancel.update(cx, |app, cx| app.cancel_review_note(cx));
+                                }),
+                        )
+                        .child(
+                            Button::new("save-review-note")
+                                .primary()
+                                .small()
+                                .label("Save note")
+                                .disabled(!composer_can_save)
+                                .resting_tooltip(if composer_can_save {
+                                    save_shortcut_hint
+                                } else {
+                                    "Write a note before saving."
+                                })
+                                .on_click(move |_, _, cx| {
+                                    let _ = save.update(cx, |app, cx| app.save_review_note(cx));
+                                }),
+                        ),
                 ),
         )
         .into_any_element()
@@ -719,19 +805,24 @@ fn review_note_card(
     let copy = annotation_weak.clone();
     let accept = annotation_weak.clone();
     let delete = annotation_weak.clone();
-    // What a saved note can be asked to do goes where every other row
-    // of this app keeps its actions: at the right-hand end, on the
-    // note's own header row. They are icons rather than labelled
-    // buttons, so the note reads as the card's text and not as its
-    // footer, and each one names itself for the tooltip and for a
-    // screen reader that cannot see the drawing.
+    let range = review_card_range(
+        note.side.as_str(),
+        note.line_start,
+        note.line_end.unwrap_or(note.line_start),
+    );
     let mut card = div()
         .id(format!("review-card-{}", note.id))
         .test_support()
-        .px_3()
-        .py_2()
+        .min_w_0()
+        .px_2()
+        .py_3()
+        .rounded(px(crate::theme::compact::CONTROL_RADIUS))
+        .border_1()
+        .border_color(roles.border_strong)
         .bg(roles.surface)
-        .text_size(px(11.))
+        .font_family(UI_FONT_FAMILY)
+        .text_xs()
+        .text_color(roles.text_muted)
         .child(
             div()
                 .flex()
@@ -742,17 +833,12 @@ fn review_note_card(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .text_color(roles.text_muted)
-                        .child(format!(
-                            "{}:{}{}",
-                            note.side.as_str(),
-                            note.line_start,
-                            note.line_end
-                                .filter(|end| *end != note.line_start)
-                                .map(|end| format!("-{end}"))
-                                .unwrap_or_default()
-                        )),
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(review_card_heading("Saved note", roles))
+                        .child(div().min_w_0().child(range)),
                 )
                 .child({
                     let id = note_id.clone();
@@ -797,7 +883,13 @@ fn review_note_card(
                         })
                 }),
         )
-        .child(div().py_1().child(note.content.clone()));
+        .child(
+            div()
+                .py_1()
+                .text_size(px(crate::theme::compact::ROW_TEXT_PX))
+                .text_color(roles.text)
+                .child(note.content.clone()),
+        );
     if note.outdated {
         let message = if include_outdated {
             "Outdated · Included in review"
@@ -831,7 +923,7 @@ fn review_note_card(
                 Button::new(format!("accept-review-{}", note.id))
                     .ghost()
                     .small()
-                    .label("Accept")
+                    .label("Accept current lines")
                     .resting_tooltip("Keep this note on the lines it names")
                     .on_click(move |_, _, cx| {
                         let _ = accept.update(cx, |app, cx| {
@@ -879,13 +971,14 @@ fn diff_notice_row(
 type ComposerInputRef<'a> = Option<&'a Entity<gpui_kit::component::input::TextareaState>>;
 type ComposerPickerRef<'a> =
     Option<&'a Entity<gpui_kit::component::select::SelectState<Vec<SharedString>>>>;
-type ComposerInputs<'a, 'b, 'c> = (
-    ComposerInputRef<'a>,
-    ComposerPickerRef<'b>,
-    (usize, usize),
-    &'c str,
-    bool,
-);
+struct ComposerInputs<'a> {
+    input: ComposerInputRef<'a>,
+    picker: ComposerPickerRef<'a>,
+    lines: (usize, usize),
+    side: &'a str,
+    can_save: bool,
+    editing: bool,
+}
 type ReviewNoteViews<'a> =
     &'a std::collections::HashMap<String, (muster_core::review::ReviewNote, AnchorOutcome)>;
 type ReviewNotices<'a> = &'a std::collections::HashMap<String, (String, bool)>;
@@ -895,25 +988,15 @@ fn diff_annotation_element(
     annotation: &DiffAnnotation,
     roles: Roles,
     mono: gpui_kit::Pixels,
-    composer: ComposerInputs<'_, '_, '_>,
+    composer: ComposerInputs<'_>,
     notes: AnnotationNotes<'_, '_>,
     context: (&str, &str, &gpui_kit::WeakEntity<TerminalWindow>),
 ) -> AnyElement {
-    let (composer_input, composer_picker, composer_lines, composer_side, composer_can_save) =
-        composer;
     let (note_views, notices, include_outdated) = notes;
     let (checkout_id, id, annotation_weak) = context;
     let annotation_id = annotation.id().to_string();
     if annotation_id == "review-composer" {
-        return review_composer_card(
-            composer_input,
-            composer_picker,
-            composer_lines,
-            composer_side,
-            composer_can_save,
-            annotation_weak,
-            roles,
-        );
+        return review_composer_card(composer, annotation_weak, roles);
     }
     if let Some((note, outcome)) = note_views.get(&annotation_id) {
         return review_note_card(
@@ -947,9 +1030,7 @@ fn review_title_row(
 ) -> AnyElement {
     let (title, selected, source) = heading;
     let (weak, close) = entities;
-    let exporting_review = review.exporting;
-    let destination_busy = review.destination_busy;
-    let opencode_loading = review.opencode_loading;
+
     let opencode_selected = review.opencode_selected();
     let has_pending_opencode = !crate::review::can_start_opencode_round(&review.opencode_rounds);
     let (suggest_disabled, suggest_help) = suggest;
@@ -967,13 +1048,25 @@ fn review_title_row(
                 .min_w_0()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap_1()
+                .when_some(selected.as_deref(), |row, path| {
+                    row.child(crate::file_icons::element(
+                        "review-file-icon",
+                        path.rsplit('/').next().unwrap_or(path),
+                        false,
+                        px(crate::theme::compact::ICON),
+                        &roles,
+                    ))
+                })
                 .child(
                     div()
+                        .id("review-title")
+                        .test_support()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(DIFF_CHROME_PX))
-                        .text_color(roles.text_muted)
+                        .text_size(px(crate::theme::compact::ROW_TEXT_PX))
+                        .text_color(roles.text)
+                        .resting_tooltip(title.clone())
                         .child(title),
                 )
                 // Legacy's document toolbar: the path, and the
@@ -1016,7 +1109,7 @@ fn review_title_row(
         .child({
             let primary = weak.clone();
             let choose = weak.clone();
-            let busy = exporting_review || destination_busy || opencode_loading;
+            let busy = review.output_busy();
             let unavailable = note_count == 0 || busy;
             let label = if opencode_selected {
                 "Send to OpenCode"
@@ -1180,7 +1273,8 @@ fn review_secondary_row(
     weak: &gpui_kit::WeakEntity<TerminalWindow>,
     roles: Roles,
     review: &crate::review::ReviewState,
-    summary: Option<String>,
+    summary: Option<AnyElement>,
+    stats: Option<AnyElement>,
     has_outdated: bool,
     exported: Option<String>,
 ) -> AnyElement {
@@ -1219,11 +1313,12 @@ fn review_secondary_row(
         }
         _ => None,
     };
+    // Reserve a control's height before the first save adds note navigation.
+    // Otherwise the entire diff moves when a draft becomes a saved note.
     div().id("review-secondary-row").test_support()
-                            .flex().flex_wrap().items_center().gap_2().min_w_0().text_size(px(11.))
-                            .when_some(summary, |row, summary| row.child(div().id("review-note-count").test_support()
-                                .aria_label(format!("Review notes: {summary}"))
-                                .text_color(roles.text_muted).child(summary)))
+                            .flex().flex_wrap().items_center().gap_2().min_w_0().min_h(px(20.)).text_size(px(11.))
+                            .when_some(stats, |row, stats| row.child(stats))
+                            .when_some(summary, |row, summary| row.child(summary))
                             .when(has_outdated, |row| {
                                 let toggle = weak.clone();
                                 row.child(Checkbox::new("review-outdated")
@@ -1965,6 +2060,7 @@ impl TerminalWindow {
                     ready,
                     pointer_down: false,
                     resume_composer,
+                    note_cursor: None,
                     _events: events,
                 });
                 // A fresh diff state has nothing selected in it, so a note that
@@ -2042,14 +2138,7 @@ impl TerminalWindow {
             let Some(&complete) = complete_diffs.get(&note.path) else {
                 continue;
             };
-            let position = DiffLinePosition::new(
-                note.path.clone(),
-                match note.side {
-                    ReviewSide::Old => DiffSide::Original,
-                    ReviewSide::New => DiffSide::Modified,
-                },
-                note.line_end.unwrap_or(note.line_start),
-            );
+            let position = review_position(note);
             let outcome = review::anchor_outcome_hash(
                 note,
                 note_lines
@@ -2075,6 +2164,115 @@ impl TerminalWindow {
             note_views.insert(annotation_id, (note.clone(), outcome));
         }
         note_views
+    }
+
+    /// Cycle through loaded notes without changing the diff owner or draft.
+    fn step_review_note(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(view) = self.diff_pane.diff_view.as_mut() else {
+            return;
+        };
+        let (checkout, _) = &view.owner;
+        if self.diff_pane.open_diff.as_ref() != Some(&view.owner)
+            || self.navigation.active_checkout.as_ref() != Some(checkout)
+            || self.review.composer.is_some()
+        {
+            return;
+        }
+        let Some(notes) = self.review.notes.get(checkout) else {
+            return;
+        };
+        let candidates = notes
+            .iter()
+            .filter(|note| view.ready.contains(&note.path))
+            .collect::<Vec<_>>();
+        if candidates.is_empty() {
+            return;
+        }
+        let cursor = view
+            .note_cursor
+            .as_ref()
+            .and_then(|id| candidates.iter().position(|note| note.id == *id));
+        let index = match (cursor, forward) {
+            (None, true) => 0,
+            (Some(i), true) => (i + 1) % candidates.len(),
+            (None | Some(0), false) => candidates.len() - 1,
+            (Some(i), false) => i - 1,
+        };
+        let note = candidates[index];
+        view.note_cursor = Some(note.id.clone());
+        view.state.update(cx, |state, cx| {
+            let anchor = review_position(note);
+            if state.has_line(&anchor) {
+                state.scroll_to_line(anchor, cx);
+            } else {
+                state.scroll_to_file(&note.path, cx);
+            }
+        });
+    }
+
+    /// Use only the snapshot for the comparison on screen. Sidebar totals
+    /// can describe another origin. Missing is not zero.
+    fn review_change_stats(
+        &self,
+        checkout: &str,
+        selected: Option<&str>,
+        roles: Roles,
+    ) -> Option<AnyElement> {
+        if self.files_panel.git_status_errors.contains_key(checkout) {
+            return None;
+        }
+        let files = &self.files_panel.git_status.get(checkout)?.files;
+        let mut count = 0usize;
+        let (mut added, mut removed) = (Some(0u64), Some(0u64));
+        for file in files
+            .iter()
+            .filter(|file| selected.is_none_or(|path| path == file.path))
+        {
+            count += 1;
+            added = added.and_then(|total| total.checked_add(file.additions?));
+            removed = removed.and_then(|total| total.checked_add(file.deletions?));
+        }
+        if count == 0 {
+            return None;
+        }
+        let files = if count == 1 {
+            "1 file".to_owned()
+        } else {
+            format!("{count} files")
+        };
+        Some(
+            div()
+                .id("review-change-stats")
+                .test_support()
+                .flex()
+                .flex_wrap()
+                .min_w_0()
+                .items_center()
+                .gap_2()
+                .text_color(roles.text_muted)
+                .child(files)
+                .when_some(added, |row, n| {
+                    row.child(
+                        div()
+                            .id("review-additions")
+                            .test_support()
+                            .aria_label(format!("{n} additions"))
+                            .text_color(roles.status.success)
+                            .child(format!("+{n}")),
+                    )
+                })
+                .when_some(removed, |row, n| {
+                    row.child(
+                        div()
+                            .id("review-deletions")
+                            .test_support()
+                            .aria_label(format!("{n} deletions"))
+                            .text_color(roles.status.danger_text)
+                            .child(format!("−{n}")),
+                    )
+                })
+                .into_any_element(),
+        )
     }
 
     fn review_toolbar_element(
@@ -2121,7 +2319,63 @@ impl TerminalWindow {
             .get(checkout)
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let summary = (!notes.is_empty()).then(|| review_note_summary(notes.len(), note_count));
+        let summary = (!notes.is_empty()).then(|| {
+            let label = review_note_summary(notes.len(), note_count);
+            let ready = self.diff_pane.diff_view.as_ref().is_some_and(|view| {
+                view.owner == *owner && notes.iter().any(|note| view.ready.contains(&note.path))
+            });
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .id("review-note-count")
+                        .test_support()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_color(roles.text_muted)
+                        .child(
+                            gpui_kit::component::Icon::new(IconName::MessageSquare).size(px(12.)),
+                        )
+                        .aria_label(format!("Review notes: {label}"))
+                        .child(label),
+                )
+                .when(ready, |row| {
+                    row.children(
+                        [
+                            (
+                                "review-previous",
+                                IconName::ChevronUp,
+                                "Previous loaded note",
+                                false,
+                            ),
+                            (
+                                "review-next",
+                                IconName::ChevronDown,
+                                "Next loaded note",
+                                true,
+                            ),
+                        ]
+                        .map(|(id, icon, help, forward)| {
+                            use gpui_kit::component::Disableable;
+                            Button::new(id)
+                                .ghost()
+                                .xsmall()
+                                .compact()
+                                .icon(icon)
+                                .accessibility_label(help)
+                                .resting_tooltip(help)
+                                .disabled(self.review.composer.is_some())
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    app.step_review_note(forward, cx)
+                                }))
+                        }),
+                    )
+                })
+                .into_any_element()
+        });
         let has_outdated = notes.iter().any(|note| note.outdated);
         let weak = cx.weak_entity();
         let close = weak.clone();
@@ -2152,6 +2406,7 @@ impl TerminalWindow {
                 roles,
                 &self.review,
                 summary,
+                self.review_change_stats(checkout, selected.map(String::as_str), roles),
                 has_outdated,
                 exported,
             ))
@@ -2230,6 +2485,7 @@ impl TerminalWindow {
             self.review.composer.as_ref().filter(|composer| {
                 composer.checkout_id == *checkout && paths.contains(&composer.path)
             });
+        let editing = composer.is_some_and(|draft| draft.editing_id.is_some());
         let composer_input = composer.map(|composer| composer.input.clone());
         let composer_picker = composer.map(|composer| composer.start_picker.clone());
         let composer_can_save =
@@ -2356,13 +2612,14 @@ impl TerminalWindow {
                     annotation,
                     roles,
                     mono,
-                    (
-                        composer_input.as_ref(),
-                        composer_picker.as_ref(),
-                        composer_lines,
-                        composer_side,
-                        composer_can_save,
-                    ),
+                    ComposerInputs {
+                        input: composer_input.as_ref(),
+                        picker: composer_picker.as_ref(),
+                        lines: composer_lines,
+                        side: composer_side,
+                        can_save: composer_can_save,
+                        editing,
+                    },
                     (&note_views, &notices, include_outdated),
                     (&checkout_id, &id, &annotation_weak),
                 )

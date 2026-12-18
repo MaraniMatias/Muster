@@ -4,14 +4,19 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::component::{
     command::{Command, CommandItem, CommandState},
+    dialog::Dialog,
     WindowExt,
 };
 use gpui_kit::{
-    App, AppContext, Context, Entity, EntityId, IntoElement, Modifiers, ParentElement,
-    Subscription, Window,
+    canvas, div, px, rems, AnyElement, App, AppContext, Context, Entity, EntityId, IntoElement,
+    Modifiers, ParentElement, SharedString, Styled, Subscription, Window,
 };
 
 use crate::app::TerminalWindow;
+use crate::theme::{
+    compact::{INSET, ROW_HEIGHT, ROW_TEXT_PX},
+    Roles,
+};
 
 mod files;
 mod sessions;
@@ -232,28 +237,72 @@ pub(crate) fn open(
     let state = cx.new(|cx| CommandState::new(window, cx));
     let id = state.entity_id();
     let view = cx.weak_entity();
-    open_search_dialog(app, window, cx, state, "Commands", move |state, _, _| {
-        let view = view.clone();
-        let actions = actions.clone();
-        Command::new(state)
-            .placeholder("Search commands…")
-            .bordered(false)
-            .items(
-                actions
-                    .iter()
-                    .map(|&(_, label, _)| CommandItem::new().label(label)),
-            )
-            .on_confirm(move |index, window, cx| {
-                let Some((action, _, target)) = actions.get(index.row) else {
-                    return;
-                };
-                let _ = view.update(cx, |app, cx| {
-                    if action.target(app) == Some(target.as_str()) && dismiss(app, id, window, cx) {
-                        action.run(app, target, window, cx);
-                    }
-                });
-            })
-    });
+    open_search_dialog(
+        app,
+        window,
+        cx,
+        state,
+        |dialog, cx| compact_dialog(dialog, cx, "Commands"),
+        move |state, _, _| {
+            let view = view.clone();
+            let actions = actions.clone();
+            Command::new(state)
+                .placeholder("Search commands…")
+                .bordered(false)
+                .items(
+                    actions
+                        .iter()
+                        .map(|&(_, label, _)| CommandItem::new().label(label)),
+                )
+                .on_confirm(move |index, window, cx| {
+                    let Some((action, _, target)) = actions.get(index.row) else {
+                        return;
+                    };
+                    let _ = view.update(cx, |app, cx| {
+                        if action.target(app) == Some(target.as_str())
+                            && dismiss(app, id, window, cx)
+                        {
+                            action.run(app, target, window, cx);
+                        }
+                    });
+                })
+        },
+    );
+}
+
+fn compact_dialog(dialog: Dialog, cx: &App, title: &'static str) -> Dialog {
+    let roles = Roles::of(cx);
+    dialog
+        .w(px(528.))
+        .p(px(INSET))
+        .bg(roles.surface_raised)
+        .border_color(roles.border_strong)
+        .title(div().px(px(INSET)).text_size(px(ROW_TEXT_PX)).child(title))
+}
+
+/// Command measures all matches. Only build rich content for the slots
+/// prepainted by its virtual list. Keep one 26 px hit area per result.
+fn compact_result(
+    label: SharedString,
+    render: impl Fn(&App) -> AnyElement + 'static,
+) -> CommandItem {
+    let render = Rc::new(render);
+    CommandItem::new().label(label).child(move |_, _| {
+        let render = render.clone();
+        canvas(
+            move |bounds, window, cx| {
+                let mut row = render(cx);
+                row.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+                row
+            },
+            |_, mut row, window, cx| row.paint(window, cx),
+        )
+        .flex_1()
+        .h(px(ROW_HEIGHT))
+        // Cancel Command's px_2 / py_1p5 around the custom content.
+        .mx(rems(-0.5))
+        .my(rems(-0.375))
+    })
 }
 
 fn open_search_dialog<C: IntoElement + 'static>(
@@ -261,7 +310,7 @@ fn open_search_dialog<C: IntoElement + 'static>(
     window: &mut Window,
     cx: &mut Context<TerminalWindow>,
     state: Entity<CommandState>,
-    title: &'static str,
+    configure: impl Fn(Dialog, &App) -> Dialog + 'static,
     command: impl Fn(&Entity<CommandState>, &mut Window, &mut App) -> C + 'static,
 ) {
     let id = state.entity_id();
@@ -290,13 +339,12 @@ fn open_search_dialog<C: IntoElement + 'static>(
 
     let command = Rc::new(command);
     let focus_search = Rc::new(Cell::new(true));
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, _, cx| {
         let state = state.clone();
         let focus_search = focus_search.clone();
         let command = command.clone();
         let close_view = view.clone();
-        dialog
-            .title(title)
+        configure(dialog, cx)
             .overlay_closable(false)
             .content(move |content, window, cx| {
                 if focus_search.replace(false) {

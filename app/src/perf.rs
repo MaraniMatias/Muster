@@ -499,6 +499,101 @@ fn large_diff_fixture(file_count: usize, rows_per_file: usize) -> (GitStatus, Ve
     )
 }
 
+/// Measure query churn through the mounted command, including deferred updates
+/// and headless layout. Synthetic rows share one shell; no row is activated.
+#[gpui_kit::test]
+#[ignore = "a measurement, not a test; run it with --ignored --nocapture"]
+fn perf_session_picker_filter_churn(cx: &mut TestAppContext) {
+    use crate::command_palette::PaletteAction;
+    use muster_core::workspace::{Session, SessionStatus, SessionType};
+
+    const ROUNDS: u32 = 32;
+    for count in [64, 1024] {
+        let directory = tempfile::tempdir().unwrap();
+        let mut opened = muster_core::navigation::open_directory(directory.path()).unwrap();
+        opened.repo.name = "Atlas".into();
+        let checkout = opened.checkout_id.clone();
+        let fixture = open_perf_window(cx, opened);
+        cx.update_window(fixture.handle, |_, window, cx| {
+            fixture.view.update(cx, |app, cx| {
+                let terminals = &mut app.terminals_state.terminals;
+                let source = &terminals[fixture.session.id()];
+                let (view, shell) = (source.view.clone(), source.shell.clone());
+                for index in 0..count {
+                    let id = format!("worker-{index}");
+                    terminals.insert(
+                        id.clone(),
+                        crate::app::LiveTerminal {
+                            checkout_id: checkout.clone(),
+                            view: view.clone(),
+                            shell: shell.clone(),
+                        },
+                    );
+                    assert!(app.navigation.add_session(
+                        Session {
+                            id,
+                            checkout_id: checkout.clone(),
+                            name: "Worker".into(),
+                            created_at: "fixture".into(),
+                            session_type: SessionType::Shell,
+                            status: SessionStatus::Active,
+                        },
+                        None
+                    ));
+                }
+                assert!(PaletteAction::SwitchSession.run_shortcut(app, window, cx));
+            });
+        })
+        .unwrap();
+        let draw = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            cx.update_window(fixture.handle, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.run_until_parked();
+        };
+        draw(cx);
+        cx.update_window(fixture.handle, |_, window, cx| window.input("atlas", cx))
+            .unwrap();
+        draw(cx);
+        let mut total = Duration::ZERO;
+        for round in 0..=ROUNDS {
+            let start = Instant::now();
+            for narrow in [true, false] {
+                cx.update_window(fixture.handle, |_, window, cx| {
+                    if narrow {
+                        window.input("x", cx);
+                    } else {
+                        window.press("backspace", cx);
+                    }
+                })
+                .unwrap();
+                draw(cx);
+                if round == 0 {
+                    cx.update_window(fixture.handle, |_, window, _| {
+                        assert_eq!(
+                            window.try_find("session-choice-worker-0").is_some(),
+                            !narrow
+                        );
+                    })
+                    .unwrap();
+                }
+            }
+            if round != 0 {
+                total += start.elapsed();
+            }
+        }
+        report(
+            &format!("session picker: {count} synthetic rows"),
+            &[Figure {
+                name: "all → none → all + layout",
+                total,
+                each: total / ROUNDS,
+            }],
+        );
+        close_perf_window(fixture, cx);
+    }
+}
+
 /// The app's central diff state preparing and drawing many files and rows.
 #[gpui_kit::test]
 #[ignore = "a measurement, not a test; run it with --ignored --nocapture"]

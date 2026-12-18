@@ -1,17 +1,24 @@
 //! Window-local session search. Display order is never an activation target.
+use std::{cell::Cell, rc::Rc};
+
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
 use gpui_kit::{
-    div, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
+    div, prelude::FluentBuilder, px, relative, rems, AnyElement, App, AppContext, Context, Entity,
+    FontWeight, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, TestSupportExt, Window,
 };
-use muster_core::workspace::{Checkout, Repo, Session};
+use muster_core::workspace::{Checkout, Repo, RepoKind, Session};
 
 use super::{dismiss, open_search_dialog};
 use crate::app::{LiveTerminal, TerminalWindow};
-use crate::navigation::{checkout_title, session_title};
-use crate::sidebar::pi_badge;
-use crate::terminal::{SessionStatus, ShellState};
-use crate::theme::Roles;
+use crate::navigation::{checkout_title, foreground_program, session_title, ForegroundProgram};
+use crate::sidebar::{pi_badge, session_glyph};
+use crate::terminal::{PiTaskState, SessionStatus, ShellState};
+use crate::theme::{
+    compact::{CONTROL_RADIUS, HEADER_HEIGHT, ICON, INSET, ROW_TEXT_PX},
+    Roles,
+};
+use crate::tooltip::RestingTooltip;
 
 fn candidates(app: &TerminalWindow) -> impl Iterator<Item = (&Repo, &Checkout, &Session)> {
     app.navigation.repos.iter().flat_map(move |repo| {
@@ -87,6 +94,11 @@ impl Target {
 struct Row {
     target: Target,
     label: SharedString,
+    ordinal: SharedString,
+    display: [SharedString; 3],
+    program: Option<ForegroundProgram>,
+    badge: Option<(&'static str, PiTaskState)>,
+    current: bool,
     // Do not search the ordinal, Pi state or current marker.
     names: [String; 3],
 }
@@ -96,28 +108,134 @@ impl Row {
         target: Target,
         ordinal: usize,
         [name, repo, branch]: [&str; 3],
-        badge: Option<&str>,
+        program: Option<ForegroundProgram>,
+        badge: Option<(&'static str, PiTaskState)>,
         current: bool,
     ) -> Self {
-        let mut label = format!("{ordinal}   {name}");
-        if let Some(badge) = badge {
-            label.push_str("   ·   ");
-            label.push_str(badge);
-        }
-        if current {
-            label.push_str("   ·   Current");
-        }
-        label.push_str("   ·   ");
-        label.push_str(repo);
-        if repo != branch {
+        // The command's accessible name and tooltip never inherit visual truncation.
+        let mut label = format!("{ordinal} · {name} · {repo}");
+        if !branch.is_empty() {
             label.push_str(" / ");
             label.push_str(branch);
+        }
+        if current {
+            label.push_str(" · Current");
+        }
+        if let Some((badge, _)) = badge {
+            label.push_str(" · ");
+            label.push_str(badge);
         }
         Self {
             target,
             label: label.into(),
+            ordinal: ordinal.to_string().into(),
+            display: [name, repo, branch].map(|s| s.to_owned().into()),
+            program,
+            badge,
+            current,
             names: [name, repo, branch].map(str::to_lowercase),
         }
+    }
+
+    fn render(&self, selected: bool, digits: u32, cx: &App) -> AnyElement {
+        let roles = Roles::of(cx);
+        let [name, repo, branch] = &self.display;
+        let task = self.badge.map(|(_, task)| task);
+        let ink = match task {
+            Some(PiTaskState::Working) => roles.status.success,
+            Some(PiTaskState::Blocked) => roles.status.warning,
+            Some(PiTaskState::Error) => roles.status.danger_text,
+            _ => roles.text_muted,
+        };
+        let glyph = session_glyph(
+            self.program,
+            task == Some(PiTaskState::Working),
+            task == Some(PiTaskState::Blocked),
+            px(ICON),
+            if self.program.is_some() {
+                ink
+            } else {
+                roles.text_muted
+            },
+        );
+        div()
+            .id(format!("session-choice-{}", self.target.session))
+            .test_support()
+            .size_full()
+            .flex()
+            .items_center()
+            .px(px(INSET))
+            .gap_2()
+            .rounded(px(CONTROL_RADIUS))
+            .when(selected, |row| row.bg(roles.row_rest(true)))
+            .hover(move |style| style.bg(roles.row_hover(selected)))
+            .active(move |style| style.bg(roles.pressed))
+            .text_size(px(ROW_TEXT_PX))
+            .text_color(roles.text_muted)
+            .whitespace_nowrap()
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .w(rems(0.5 * digits as f32))
+                    .text_right()
+                    .child(self.ordinal.clone()),
+            )
+            .child(glyph)
+            .child(
+                div()
+                    .flex_none()
+                    .w(relative(0.22))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(roles.text)
+                    .child(name.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .when(!branch.is_empty(), |repo| repo.max_w(relative(0.4)))
+                            .child(repo.clone()),
+                    )
+                    .when(!branch.is_empty(), |context| {
+                        context.child("/").child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(branch.clone()),
+                        )
+                    }),
+            )
+            .when(self.current, |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(roles.text)
+                        .child("Current"),
+                )
+            })
+            .when_some(self.badge, |row, (badge, _)| {
+                row.child(div().flex_none().text_xs().text_color(ink).child(badge))
+            })
+            .when(selected && !self.current && self.badge.is_none(), |row| {
+                row.child(div().flex_none().text_xs().child("Enter"))
+            })
+            .resting_tooltip(self.label.clone())
+            .into_any_element()
     }
 }
 
@@ -160,7 +278,7 @@ type Confirm = dyn Fn(Target, &mut Window, &mut App);
 
 struct Picker {
     state: Entity<CommandState>,
-    rows: Vec<Row>,
+    rows: Rc<[Row]>,
     query: SharedString,
     matches: Vec<usize>,
     confirm: Box<Confirm>,
@@ -171,10 +289,17 @@ impl Picker {
         Self {
             state,
             matches: (0..rows.len()).collect(),
-            rows,
+            rows: rows.into(),
             query: SharedString::default(),
             confirm,
         }
+    }
+
+    fn item(&self, position: usize, index: usize, selected: Rc<Cell<usize>>) -> CommandItem {
+        let rows = self.rows.clone();
+        super::compact_result(rows[index].label.clone(), move |cx| {
+            rows[index].render(position == selected.get(), rows.len().ilog10() + 1, cx)
+        })
     }
 }
 
@@ -183,15 +308,24 @@ impl Render for Picker {
         let search = cx.weak_entity();
         let confirm = search.clone();
         let presented = self.query.clone();
+        let selected = Rc::new(Cell::new(
+            self.state
+                .read(cx)
+                .selected_index()
+                .map_or(0, |index| index.row),
+        ));
         Command::new(&self.state)
+            .aria_label("Switch session")
             .placeholder("Search terminals or worktrees…")
             .bordered(false)
             .filterable(false)
             .items(
                 self.matches
                     .iter()
-                    .map(|&index| CommandItem::new().label(self.rows[index].label.clone())),
+                    .enumerate()
+                    .map(|(position, &index)| self.item(position, index, selected.clone())),
             )
+            .on_select(move |index, _, _| selected.set(index.row))
             .empty(|_, _, cx| {
                 const MESSAGE: &str = "No matching sessions.";
                 div()
@@ -204,17 +338,31 @@ impl Render for Picker {
                     .child(MESSAGE)
             })
             .footer(|state, _, cx| {
-                let hint = if state.matched_count() == 0 {
-                    "Esc  Cancel"
-                } else {
-                    "↑ ↓  Navigate     Enter  Switch session     Esc  Cancel"
-                };
+                let roles = Roles::of(cx);
+                let has_results = state.matched_count() > 0;
                 div()
+                    .id("session-search-footer")
+                    .test_support()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(px(HEADER_HEIGHT))
+                    .border_t_1()
+                    .border_color(roles.border)
                     .px_3()
-                    .py_2()
-                    .text_sm()
-                    .text_color(Roles::of(cx).text_muted)
-                    .child(hint)
+                    .gap_4()
+                    .text_xs()
+                    .text_color(roles.text_muted)
+                    .when(has_results, |footer| footer.child("↑ ↓  Navigate"))
+                    .child("Esc  Cancel")
+                    .when(has_results, |footer| {
+                        footer.child(
+                            div()
+                                .ml_auto()
+                                .text_color(roles.text)
+                                .child("Enter  Switch session"),
+                        )
+                    })
             })
             .on_query(move |_, _, cx| {
                 let _ = search.update(cx, |picker, cx| {
@@ -250,11 +398,22 @@ pub(super) fn open(
         let Some((terminal, status)) = live(app, session) else {
             continue;
         };
+        let program = foreground_program(status.foreground.app.as_deref());
+        let title = (program == Some(ForegroundProgram::OpenCode))
+            .then(|| terminal.shell.session.title())
+            .flatten();
         let name = session_title(
             &session.name,
             status.foreground.app.as_deref(),
-            terminal.shell.session.title().as_deref(),
+            title.as_deref(),
         );
+        // A plain directory has no branch. A Git branch can legitimately
+        // have the same name as its repository; keep both in that case.
+        let branch = if repo.kind == RepoKind::Plain && checkout.branch.is_none() {
+            String::new()
+        } else {
+            checkout_title(repo, checkout)
+        };
         rows.push(Row::new(
             Target {
                 repo: repo.id.clone(),
@@ -262,8 +421,9 @@ pub(super) fn open(
                 session: session.id.clone(),
             },
             rows.len() + 1,
-            [&name, &repo.name, &checkout_title(repo, checkout)],
-            pi_badge(&status),
+            [&name, &repo.name, &branch],
+            program,
+            pi_badge(&status).zip(status.pi_task),
             app.navigation.active_session.as_ref() == Some(&session.id),
         ));
     }
@@ -283,18 +443,24 @@ pub(super) fn open(
         });
     });
     let picker = cx.new(|_| Picker::new(state.clone(), rows, confirm));
-    open_search_dialog(app, window, cx, state, "Sessions", move |_, _, _| {
-        picker.clone()
-    });
+    open_search_dialog(
+        app,
+        window,
+        cx,
+        state,
+        |dialog, cx| super::compact_dialog(dialog, cx, "Sessions"),
+        move |_, _, _| picker.clone(),
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::compact::ROW_HEIGHT;
     use gpui_kit::component::IndexPath;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{TestAppContext, WindowOptions};
-    use std::{cell::RefCell, rc::Rc};
+    use std::cell::RefCell;
 
     fn row(index: usize, name: &str, branch: &str) -> Row {
         Row::new(
@@ -305,9 +471,27 @@ mod tests {
             },
             index + 1,
             [name, "Múster", branch],
-            (name == "Pi").then_some("Blocked"),
+            foreground_program(Some(name)),
+            (name == "Pi").then_some(("Blocked", PiTaskState::Blocked)),
             index == 0,
         )
+    }
+
+    #[test]
+    fn duplicate_sessions_keep_distinct_full_labels_and_targets() {
+        let branch = "feature/terminal-switching-with-a-very-long-branch-name";
+        let rows = [row(0, "Pi", branch), row(1, "Pi", branch)];
+        assert_eq!(
+            &*rows[0].label,
+            format!("1 · Pi · Múster / {branch} · Current · Blocked")
+        );
+        assert_eq!(
+            &*rows[1].label,
+            format!("2 · Pi · Múster / {branch} · Blocked")
+        );
+        assert_ne!(rows[0].target.session, rows[1].target.session);
+        assert_eq!(&*row(2, "sh", "Múster").label, "3 · sh · Múster / Múster");
+        assert_eq!(&*row(3, "sh", "").label, "4 · sh · Múster");
     }
 
     #[test]
@@ -369,11 +553,20 @@ mod tests {
                         .state
                         .clone()
                         .update(cx, |state, cx| state.focus(window, cx)),
-                    1 => window.press("up", cx),
+                    1 => {
+                        let first = window.find("session-choice-session-0").bounds();
+                        let second = window.find("session-choice-session-1").bounds();
+                        assert_eq!(first.size.height, px(ROW_HEIGHT));
+                        assert_eq!(second.top() - first.top(), px(ROW_HEIGHT));
+                        assert!(window.try_find("session-choice-session-65").is_none());
+                        assert!(window.find("session-search-footer").visible());
+                        window.press("up", cx);
+                    }
                     2 => {
                         let last = window.find(IndexPath::new(65));
                         assert!(last.visible());
                         assert_eq!(last.selected(), Some(true));
+                        assert!(window.find("session-choice-session-65").visible());
                         window.input("nvim scrollx", cx);
                     }
                     3 => {
@@ -384,7 +577,11 @@ mod tests {
                     4 => {
                         assert!(chosen.borrow().is_none());
                         assert_eq!(picker.read(cx).state.read(cx).matched_count(), 2);
-                        assert_eq!(window.find(IndexPath::new(0)).selected(), Some(true));
+                        let first = window.find(IndexPath::new(0));
+                        assert_eq!(first.selected(), Some(true));
+                        assert_eq!(first.label(), Some("65 · nvim · Múster / fix/scroll"));
+                        assert!(window.find("session-choice-session-64").visible());
+                        assert!(window.find("session-choice-session-65").visible());
                         window.press("down", cx);
                     }
                     5 => window.press("enter", cx),
