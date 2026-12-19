@@ -133,7 +133,9 @@ not the shortened label. The highlighted result follows the keyboard even
 when a background notification redraws the dialog. A file becomes the
 tree selection only when the latest read succeeds in the active checkout.
 Cancel, an obsolete read and a failed open leave the previous selection
-alone; a successful retry updates it.
+alone; a successful retry updates it. If a picker is canceled as it opens,
+its deferred focus request must not take focus from the restored view
+or a newer picker.
 
 The scrollable Workspaces header and the pinned Open directory footer
 open the same directory chooser. Where space permits, the toolbar and
@@ -295,6 +297,13 @@ separates repositories, worktrees and sessions. The active worktree name
 stays bold when its terminal or document owns the selection. The plus
 and label in **New terminal** line up with the sessions; the entire row
 remains clickable.
+
+Each session keeps its activation and close controls, keyboard order and
+drag targets even outside the scrolled viewport. Only the noninteractive
+glyph, name and status use the current frame's visible bounds to skip
+work. A rename input stays mounted, and activating the accessibility tree
+restores presentation for all rows. Pointer presses must not steal focus
+before a close prompt: Escape returns to the previous terminal.
 
 The active, expanded worktree can show the last known file count beside
 the Git signs when status and line totals are available. A status error
@@ -1222,6 +1231,8 @@ Three things about it are decisions rather than arrangement:
 - **A broken file opens the panel rather than stopping it.** Whoever typed it is who
   can fix it, so the fields show the defaults with the failure beside them — and
   Apply refuses, because that file is the only copy of somebody's preferences.
+  Editing the draft or resetting it does not clear a file error. Apply
+  retries the write and reports any new failure in the same alert.
 
 **The preferences are in four sections, and the panel is a card with a sidebar.**
 The section heading stays in place as fields scroll. A bounded error area

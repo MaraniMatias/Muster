@@ -359,6 +359,25 @@ fn a_broken_file_opens_the_panel_says_so_and_is_never_written_over(cx: &mut Test
         "and the failure is on screen"
     );
 
+    cx.update_window(panel.fixture.handle, |_, window, cx| {
+        window.click("settings-appearance", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(panel.fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("preview-glass").selected(), Some(true));
+        assert!(window.find("settings-error").visible());
+        window.click("settings-reset", cx);
+        assert_eq!(window.find("preview-automatic").selected(), Some(true));
+        let failure = window.find("settings-error");
+        assert!(failure.visible());
+        assert!(failure.label().unwrap().contains("settings.json"));
+    })
+    .unwrap();
+
     apply(cx, &panel);
     assert_eq!(
         std::fs::read_to_string(panel.path()).unwrap(),

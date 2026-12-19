@@ -16,9 +16,12 @@ cd "$(dirname "$0")/.."
 
 TOOLCHAIN="1.100.1"
 PROFILE="release"
+# Include the harness separator: Bash 3.2 treats an empty array as unset under -u.
+profile_args=(--release --)
 
 if [[ "${1:-}" == "--debug" ]]; then
   PROFILE="debug"
+  profile_args=(--)
   shift
 fi
 
@@ -31,12 +34,10 @@ else
   echo "machine   : $(uname -m) / $(uname -sr)"
 fi
 
-profile_args=()
-if [[ "$PROFILE" == "release" ]]; then profile_args+=(--release); fi
 rustup run "$TOOLCHAIN" cargo test --locked -p muster perf:: \
-  "${profile_args[@]}" -- --ignored --nocapture --test-threads=1 "$@"
+  "${profile_args[@]}" --ignored --nocapture --test-threads=1 "$@"
 
 # Hidden output must coalesce and dropping the view must release workers.
 rustup run "$TOOLCHAIN" cargo test --locked -p muster \
   an_unmounted_view_coalesces_output_and_does_not_retain_its_session \
-  "${profile_args[@]}" -- --test-threads=1
+  "${profile_args[@]}" --test-threads=1

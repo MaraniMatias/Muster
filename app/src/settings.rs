@@ -310,6 +310,7 @@ pub(crate) struct SettingsDraft {
     /// The panel is a sidebar of sections and the rows of the one it has
     /// selected, so this is the only navigation state the draft holds.
     pub(crate) selected_section: usize,
+    /// Draft edits and Reset cannot fix a file error. Keep it visible until the next Apply.
     pub(crate) error: Option<String>,
     draft_id: u64,
     pub(crate) saving: bool,
@@ -968,7 +969,6 @@ impl TerminalWindow {
     ) {
         if let Some(draft) = self.dialogs.settings.as_mut().filter(|draft| !draft.saving) {
             edit(&mut draft.draft);
-            draft.error = None;
             cx.notify();
         }
     }
@@ -981,7 +981,6 @@ impl TerminalWindow {
     ) {
         if let Some(draft) = self.dialogs.settings.as_mut().filter(|draft| !draft.saving) {
             draft.review_storage = storage;
-            draft.error = None;
             cx.notify();
         }
     }
@@ -1069,7 +1068,6 @@ impl TerminalWindow {
             .expect("the draft was there a line ago");
         draft.draft = defaults;
         draft.review_storage = ReviewStorage::default();
-        draft.error = None;
         cx.notify();
     }
 

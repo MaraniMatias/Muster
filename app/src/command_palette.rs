@@ -204,18 +204,20 @@ impl PaletteAction {
     }
 }
 
+fn is_current(app: &TerminalWindow, id: EntityId) -> bool {
+    app.dialogs
+        .command_palette
+        .as_ref()
+        .is_some_and(|palette| palette.id == id)
+}
+
 fn dismiss(
     app: &mut TerminalWindow,
     id: EntityId,
     window: &mut Window,
     cx: &mut Context<TerminalWindow>,
 ) -> bool {
-    if !app
-        .dialogs
-        .command_palette
-        .as_ref()
-        .is_some_and(|palette| palette.id == id)
-    {
+    if !is_current(app, id) {
         return false;
     }
     app.dialogs.command_palette = None;
@@ -338,7 +340,7 @@ fn open_search_dialog<C: IntoElement + 'static>(
     });
 
     let command = Rc::new(command);
-    let focus_search = Rc::new(Cell::new(true));
+    let focus_search = Rc::new(Cell::new(Some(view.clone())));
     window.open_dialog(cx, move |dialog, _, cx| {
         let state = state.clone();
         let focus_search = focus_search.clone();
@@ -347,22 +349,23 @@ fn open_search_dialog<C: IntoElement + 'static>(
         configure(dialog, cx)
             .overlay_closable(false)
             .content(move |content, window, cx| {
-                if focus_search.replace(false) {
+                if let Some(owner) = focus_search.take() {
                     let search = state.clone();
                     window.defer(cx, move |window, cx| {
-                        search.update(cx, |state, cx| state.focus(window, cx));
+                        // Escape can dismiss the dialog during its first frame.
+                        if owner
+                            .upgrade()
+                            .is_some_and(|view| is_current(view.read(cx), id))
+                        {
+                            search.update(cx, |state, cx| state.focus(window, cx));
+                        }
                     });
                 }
                 content.child(command(&state, window, cx))
             })
             .on_close(move |_, _, cx| {
                 let _ = close_view.update(cx, |app, _| {
-                    if app
-                        .dialogs
-                        .command_palette
-                        .as_ref()
-                        .is_some_and(|palette| palette.id == id)
-                    {
+                    if is_current(app, id) {
                         app.dialogs.command_palette = None;
                     }
                 });

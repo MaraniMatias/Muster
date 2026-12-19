@@ -577,36 +577,45 @@ pub struct Placement {
     pub glyph: char,
 }
 
-/// Lay one row out against the grid.
-///
-/// A wide glyph's second column never appears here at all. That is the whole
-/// point: the wide glyph's own placement already claims both columns, so the
-/// parser's placeholder for the second one is neither painted nor allowed to
-/// shift the columns after it, and `is_wide` is asked about exactly one
-/// character per cell instead of about every placeholder too.
-///
-/// A pure function of the row, which is what makes the CJK case testable
-/// without a window: the arithmetic is the same whether it is being asserted
-/// here or run against a real font 60 times a second.
-pub fn place_row(cells: &[CellSnapshot]) -> Vec<Placement> {
-    let mut placements = Vec::with_capacity(cells.len());
+/// Collect the same parser-width placements used for painting.
+#[cfg(test)]
+fn place_row(cells: &[CellSnapshot]) -> Vec<Placement> {
+    placements(cells).collect()
+}
+
+/// Stream the row without allocating a vector on every repaint. A wide
+/// glyph owns both columns, even if the second cell is a placeholder.
+fn placements(cells: &[CellSnapshot]) -> impl Iterator<Item = Placement> + '_ {
     let mut column = 0;
-    while column < cells.len() {
-        let source = &cells[column];
-        if source.width == 0 {
-            column += 1;
-            continue;
+    std::iter::from_fn(move || {
+        while let Some(source) = cells.get(column) {
+            let start = column;
+            let columns = usize::from(source.width).min(cells.len() - column);
+            column += columns.max(1);
+            if columns != 0 {
+                return Some(Placement {
+                    column: start,
+                    columns,
+                    glyph: source.c,
+                });
+            }
         }
-        let glyph = source.c;
-        let columns = usize::from(source.width).min(cells.len() - column);
-        placements.push(Placement {
-            column,
-            columns,
-            glyph,
-        });
-        column += columns;
-    }
-    placements
+        None
+    })
+}
+
+/// Only skip unadorned spaces in the terminal's default background.
+/// The cursor, selected cells, graphics and IME have separate paint paths.
+fn empty_canvas_cell(cell: &CellSnapshot, at_cursor: bool, selected: bool) -> bool {
+    cell.c == ' '
+        && cell.width == 1
+        && !selected
+        && !at_cursor
+        && cell.bg == ColorSnapshot::Default
+        && !cell.inverse
+        && !cell.underline
+        && !cell.strikethrough
+        && cell.zerowidth.is_empty()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1592,7 +1601,7 @@ impl Frame {
 
         for (row_index, row) in snapshot.rows.iter().take(rows as usize).enumerate() {
             let y = bounds.origin.y + row_index as f32 * cell.height;
-            let mut placements = place_row(&row.cells).into_iter().peekable();
+            let mut placements = placements(&row.cells).peekable();
             while let Some(placement) = placements.next() {
                 let Some(source) = row.cells.get(placement.column) else {
                     break;
@@ -1611,6 +1620,9 @@ impl Frame {
                     start <= point && point <= end
                 });
 
+                if empty_canvas_cell(source, at_cursor, selected) {
+                    continue;
+                }
                 let mut run = source.c.to_string();
                 run.extend(source.zerowidth.iter());
                 let mut run_columns = placement.columns;
@@ -2296,7 +2308,11 @@ impl Render for TerminalView {
         let input_focus = self.focus.clone();
         let composition = self.marked_text.clone();
         let (columns, rows) = self.applied.get();
-        let accessible = accessible_terminal_text(&snapshot, columns as usize, rows as usize);
+        // A frame and its optional accessibility subtree must describe
+        // the same screen. Do not materialize the text or the offset map
+        // unless GPUI actually requests the subtree.
+        let snapshot = Rc::new(snapshot);
+        let accessible_snapshot = Rc::clone(&snapshot);
         let terminal = div().id("muster-terminal");
         #[cfg(test)]
         let terminal = terminal.test_support();
@@ -2311,9 +2327,9 @@ impl Render for TerminalView {
                 "Control+Shift+Escape"
             })
             .a11y_synthetic_children(move |builder| {
+                let accessible = accessible_terminal_text(&accessible_snapshot, columns.into(), rows.into());
                 let text_id = builder.synthetic_node_id("terminal-visible-text");
                 let mut text_node = gpui_kit::accesskit::Node::new(gpui_kit::Role::TextRun);
-                text_node.set_value(accessible.text.clone());
                 text_node.set_character_lengths(
                     accessible
                         .text
@@ -2321,6 +2337,7 @@ impl Render for TerminalView {
                         .map(|character| character.len_utf8() as u8)
                         .collect::<Vec<_>>(),
                 );
+                text_node.set_value(accessible.text);
                 if builder.push_child(text_id, text_node) {
                     if let Some((start, end)) = accessible.selection {
                         builder.parent_node().set_text_selection(
@@ -4123,6 +4140,43 @@ mod tests {
         let colors = block_cursor_colors(fg, bg, true, sidebar, None);
         assert_eq!(colors.foreground, fg);
         assert_eq!(colors.background, bg);
+    }
+
+    #[test]
+    fn empty_canvas_fast_path_keeps_every_visible_space() {
+        let space = cell(' ');
+        assert!(empty_canvas_cell(&space, false, false));
+        assert!(!empty_canvas_cell(&space, true, false));
+        assert!(!empty_canvas_cell(&space, false, true));
+        for visible in [
+            cell('a'),
+            CellSnapshot {
+                bg: ColorSnapshot::Indexed(1),
+                ..space.clone()
+            },
+            CellSnapshot {
+                inverse: true,
+                ..space.clone()
+            },
+            CellSnapshot {
+                underline: true,
+                ..space.clone()
+            },
+            CellSnapshot {
+                strikethrough: true,
+                ..space.clone()
+            },
+            CellSnapshot {
+                width: 2,
+                ..space.clone()
+            },
+            CellSnapshot {
+                zerowidth: vec!['\u{301}'],
+                ..space
+            },
+        ] {
+            assert!(!empty_canvas_cell(&visible, false, false));
+        }
     }
 
     #[test]

@@ -28,9 +28,10 @@ fn lock_child() {
     };
     let directory = Path::new(&directory);
     let mode = std::env::var("MUSTER_LOCK_TEST_MODE").unwrap();
-    if mode == "dev" {
+    if matches!(mode.as_str(), "dev" | "dev-reopen") {
         use muster_core::{
             files::{clear_review_exports, export_review_markdown},
+            navigation::PanelLayout,
             opencode::{Destination, RoundStore},
             profile::Profile,
             review::ReviewStorage,
@@ -47,16 +48,33 @@ fn lock_child() {
         assert_eq!(state, root.join("native-workspace.json"));
         assert_eq!(prefs, root.join("settings.json"));
         assert_eq!(frame, root.join("native-window.json"));
-        save(&state, &NavigationState::default()).unwrap();
+        let repo = Repo::plain(&directory.join("checkout"), "now").unwrap();
+        let checkout = &repo.checkouts[0];
+        let workspace = NavigationState {
+            roots: vec![repo.root.clone()],
+            active_checkout_id: Some(checkout.id.clone()),
+            panel_layout: PanelLayout::Below,
+            column_sidebar_share: 0.75,
+            ..NavigationState::default()
+        };
+        let geometry = window::WindowGeometry {
+            width: 1440.,
+            height: 884.,
+            maximized: true,
+        };
+        if mode == "dev-reopen" {
+            assert_eq!(load(&state).unwrap(), workspace);
+            assert_eq!(window::load(&frame).unwrap(), geometry);
+            return;
+        }
+        save(&state, &workspace).unwrap();
         settings::save(&prefs, &settings::AppSettings::default()).unwrap();
-        window::save(&frame, &window::WindowGeometry::default()).unwrap();
+        window::save(&frame, &geometry).unwrap();
         let store = RoundStore::open(directory).unwrap();
         assert_eq!(store.path(), root.join("opencode-rounds.json"));
         store
             .set_destination("test", Destination::Markdown)
             .unwrap();
-        let repo = Repo::plain(&directory.join("checkout"), "now").unwrap();
-        let checkout = &repo.checkouts[0];
         for (storage, folder) in [
             (ReviewStorage::Default, root.join("tmp/reviews")),
             (
@@ -137,6 +155,7 @@ fn dev_can_run_beside_the_standard_owner_without_touching_its_state() {
     let original = cache.join("2026-06-02-1234.md");
     fs::write(&original, "<!-- muster-review-export -->\nstandard\n").unwrap();
     assert!(child(&home, "dev").wait().unwrap().success());
+    assert!(child(&home, "dev-reopen").wait().unwrap().success());
     assert_eq!(
         fs::read_to_string(original).unwrap(),
         "<!-- muster-review-export -->\nstandard\n"

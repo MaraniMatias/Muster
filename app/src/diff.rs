@@ -25,7 +25,7 @@ use gpui_kit::{
     TestSupportExt,
 };
 use muster_core::csv;
-use muster_core::navigation::DiffOrigin;
+use muster_core::navigation::{ChangedFile, DiffOrigin};
 use muster_core::review::{self, AnchorOutcome, ReviewSide};
 use muster_core::workspace::{Repo, RepoKind};
 
@@ -51,7 +51,8 @@ pub(crate) struct DiffView {
     revisions: Vec<(String, String)>,
     pub(crate) state: Entity<DiffState>,
     pub(crate) parse_errors: std::collections::HashMap<String, String>,
-    pub(crate) ready: std::collections::HashSet<String>,
+    pub(crate) ready: std::rc::Rc<std::collections::HashSet<String>>,
+    header_stats: DiffStats,
     pointer_down: bool,
     resume_composer: bool,
     /// Scroll cursor only. Never replace the reader’s selection or a draft mark.
@@ -440,16 +441,53 @@ impl TerminalWindow {
     }
 }
 
+struct DiffStat {
+    index: usize,
+    status: String,
+    added: Option<u64>,
+    removed: Option<u64>,
+}
+
+type DiffStats = std::rc::Rc<std::collections::HashMap<String, DiffStat>>;
+
+// Status can change without a new patch revision. Check the current answer by
+// row so unchanged frames need neither path hashing nor new owned strings.
+fn sync_header_stats(stats: &mut DiffStats, files: &[ChangedFile]) {
+    if stats.len() == files.len()
+        && stats.iter().all(|(path, stat)| {
+            files.get(stat.index).is_some_and(|file| {
+                file.path == *path
+                    && file.status == stat.status
+                    && file.additions == stat.added
+                    && file.deletions == stat.removed
+            })
+        })
+    {
+        return;
+    }
+    *stats = std::rc::Rc::new(
+        files
+            .iter()
+            .enumerate()
+            .map(|(index, file)| {
+                let stat = DiffStat {
+                    index,
+                    status: file.status.clone(),
+                    added: file.additions,
+                    removed: file.deletions,
+                };
+                (file.path.clone(), stat)
+            })
+            .collect(),
+    );
+}
+
 // The header row of a file: the letter, the path and the counts, and
 // the row itself is the file's collapse control.
 //
 // The copy that is pinned at the top of the pane is a second element,
 // so it is named apart from the row in the list: two elements with one
 // id are one ambiguous target.
-//
-type DiffStatCounts = (String, Option<u64>, Option<u64>);
-type DiffStats = std::rc::Rc<std::collections::HashMap<String, DiffStatCounts>>;
-
 fn diff_file_header_row(
     file: &DiffFile,
     pinned: bool,
@@ -459,10 +497,11 @@ fn diff_file_header_row(
     header_id: &str,
     roles: Roles,
 ) -> AnyElement {
-    let (status, added, removed) = stats.get(file.path().as_str()).cloned().unwrap_or_default();
-    // Git status, file glyph and path, then counts and the open button.
-    // then the path, then the counts.
-    let marker = crate::inspector::change_marker(&status);
+    let (status, added, removed) = stats
+        .get(file.path().as_str())
+        .map(|stat| (stat.status.as_str(), stat.added, stat.removed))
+        .unwrap_or_default();
+    let marker = crate::inspector::change_marker(status);
     let path = file.path().to_string();
     let (parent, name) = path
         .rsplit_once('/')
@@ -565,7 +604,7 @@ fn diff_file_header_row(
                     .child(format!("−{n}")),
             )
         })
-        .when(on_disk(&status), |row| {
+        .when(on_disk(status), |row| {
             let weak = header_weak.clone();
             let checkout_id = header_id.to_owned();
             row.child(
@@ -1966,10 +2005,11 @@ impl TerminalWindow {
                     files.push(file.clone());
                     continue;
                 }
-                let parsed = self
+                let diff = self
                     .files_panel
                     .git_diff
-                    .get(&(checkout.clone(), path.clone()))
+                    .get(&(checkout.clone(), path.clone()));
+                let parsed = diff
                     .filter(|diff| !diff.patch.is_empty() && !diff.too_large && !diff.is_binary)
                     .map(|diff| DiffFile::parse(&diff.patch));
                 let file = match parsed {
@@ -1991,18 +2031,14 @@ impl TerminalWindow {
                     None => placeholder(path),
                 };
                 let mut file = file.with_language(crate::document::syntax_language(path));
-                if let Some(sources) = self
-                    .files_panel
-                    .git_diff
-                    .get(&(checkout.clone(), path.clone()))
-                    .and_then(|diff| diff.syntax_sources.as_ref())
-                {
+                if let Some(sources) = diff.and_then(|diff| diff.syntax_sources.as_ref()) {
                     file = file
                         .with_syntax_source(DiffSide::Original, sources[0].clone())
                         .with_syntax_source(DiffSide::Modified, sources[1].clone());
                 }
                 files.push(file);
             }
+            let ready = std::rc::Rc::new(ready);
             if let Some(view) = self
                 .diff_pane
                 .diff_view
@@ -2058,6 +2094,7 @@ impl TerminalWindow {
                     state,
                     parse_errors,
                     ready,
+                    header_stats: DiffStats::default(),
                     pointer_down: false,
                     resume_composer,
                     note_cursor: None,
@@ -2440,7 +2477,17 @@ impl TerminalWindow {
         };
         let mut notices = self.diff_notices(&owner, &paths);
         self.sync_diff_view(&owner, &paths, window, cx);
-        let view = self.diff_pane.diff_view.as_ref()?;
+        let view = self.diff_pane.diff_view.as_mut()?;
+        if selected.is_none() {
+            let files = self
+                .files_panel
+                .git_status
+                .get(checkout)
+                .map(|status| status.files.as_slice())
+                .unwrap_or_default();
+            sync_header_stats(&mut view.header_stats, files);
+        }
+        let stats = view.header_stats.clone();
         notices.extend(
             view.parse_errors
                 .iter()
@@ -2541,26 +2588,6 @@ impl TerminalWindow {
         // The header row answers for the diff's own chevron, so it needs the
         // checkout the change set belongs to as well as the file.
         let header_id = checkout.clone();
-        let stats = self
-            .files_panel
-            .git_status
-            .get(checkout)
-            .map(|status| {
-                status
-                    .files
-                    .iter()
-                    .map(|file| {
-                        (
-                            file.path.clone(),
-                            (file.status.clone(), file.additions, file.deletions),
-                        )
-                    })
-                    .collect::<std::collections::HashMap<_, _>>()
-            })
-            .unwrap_or_default();
-        // The counts are shared by the two renderers rather than copied into
-        // them, so a frame that draws the diff does not copy the change set.
-        let stats = std::rc::Rc::new(stats);
         let header_state = state.clone();
         let pinned_stats = stats.clone();
         let pinned_state = header_state.clone();
@@ -2691,8 +2718,40 @@ impl TerminalWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{binary_notice, on_disk};
-    use muster_core::navigation::ImageFormat;
+    use super::{binary_notice, on_disk, sync_header_stats, DiffStats};
+    use muster_core::navigation::{ChangedFile, ImageFormat};
+
+    #[test]
+    fn header_stats_share_unchanged_frames_but_follow_status_independently_of_the_patch() {
+        let mut files = [ChangedFile {
+            path: "src/main.rs".into(),
+            old_path: None,
+            status: "M".into(),
+            additions: Some(2),
+            deletions: Some(1),
+        }];
+        let mut stats = DiffStats::default();
+        sync_header_stats(&mut stats, &files);
+        let previous = stats.clone();
+        sync_header_stats(&mut stats, &files);
+        assert!(std::rc::Rc::ptr_eq(&stats, &previous));
+
+        files[0].status = "D".into();
+        sync_header_stats(&mut stats, &files);
+        assert!(!on_disk(&stats["src/main.rs"].status));
+        assert!(on_disk(&previous["src/main.rs"].status));
+        files[0].additions = None;
+        sync_header_stats(&mut stats, &files);
+        assert_eq!(stats["src/main.rs"].added, None);
+        files[0].deletions = Some(8);
+        sync_header_stats(&mut stats, &files);
+        assert_eq!(stats["src/main.rs"].removed, Some(8));
+        files[0].path = "src/lib.rs".into();
+        sync_header_stats(&mut stats, &files);
+        assert!(stats.contains_key("src/lib.rs"));
+        sync_header_stats(&mut stats, &[]);
+        assert!(stats.is_empty());
+    }
 
     /// A change that removed the file is the one change with nothing behind its
     /// path, and the letter saying so is the letter the row already wears.

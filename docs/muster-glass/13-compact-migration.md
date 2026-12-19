@@ -261,7 +261,143 @@ warnings are synthetic. The capture performs no Git deletion or export.
   P10; these runs do not establish a cause or native display frame rate.
 - Open: native assistive technology, live destructive-flow confirmation
   in a disposable checkout, and packaged OS notification delivery.
-  Next: P10, runtime performance, maintainability and stability.
+
+## P10 · Runtime performance and stability
+
+**Scope.** Compare `7cc1820` with the local P10 worktree on the same
+arm64 Mac, Rust 1.100.1, locked release profile. Both builds ran the
+offscreen Metal fixture at 2×. We kept distinct test executables and
+alternated the order (before/after, after/before, before/after). The
+figures below are medians of three runs, not a single best run.
+Panel timings are p95 of 40 click-and-layout samples per run, excluding
+PNG encoding and readback. Picker timings are means over 32 all → no
+matches → all cycles using synthetic entries sharing one PTY. Tree
+measurements use 2,000 warm preparations, not disk reads.
+
+| Operation | Before | P10 |
+| --- | ---: | ---: |
+| 900 × 600 Graphite toggle | 6.46 ms | 2.34 ms |
+| 900 × 600 Glass toggle | 6.47 ms | 2.31 ms |
+| 1440 × 884 Graphite toggle | 14.00 ms | 3.22 ms |
+| 1440 × 884 Glass toggle | 13.80 ms | 3.03 ms |
+| Picker, 64 rows | 3.08 ms | 2.90 ms |
+| Picker, 1,024 rows | 12.39 ms | 5.98 ms |
+| Files, 908 rows | 103.02 μs | 99.77 μs |
+
+The P09 80.92 ms p95 was not reproduced in paired testing. The cause is
+unknown. Record hide, restore and maximum separately on the next noisy run.
+A trial of shared numeric formatting increased the 908-row cost to about
+114 μs and was dropped. The final tree change reuses existing directory
+keys during recursion.
+
+- Terminal placement now streams cells instead of collecting each row.
+  Unmarked, one-cell spaces on the default canvas skip shaping. Selection,
+  marks, decorations, inverse video, explicit backgrounds and the cursor
+  keep their paint paths. The visible accessibility text and offset map
+  are built from the same snapshot when requested.
+- A new CPU redraw probe ran three times with and without the terminal
+  changes on the same 133 × 36 grid. Each number is the median of three
+  2,000-frame means: sparse 1.223 → 0.055 ms; populated 0.932 → 0.153 ms.
+  The baseline here includes the probe and other P10 changes. This does
+  not measure input latency, GPU presentation, native FPS or idle CPU.
+- An unchanged query reuses the session selector's installed command
+  model. New queries rebuild it; target checks still run on confirmation.
+  Diff headers share one snapshot per mounted viewer and recheck paths,
+  status and counts independently of patch revisions. Validation is still
+  linear. The 5,000-row fixture measured 2.24 ms preparing versus 1.48 ms
+  redrawing the retained diff. Reopening and highlighting the 3,000-line
+  editor took 28.54 ms versus 0.95 ms for a retained redraw.
+- 163 Metal screenshot pairs: 158 identical RGB images. Five differences
+  were confined to the generated temporary directory suffix in the sidebar
+  (verified by comparing the bounding boxes and viewing the differing text).
+  The terminal and focus fixtures did not change visually.
+- 1,029 regular tests and nine opt-in tests passed. The full opt-in process
+  took 109.83 s and peaked at 432 MiB RSS, including synthetic fixtures and
+  GPU readbacks. Ten more runs each exercised 24 PTYs in four waves and
+  checked input isolation under a 2,048-line burst behind Commands. This
+  is not a long-session soak or a measurement of the interactive process.
+- Script suite: 52 passed, two skipped. OSV checked 911 packages with
+  seven informational advisories, no exceptions. No remote CI run was
+  dispatched. The Bash runner regression test uses a stub for both
+  argument lists and failure propagation; the real release runner passed.
+
+Reproduce with the same build directory or separate per-revision targets:
+
+```sh
+rustup run 1.100.1 cargo test --release --locked --target-dir target/glass-lab -p muster --lib -- --ignored --nocapture --test-threads=1
+node --test scripts/perf-native.test.mjs
+```
+
+## P11 · macOS preflight without desktop permissions
+
+**Partial, not native acceptance.** macOS arm64, Rust 1.100.1, release
+profile, `7cc1820` plus P10 and P11 changes. The workspace suite passed
+1,032 regular tests, nine opt-in tests and three lab example tests.
+Clippy and fmt passed. Node checks: 52 passed, two skipped. OSV: seven
+informational advisories for 911 queried versions. No new dependency.
+
+| Area | Verified locally | Still to verify |
+| --- | --- | --- |
+| A00/A02 | A new Dev process restored the selected checkout, stacked divider and maximized geometry while Standard remained locked. Invalid window geometry now reports its path without overwriting the bad file. | Window placement after a real quit and relaunch, cold launch and mixed-monitor transitions. |
+| A03/A04/A12 | Late accessibility activation exposed the terminal and Unicode text; the same PTY, grid and first key survived simulated scale 1 → 2 → 1. Output produced while hidden reached the accessibility tree after restoration. | Fullscreen, sleep/wake, native keyboard, IME and VoiceOver. |
+| A10/A12 | Published control names, visible panels, selected segment and expanded state were checked. Settings file errors survive keyboard editing and Reset until Apply retries. | Native keyboard traversal, OS accessibility changes and screen-reader announcements. |
+| A11 | The Metal regression suite passed with automatic disposal of temporary captures. The local bundle's strict signature check passed; its executable UUID matches the release binary. | No native bundle launch, notification delivery, idle CPU/RSS or long interactive soak in this pass. |
+
+Use [the permission checklist](11-validation.md#macos-checks-without-desktop-automation).
+No personal workspace or desktop capture was used. Linux remains P12.
+
+### P11 follow-up · scrolling, focus and large workspaces
+
+- A05: reproduced Escape during a picker's first frame taking focus back
+  from the terminal after dismissal. The queued focus action now checks
+  the live dialog identity, as does scan completion. The mounted regression
+  fails without the guard. It cancels Find files and Switch session twice
+  each and checks the next key at the PTY.
+- A06: repeated two-axis scrolling in a loaded, expanded tree preserved
+  directory, Git, diff and document request generations. This is evidence
+  against new app-level requests, not a system-wide I/O trace.
+- A11: the sidebar computes selection once, reuses the active checkout's
+  items, passes named row state and counts included notes by borrowed path.
+  Grouping 1,024 notes across 512 paths took approximately 790 µs before
+  and 41 µs after (medians of three paired release runs). First-included
+  order and per-worktree counts are tested.
+- The 32 × 8 synthetic-session probe still takes roughly 31 ms per
+  expanded redraw versus 2.5 ms folded. The rows share one PTY; this
+  measures layout rather than 256 active shells. Whole-panel improvement
+  was not established. Prioritize visible-row construction, with drag,
+  keyboard traversal and accessibility checks, before adding caches.
+- Local release recheck on 7cc1820 plus changes: 1,035 regular workspace
+  tests, 10 opt-in tests and three example tests passed. No real desktop
+  interaction or notification permission check. The new executable was
+  kept, but the prior ad hoc bundle was not rebuilt in this follow-up.
+
+### P11 · Sidebar redraw follow-up
+
+The previous result above is the baseline. A fresh A/B run used the
+same optimized macOS arm64 test profile, 32 worktrees and 256 synthetic
+session entries backed by a single PTY. Each observation is the median
+of five 40-frame means, alternating the order of the two executables.
+The expanded case went from **30.52 ms to 17.64 ms** (42% less time).
+The folded case went from 2.45 to 2.52 ms. These timings cover forced
+headless redraws, not display frames, 256 separate shells or VoiceOver.
+
+- Use the current prepaint clip for noninteractive session content.
+  Keep the row, activation and close controls, focus, drag geometry and
+  rename fields mounted. Do not skip descendants while accessibility is
+  active. The base controls share the same pointer and activation policy.
+- The first control change broke Escape focus restoration after a
+  busy-close confirmation. Restoring pointer-down behavior fixed the
+  existing test without changing the assertion. A new test scrolls a
+  258-row checkout end to end, checks selection and PTY identity, then
+  activates accessibility and counts all 258 select and 258 close buttons.
+- Of 163 paired offscreen RGB captures, 158 matched exactly. The other
+  five differed only at the generated temporary directory suffix.
+  1,036 regular workspace tests, ten opt-in tests, three example tests,
+  workspace Clippy, formatting and the application build passed.
+- Remaining work: manually check free scrolling and keyboard traversal,
+  dragging and canceling close in a large live window. Profile before
+  attempting full virtualization: hidden rows still register controls.
+  The local standalone executable was updated; no package was published.
 
 ## Technical debt and order of work
 
@@ -269,7 +405,7 @@ warnings are synthetic. The capture performs no Git deletion or export.
 | --- | --- | --- |
 | Data correctness · P06 | [Files](../../app/src/inspector.rs) selects after the current read succeeds. | Keep the new regressions. Verify terminal links and checkout changes interactively. |
 | Preference correctness · P06 | [Settings](../../app/src/settings.rs) applies `tree_sticky_scroll` at startup and after saving. | Keep the deep-scroll, focus and failure tests. |
-| CI reliability | [Prior checks run](https://github.com/MaraniMatias/Muster/actions/runs/49703791027) stopped at the empty profile argument expansion in [perf-native.sh](../../scripts/perf-native.sh). | Reproduce both profiles with the runner's shell. Preserve strict mode, locked graph and failure propagation. This is not a timing regression. |
+| CI reliability · P10 | [Prior failure](https://github.com/MaraniMatias/Muster/actions/runs/49703791027): Bash 3.2 treated an empty profile argument array as unset. The [runner](../../scripts/perf-native.sh) now includes the harness separator in both profiles. | Check the next macOS CI run. The [regression test](../../scripts/perf-native.test.mjs) is part of CI and local release checks. |
 | P03–P04 | [Sidebar](../../app/src/sidebar.rs) builds expanded rows and action closures on render. | Profile large real trees before adding caches. Split expensive construction from interaction handling only where measured. Preserve drag regions, active-item reveal, focus and the pinned footer. |
 | P05–P06 | [Session results](../../app/src/command_palette/sessions.rs) and the [tree](../../app/src/inspector.rs) still prepare data beyond visible controls. | Measure filter churn, repeated folder walks, width cache growth and repaint costs. Preserve normalized search, current-owner validation, fixed scroll stride and late async-result rejection. |
 | P07–P09 | Review actions and presentation, document lifecycle and settings layout span large modules. | Extract reusable presentation only at a verified second use. Keep one authority for dirty navigation, draft and delivery state. Audit empty, loading, no-result, denied, stale, recovery, disabled, drag and hover states for each surface. |

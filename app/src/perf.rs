@@ -23,10 +23,9 @@
 //!
 //! ## What it does not measure
 //!
-//! It does not paint. Headless shaping has no GPU, no font rasteriser and no
-//! compositor, so a frame here is a snapshot and nothing else. Real rendering,
-//! real input and real GPU latency are not in these numbers and must not be
-//! read into them.
+//! The snapshot tests stop before layout. The mounted tests include the
+//! headless view's CPU work, not native font rasterization, GPU presentation
+//! or interactive latency. Compare like fixtures on the same machine.
 
 use crate::inspector::{prepare_tree, status_index, StatusIndex, TreeSource};
 use gpui_kit::test::TestWindowExt;
@@ -129,6 +128,57 @@ fn perf_snapshot_title_and_selection() {
         });
         report(&grid(size), &[title, selection, range, snapshot, painted]);
         assert!(session.close().wait().expect("close completes").closed);
+    }
+}
+
+/// Force the same terminal view to redraw a sparse or populated viewport.
+/// The child signals readiness after its last byte; no shell startup, output
+/// generation or idle polling is part of the reported frame times.
+#[gpui_kit::test]
+#[ignore = "a measurement, not a test; run it with --ignored --nocapture"]
+fn perf_terminal_redraw(cx: &mut TestAppContext) {
+    use crate::terminal::{CellMetrics, TerminalView};
+    use gpui_kit::{px, size};
+    use std::sync::{Arc, Mutex};
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::app::load_fonts(cx);
+        crate::theme::install_palette(cx, 14.);
+        cx.set_reduce_motion(true);
+    });
+    for (label, script) in [
+        ("sparse", "printf 'ready>'"),
+        ("populated", "i=0; while [ $i -lt 100 ]; do printf 'line %s: src/navigation.rs    feature    build 1234567890  %s\\n' \"$i\" \"$i\"; i=$((i+1)); done"),
+    ] {
+        let session = script_session(&format!("{script}; printf '\\033]2;perf-ready\\007'; exec cat"), (160, 52));
+        wait_for_output(&session);
+        let attached = session.clone();
+        let (terminal, window) = cx.add_window_view(|_, cx| {
+            TerminalView::new(attached, Arc::new(Mutex::new(CellMetrics {width: 8, height: 16})), cx)
+        });
+        window.update(|window, cx| {
+            window.resize(size(px(1440.), px(884.)));
+            window.bounds_changed(cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+        });
+        let dimensions = terminal.read_with(window, |view, _| view.applied_size());
+        let occupied = session.painting_snapshot().rows.iter()
+            .flat_map(|row| &row.cells)
+            .filter(|cell| cell.c != ' ')
+            .count();
+        assert!(dimensions.0 > 0 && dimensions.1 > 0);
+        assert_eq!(occupied > 500, label == "populated", "fixture {label} has {occupied} non-space cells");
+        let repaint = measure("terminal redraw", || {
+            window.update(|window, cx| {
+                terminal.update(cx, |_, cx| cx.notify());
+                window.render_frame(cx);
+            });
+        });
+        report(&format!("terminal: {label}, {}", grid(dimensions)), &[repaint]);
+        window.update(|window, _| window.remove_window());
+        session.close().wait().unwrap();
     }
 }
 
@@ -499,13 +549,149 @@ fn large_diff_fixture(file_count: usize, rows_per_file: usize) -> (GitStatus, Ve
     )
 }
 
+/// Supply real row identities without spawning hundreds of workers. These
+/// rows only measure list rendering and are never activated.
+fn populate_sessions(
+    app: &mut crate::app::TerminalWindow,
+    checkout: &str,
+    shell_id: &str,
+    count: usize,
+) {
+    use muster_core::workspace::{Session, SessionStatus, SessionType};
+    let terminals = &mut app.terminals_state.terminals;
+    let source = &terminals[shell_id];
+    let (view, shell) = (source.view.clone(), source.shell.clone());
+    for index in 0..count {
+        let id = format!("worker-{checkout}-{index}");
+        terminals.insert(
+            id.clone(),
+            crate::app::LiveTerminal {
+                checkout_id: checkout.to_owned(),
+                view: view.clone(),
+                shell: shell.clone(),
+            },
+        );
+        assert!(app.navigation.add_session(
+            Session {
+                id,
+                checkout_id: checkout.to_owned(),
+                name: "Worker".into(),
+                created_at: "fixture".into(),
+                session_type: SessionType::Shell,
+                status: SessionStatus::Active,
+            },
+            None
+        ));
+    }
+}
+
+/// Separate grouping from whole-window redraws. The first fixture has
+/// many notes under one checkout, the second many expanded worktrees.
+/// Use the same single PTY so polling and child count do not grow too.
+#[gpui_kit::test]
+#[ignore = "a measurement, not a test; run it with --ignored --nocapture"]
+fn perf_busy_sidebar(cx: &mut TestAppContext) {
+    use muster_core::review::{ReviewNote, ReviewSide};
+    let directory = tempfile::tempdir().unwrap();
+    let opened = muster_core::navigation::open_directory(directory.path()).unwrap();
+    let checkout = opened.checkout_id.clone();
+    let fixture = open_perf_window(cx, opened);
+    fixture.view.update(cx, |app, cx| {
+        let notes = (0..1_024)
+            .map(|i| ReviewNote {
+                id: i.to_string(),
+                path: format!("src/module_{:04}.rs", i % 512),
+                checkout_id: checkout.clone(),
+                side: ReviewSide::New,
+                line_start: 1,
+                line_end: None,
+                content: "Review".into(),
+                code: String::new(),
+                code_hash: String::new(),
+                outdated: false,
+            })
+            .collect();
+        app.review.notes.insert(checkout.clone(), notes);
+        assert_eq!(app.review.noted_paths(&checkout).len(), 512);
+        cx.notify();
+    });
+    let grouped = measure("group 1024 notes / 512 paths", || {
+        fixture.view.read_with(cx, |app, _| {
+            std::hint::black_box(app.review.noted_paths(&checkout));
+        });
+    });
+    report("sidebar: grouping only", &[grouped]);
+
+    fixture.view.update(cx, |app, cx| {
+        app.review.notes.get_mut(&checkout).unwrap().truncate(16);
+        let template = app.navigation.repos[0].checkouts[0].clone();
+        for i in 0..32 {
+            let mut branch = template.clone();
+            branch.id = format!("checkout-{i}");
+            branch.is_primary = false;
+            branch.branch = Some(format!("feature/checkout-{i}"));
+            branch.path = format!("/fixture/checkout-{i}");
+            branch.canonical_path = branch.path.clone();
+            let id = branch.id.clone();
+            app.navigation.repos[0].checkouts.push(branch);
+            populate_sessions(app, &id, fixture.session.id(), 8);
+        }
+        app.frame.injected = false;
+        app.navigation.panels_visible = true;
+        app.navigation.files_panel_visible = false;
+        cx.notify();
+    });
+    let draw = |cx: &mut TestAppContext| {
+        fixture.view.update(cx, |_, cx| cx.notify());
+        cx.update_window(fixture.handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    };
+    draw(cx);
+    const FRAMES: u32 = 40;
+    for folded in [false, true] {
+        if folded {
+            fixture.view.update(cx, |app, cx| {
+                for checkout in &app.navigation.repos[0].checkouts {
+                    app.navigation.folded_checkouts.insert(checkout.id.clone());
+                }
+                cx.notify();
+            });
+        }
+        draw(cx);
+        cx.update_window(fixture.handle, |_, window, _| {
+            assert!(window.find("navigation-panel").visible());
+            assert_eq!(
+                window
+                    .try_find("select-session-worker-checkout-0-0")
+                    .is_some(),
+                !folded
+            );
+        })
+        .unwrap();
+        let start = Instant::now();
+        for _ in 0..FRAMES {
+            draw(cx);
+        }
+        let total = start.elapsed();
+        report(
+            "sidebar: 32 worktrees x 8 synthetic sessions",
+            &[Figure {
+                name: if folded { "folded" } else { "expanded" },
+                total,
+                each: total / FRAMES,
+            }],
+        );
+    }
+    fixture.view.update(cx, |app, _| app.frame.injected = true);
+    close_perf_window(fixture, cx);
+}
+
 /// Measure query churn through the mounted command, including deferred updates
 /// and headless layout. Synthetic rows share one shell; no row is activated.
 #[gpui_kit::test]
 #[ignore = "a measurement, not a test; run it with --ignored --nocapture"]
 fn perf_session_picker_filter_churn(cx: &mut TestAppContext) {
     use crate::command_palette::PaletteAction;
-    use muster_core::workspace::{Session, SessionStatus, SessionType};
 
     const ROUNDS: u32 = 32;
     for count in [64, 1024] {
@@ -516,31 +702,7 @@ fn perf_session_picker_filter_churn(cx: &mut TestAppContext) {
         let fixture = open_perf_window(cx, opened);
         cx.update_window(fixture.handle, |_, window, cx| {
             fixture.view.update(cx, |app, cx| {
-                let terminals = &mut app.terminals_state.terminals;
-                let source = &terminals[fixture.session.id()];
-                let (view, shell) = (source.view.clone(), source.shell.clone());
-                for index in 0..count {
-                    let id = format!("worker-{index}");
-                    terminals.insert(
-                        id.clone(),
-                        crate::app::LiveTerminal {
-                            checkout_id: checkout.clone(),
-                            view: view.clone(),
-                            shell: shell.clone(),
-                        },
-                    );
-                    assert!(app.navigation.add_session(
-                        Session {
-                            id,
-                            checkout_id: checkout.clone(),
-                            name: "Worker".into(),
-                            created_at: "fixture".into(),
-                            session_type: SessionType::Shell,
-                            status: SessionStatus::Active,
-                        },
-                        None
-                    ));
-                }
+                populate_sessions(app, &checkout, fixture.session.id(), count);
                 assert!(PaletteAction::SwitchSession.run_shortcut(app, window, cx));
             });
         })
@@ -571,7 +733,9 @@ fn perf_session_picker_filter_churn(cx: &mut TestAppContext) {
                 if round == 0 {
                     cx.update_window(fixture.handle, |_, window, _| {
                         assert_eq!(
-                            window.try_find("session-choice-worker-0").is_some(),
+                            window
+                                .try_find(format!("session-choice-worker-{checkout}-0"))
+                                .is_some(),
                             !narrow
                         );
                     })
@@ -658,6 +822,14 @@ fn measure_diff_case(cx: &mut TestAppContext, files: usize, rows_per_file: usize
         total,
         each: total / ITERATIONS as u32,
     };
+    // A normal redraw (for example after a focus change) does not change
+    // every patch revision. Measure it separately from diff preparation.
+    cx.run_until_parked();
+    let retained = measure("retained diff + render", || {
+        fixture.view.update(cx, |_, cx| cx.notify());
+        cx.update_window(fixture.handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    });
     report(
         &format!(
             "diff: files={files}, {} data rows",
@@ -670,6 +842,7 @@ fn measure_diff_case(cx: &mut TestAppContext, files: usize, rows_per_file: usize
                 each: construction,
             },
             diff,
+            retained,
         ],
     );
     close_perf_window(fixture, cx);

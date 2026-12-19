@@ -653,6 +653,73 @@ fn alternate_screen_survives_focus_mode_and_an_appearance_change(cx: &mut TestAp
     session.close().wait().unwrap();
 }
 
+/// Start output only after the palette takes focus. The child reports
+/// its first line of input after dismissal, independently of terminal echo.
+#[gpui_kit::test]
+fn a_busy_terminal_keeps_modal_input_out_of_the_shell(cx: &mut TestAppContext) {
+    let backend = Arc::new(TerminalBackend::default());
+    let session = session(
+        &backend,
+        r#"
+        IFS= read -r start || exit 1
+        i=0
+        while [ "$i" -lt 2048 ]; do printf 'out %s\n' "$i"; i=$((i+1)); done
+        printf '\033]2;output-complete\007'
+        IFS= read -r answer || exit 1
+        printf '\033]2;received:%s\007' "$answer"
+        exec cat
+    "#,
+    );
+    let (handle, view) = open(cx, size(px(1100.), px(740.)), &backend, &session);
+    cx.update_window(handle, |_, window, _| window.activate_window())
+        .unwrap();
+    settle(cx, handle);
+    let shortcut = if cfg!(target_os = "macos") {
+        "cmd-shift-p"
+    } else {
+        "ctrl-shift-p"
+    };
+    cx.update_window(handle, |_, window, cx| window.press(shortcut, cx))
+        .unwrap();
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.has_active_dialog(cx));
+        session.send_text("start\n").unwrap();
+        window.input("settings", cx);
+    })
+    .unwrap();
+    let await_title = |expected: &str, cx: &mut TestAppContext| {
+        let deadline = Instant::now() + PATIENCE;
+        while session.title().as_deref() != Some(expected) {
+            assert!(
+                Instant::now() < deadline,
+                "expected {expected}, saw {:?}",
+                session.title()
+            );
+            settle(cx, handle);
+            std::thread::sleep(POLL);
+        }
+    };
+    await_title("output-complete", cx);
+    settle(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.has_active_dialog(cx));
+        window.press("escape", cx);
+        assert!(view
+            .read(cx)
+            .terminal()
+            .unwrap()
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window));
+        window.press("z", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    await_title("received:z", cx);
+    session.close().wait().unwrap();
+}
+
 #[gpui_kit::test]
 fn command_palette_filters_commands_and_restores_terminal_focus(cx: &mut TestAppContext) {
     let backend = Arc::new(TerminalBackend::default());
@@ -2369,6 +2436,181 @@ fn accessibility_and_user_overrides_do_not_replace_each_other(cx: &mut TestAppCo
     close(&fixture, cx);
 }
 
+/// Inspect the accessibility tree produced by GPUI, not just the element IDs
+/// surfaced by the test harness. This never requires macOS automation access.
+pub(super) fn accessibility_nodes(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+) -> serde_json::Map<String, serde_json::Value> {
+    settle(cx, handle);
+    let tree = cx
+        .update_window(handle, |_, window, _| {
+            assert!(window.is_a11y_active());
+            window
+                .debug_a11y_tree_json()
+                .expect("an activated window publishes a tree")
+        })
+        .unwrap();
+    let mut tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    std::mem::take(tree["nodes"].as_object_mut().expect("accessibility nodes"))
+}
+
+#[gpui_kit::test]
+fn accessibility_tracks_panel_visibility_and_the_selected_inspector(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    let handle = fixture.handle;
+    VisualTestContext::from_window(handle, cx).simulate_accessibility_activation();
+    for (action, selected) in [(None, "Files"), (Some("inspector-changes"), "Changes")] {
+        if let Some(id) = action {
+            cx.update_window(handle, |_, window, cx| window.click(id, cx))
+                .unwrap();
+        }
+        let nodes = accessibility_nodes(cx, handle);
+        let button = |name: &str| {
+            nodes
+                .values()
+                .map(|node| &node["aria"])
+                .find(|aria| aria["label"] == name)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "missing {name} in {:?}",
+                        nodes
+                            .values()
+                            .filter_map(|node| node["aria"]["label"].as_str())
+                            .collect::<Vec<_>>()
+                    )
+                })
+        };
+        for name in ["Files", "Changes"] {
+            assert_eq!(
+                button(name)["selected"],
+                name == selected,
+                "{name}: selected {selected}"
+            );
+        }
+        for name in [
+            "Open command palette",
+            "Settings",
+            "Hide panels",
+            "Move Files and Changes below the sidebar",
+            "Hide Files and Changes",
+        ] {
+            assert_eq!(button(name)["role"], "Button", "{name}");
+        }
+    }
+    cx.update_window(handle, |_, window, cx| window.click("toggle-panels", cx))
+        .unwrap();
+    let nodes = accessibility_nodes(cx, handle);
+    assert!(!nodes
+        .values()
+        .any(|node| node["aria"]["label"] == "Hide Files and Changes"));
+    assert!(nodes
+        .values()
+        .any(|node| node["aria"]["label"] == "Show panels" && node["aria"]["expanded"] == false));
+    close(&fixture, cx);
+}
+
+fn mounted_grid(
+    view: &Entity<TerminalWindow>,
+    cx: &mut TestAppContext,
+) -> (gpui_kit::EntityId, (u16, u16)) {
+    view.read_with(cx, |app, cx| {
+        let terminal = app.terminal().unwrap();
+        (terminal.entity_id(), terminal.read(cx).applied_size())
+    })
+}
+
+#[gpui_kit::test]
+fn hidden_window_reports_new_terminal_output_after_restoring(cx: &mut TestAppContext) {
+    use gpui_kit::WindowVisibility;
+    let backend = Arc::new(TerminalBackend::default());
+    let session = session(&backend, "read -r start; printf 'resumed#'; exec cat");
+    let (handle, view) = open(cx, size(px(1120.), px(720.)), &backend, &session);
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |app, cx| app.frame.observe_visibility(window, cx));
+    })
+    .unwrap();
+    settle(cx, handle);
+    let before = mounted_grid(&view, cx);
+    VisualTestContext::from_window(handle, cx).simulate_accessibility_activation();
+    cx.simulate_window_visibility_change(handle, WindowVisibility::Hidden);
+    assert!(!view.read_with(cx, |app, _| app.frame.visible));
+    session.send_text("start\n").unwrap();
+    assert!(
+        wait_for_grid(&session, '#'),
+        "the hidden PTY stopped draining"
+    );
+    cx.simulate_window_visibility_change(handle, WindowVisibility::Visible);
+    assert!(view.read_with(cx, |app, _| app.frame.visible));
+    let nodes = accessibility_nodes(cx, handle);
+    assert!(nodes.values().any(|node| node["aria"]["role"] == "TextRun"
+        && node["aria"]["value"]
+            .as_str()
+            .is_some_and(|text| text.contains("resumed#"))));
+    assert_eq!(mounted_grid(&view, cx), before);
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    session.close().wait().unwrap();
+}
+
+#[gpui_kit::test]
+fn a_late_accessibility_activation_and_scale_changes_keep_the_same_terminal(
+    cx: &mut TestAppContext,
+) {
+    let backend = Arc::new(TerminalBackend::default());
+    let session = session(&backend, "printf 'Atlas 界'; exec cat");
+    let (handle, view) = open(cx, size(px(1120.), px(720.)), &backend, &session);
+    cx.update_window(handle, |_, window, _| window.activate_window())
+        .unwrap();
+    settle(cx, handle);
+    assert!(wait_for_grid(&session, '界'));
+    let before = mounted_grid(&view, cx);
+    VisualTestContext::from_window(handle, cx).simulate_accessibility_activation();
+    for scale in [1., 2., 1.] {
+        cx.simulate_window_scale_factor_change(handle, scale);
+        let nodes = accessibility_nodes(cx, handle);
+        let terminal = nodes
+            .values()
+            .find(|node| {
+                node["aria"]["role"] == "MultilineTextInput" && node["aria"]["label"] == "Terminal"
+            })
+            .expect("terminal input");
+        let children = terminal["children"].as_array().unwrap();
+        assert!(children.iter().any(|child| {
+            let aria = &nodes[child.as_str().unwrap()]["aria"];
+            aria["role"] == "TextRun"
+                && aria["value"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("Atlas 界"))
+        }));
+        assert_eq!(mounted_grid(&view, cx), before);
+        cx.update_window(handle, |_, window, cx| {
+            assert_eq!(window.scale_factor(), scale);
+            assert!(view
+                .read(cx)
+                .terminal()
+                .unwrap()
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window));
+        })
+        .unwrap();
+    }
+    cx.update_window(handle, |_, window, cx| window.press("z", cx))
+        .unwrap();
+    assert!(wait_for_grid(&session, 'z'));
+    let nodes = accessibility_nodes(cx, handle);
+    assert!(nodes.values().any(|node| node["aria"]["role"] == "TextRun"
+        && node["aria"]["value"]
+            .as_str()
+            .is_some_and(|text| text.contains("Atlas 界z"))));
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    session.close().wait().unwrap();
+}
+
 #[gpui_kit::test]
 fn material_changes_preserve_the_live_terminal_grid(cx: &mut TestAppContext) {
     use crate::material::Material;
@@ -2376,20 +2618,14 @@ fn material_changes_preserve_the_live_terminal_grid(cx: &mut TestAppContext) {
     let session = session(&backend, "cat");
     let (handle, view) = open(cx, size(px(1200.), px(800.)), &backend, &session);
     settle(cx, handle);
-    let grid = |cx: &mut TestAppContext| {
-        view.read_with(cx, |app, cx| {
-            let terminal = app.terminal().unwrap();
-            (terminal.entity_id(), terminal.read(cx).applied_size())
-        })
-    };
-    let before = grid(cx);
+    let before = mounted_grid(&view, cx);
     for material in [Material::Glass, Material::Graphite] {
         cx.update_window(handle, |_, window, cx| {
             view.update(cx, |app, cx| material.apply(app, window, cx));
         })
         .unwrap();
         settle(cx, handle);
-        assert_eq!(grid(cx), before);
+        assert_eq!(mounted_grid(&view, cx), before);
     }
     cx.update_window(handle, |_, window, _| window.remove_window())
         .unwrap();

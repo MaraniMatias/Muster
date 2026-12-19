@@ -619,22 +619,15 @@ fn a_note_does_not_carry_a_chain() {
     assert_eq!(names(&rows, 1, 8), ["src"]);
 }
 
-/// The stack is drawn over the tree when the tree is scrolled, and clicking a folder in
-/// it brings that folder back into view.
-///
-/// The stack is read from where the tree is scrolled to, so the only way to see it is to
-/// scroll: `UniformListScrollHandle::scroll_to_item` is what a click on a stacked folder
-/// uses, so the test uses it too.
-#[gpui_kit::test]
-async fn the_folder_stack_appears_over_a_scrolled_tree(cx: &mut TestAppContext) {
+async fn open_nested_tree(
+    cx: &mut TestAppContext,
+    names: impl IntoIterator<Item = String>,
+) -> GitFixture {
     let fixture = open_git(cx);
-    std::fs::create_dir_all(fixture.root.join("src/nested")).unwrap();
-    for index in 0..40 {
-        std::fs::write(
-            fixture.root.join(format!("src/nested/f{index:02}.txt")),
-            "x",
-        )
-        .unwrap();
+    let nested = fixture.root.join("src/nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    for name in names {
+        std::fs::write(nested.join(name), "x").unwrap();
     }
     let key = |path: &str| (fixture.checkout.clone(), path.to_owned());
 
@@ -674,6 +667,87 @@ async fn the_folder_stack_appears_over_a_scrolled_tree(cx: &mut TestAppContext) 
         })
         .await;
     }
+
+    fixture
+}
+
+#[gpui_kit::test]
+async fn scrolling_an_expanded_tree_on_both_axes_reuses_loaded_data(cx: &mut TestAppContext) {
+    use gpui_kit::ScrollDelta;
+
+    // The widest row starts outside the 64-row render window.
+    let wide = "z-a-file-name-that-is-much-wider-than-the-inspector-panel.txt";
+    let names = (0..96)
+        .map(|i| format!("f{i:02}.txt"))
+        .chain([wide.to_owned()]);
+    let fixture = open_nested_tree(cx, names).await;
+    let last = format!("file-name-src/nested/{wide}");
+    cx.run_until_parked();
+
+    // The request generations also catch reads that finish between frames.
+    let requests = |cx: &mut TestAppContext| {
+        fixture.view.read_with(cx, |app, _| {
+            (
+                app.files_panel.next_file_request,
+                app.files_panel.git_status_request[&fixture.checkout],
+                app.document_pane.document_request,
+            )
+        })
+    };
+    let before = requests(cx);
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        let scroll = fixture.view.read(cx).frame.files_scroll.clone();
+        let extent = scroll.max_offset();
+        assert!(extent.x > px(0.));
+        for _ in 0..2 {
+            assert!(window.try_find(last.clone()).is_none());
+            window.scroll(
+                "inspector-panel",
+                ScrollDelta::Pixels(point(px(0.), -extent.y)),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(window.find("file-stack-name-src/nested").visible());
+            assert!(window.try_find("file-control:src").is_none());
+            let left = window.find(last.clone()).bounds().origin.x;
+            assert_eq!(scroll.max_offset().x, extent.x);
+
+            window.scroll(
+                "inspector-panel",
+                ScrollDelta::Pixels(point(-extent.x, px(0.))),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(window.find(last.clone()).bounds().origin.x < left);
+            assert!(window.find("file-stack-name-src/nested").visible());
+
+            window.scroll(
+                "inspector-panel",
+                ScrollDelta::Pixels(point(extent.x, px(0.))),
+                cx,
+            );
+            window.scroll(
+                "inspector-panel",
+                ScrollDelta::Pixels(point(px(0.), extent.y)),
+                cx,
+            );
+            window.render_frame(cx);
+            assert_eq!(scroll.offset(), point(px(0.), px(0.)));
+            assert!(window.try_find("file-stack").is_none());
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(requests(cx), before, "scrolling issued a new read");
+    close(&fixture, cx);
+}
+
+/// The stack is drawn over the tree when the tree is scrolled, and clicking a folder in
+/// it brings that folder back into view.
+#[gpui_kit::test]
+async fn the_folder_stack_appears_over_a_scrolled_tree(cx: &mut TestAppContext) {
+    let fixture = open_nested_tree(cx, (0..40).map(|i| format!("f{i:02}.txt"))).await;
 
     // At the top of the tree there is nothing stacked: the row on screen is the folder.
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -762,53 +836,8 @@ async fn the_folder_stack_appears_over_a_scrolled_tree(cx: &mut TestAppContext) 
 /// sat at y = -207, above the top of the tree and nowhere near the pointer.
 #[gpui_kit::test]
 async fn a_stacked_folder_keeps_its_own_click(cx: &mut TestAppContext) {
-    let fixture = open_git(cx);
-    std::fs::create_dir_all(fixture.root.join("src/nested")).unwrap();
-    for index in 0..40 {
-        std::fs::write(
-            fixture.root.join(format!("src/nested/f{index:02}.txt")),
-            "x",
-        )
-        .unwrap();
-    }
+    let fixture = open_nested_tree(cx, (0..40).map(|i| format!("f{i:02}.txt"))).await;
     let key = |path: &str| (fixture.checkout.clone(), path.to_owned());
-
-    cx.update_window(fixture.handle, |_, window, cx| {
-        fixture.view.update(cx, |app, cx| {
-            app.files_panel.file_entries.remove(&key(""));
-            let repo = app.navigation.repos[0].clone();
-            let checkout = app.navigation.checkout(&fixture.checkout).unwrap().clone();
-            app.request_directory(repo, checkout, String::new(), window, cx);
-        })
-    })
-    .unwrap();
-    cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-        fixture
-            .view
-            .read(cx)
-            .files_panel
-            .file_entries
-            .contains_key(&key(""))
-    })
-    .await;
-    for path in ["src", "src/nested"] {
-        let control = gpui_kit::ElementId::from(format!("file-control:{path}"));
-        cx.update_window(fixture.handle, |_, window, cx| {
-            window.render_frame(cx);
-            window.render_frame(cx);
-            window.click(control, cx);
-        })
-        .unwrap();
-        cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-            fixture
-                .view
-                .read(cx)
-                .files_panel
-                .file_entries
-                .contains_key(&key(path))
-        })
-        .await;
-    }
     cx.update(|cx| {
         fixture
             .view

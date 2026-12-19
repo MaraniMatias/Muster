@@ -2228,6 +2228,120 @@ fn real_sidebar_selection_retains_both_terminal_entities(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn scrolling_a_long_checkout_preserves_terminal_identity_and_selection(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    let top = fixture.sessions[1].as_str();
+    let bottom = fixture.sessions[0].as_str();
+    fixture.view.update(cx, |app, cx| {
+        // Only the intervening rows share a shell. Both ends keep their own
+        // live terminal so a click must focus the right PTY, not just a row.
+        let terminals = &mut app.terminals_state.terminals;
+        let source = &terminals[top];
+        let (view, shell) = (source.view.clone(), source.shell.clone());
+        let template = app.navigation.session(top).unwrap().clone();
+        for index in 0..256 {
+            let id = format!("worker-{index}");
+            terminals.insert(
+                id.clone(),
+                LiveTerminal {
+                    checkout_id: fixture.checkout.clone(),
+                    view: view.clone(),
+                    shell: shell.clone(),
+                },
+            );
+            assert!(app.navigation.add_session(
+                Session {
+                    name: format!("Worker {index}"),
+                    id,
+                    ..template.clone()
+                },
+                None
+            ));
+        }
+        app.navigation
+            .move_session(bottom, &fixture.checkout, usize::MAX)
+            .unwrap();
+        cx.notify();
+    });
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        let app = fixture.view.read(cx);
+        let scroll = app.frame.scroll.clone();
+        let terminals = &app.terminals_state.terminals;
+        let top_entity = terminals[top].view.entity_id();
+        let bottom_entity = terminals[bottom].view.entity_id();
+        assert!(scroll.max_offset().y > scroll.bounds().size.height);
+        assert_eq!(
+            window.find(format!("select-session-{top}")).selected(),
+            Some(true)
+        );
+
+        for (offset, previous, target, entity) in [
+            (-scroll.max_offset().y, top, bottom, bottom_entity),
+            (px(0.), bottom, top, top_entity),
+        ] {
+            scroll.set_offset(gpui_kit::point(px(0.), offset));
+            window.render_frame(cx);
+            let button = format!("select-session-{target}");
+            let row = window.find(button.clone());
+            assert!(row.visible());
+            assert_eq!(row.bounds().size.height, px(26.));
+            assert_eq!(row.selected(), Some(false));
+            // A jump must materialize the destination on this very frame.
+            let name = window.find(format!("session-name-{target}")).bounds();
+            assert!(name.intersects(&scroll.bounds()));
+            assert!(window
+                .try_find(format!("session-name-{previous}"))
+                .is_none());
+            // Removing presentation must never discard the offscreen control.
+            assert_eq!(
+                window.find(format!("select-session-{previous}")).selected(),
+                Some(true)
+            );
+            assert_eq!(
+                fixture.view.read(cx).navigation.active_session.as_deref(),
+                Some(previous)
+            );
+
+            window.click(button.clone(), cx);
+            assert_eq!(window.find(button).selected(), Some(true));
+            let app = fixture.view.read(cx);
+            assert_eq!(app.navigation.active_session.as_deref(), Some(target));
+            let terminal = app.terminal().unwrap();
+            assert_eq!(terminal.entity_id(), entity);
+            assert_eq!(terminal.read(cx).session().id(), target);
+            assert!(terminal.read(cx).focus_handle(cx).is_focused(window));
+        }
+    })
+    .unwrap();
+
+    // Activating assistive technology after the jump must immediately
+    // publish the hidden entries, not only the rows painted in the viewport.
+    gpui_kit::VisualTestContext::from_window(fixture.handle, cx)
+        .simulate_accessibility_activation();
+    let nodes = super::tests::accessibility_nodes(cx, fixture.handle);
+    // Labels can follow the same foreground program. Check cardinality
+    // rather than assuming a saved name overrides a live process title.
+    for prefix in ["Terminal session: ", "Close terminal session: "] {
+        let count = nodes
+            .values()
+            .filter(|node| {
+                node["aria"]["role"] == "Button"
+                    && node["aria"]["label"]
+                        .as_str()
+                        .is_some_and(|name| name.starts_with(prefix))
+            })
+            .count();
+        assert_eq!(count, 258, "mounted controls for {prefix}");
+    }
+    cx.update_window(fixture.handle, |_, window, _| {
+        assert!(window.try_find("session-name-worker-240").is_some());
+    })
+    .unwrap();
+    dispose(&fixture, cx);
+}
+
+#[gpui_kit::test]
 fn checkout_fold_hides_controls_but_keeps_live_sessions_and_selection(cx: &mut TestAppContext) {
     let fixture = open(cx);
     let active = fixture.sessions[1].clone();
@@ -6142,6 +6256,39 @@ fn shortcuts_respect_platform_and_keyboard_layout() {
         assert_eq!(shortcut(&parse(&format!("{prefix}-{suffix}"))), None);
     }
     assert_eq!(shortcut(&parse("escape")), None);
+}
+
+#[gpui_kit::test]
+fn cancelling_a_picker_on_its_first_frame_preserves_terminal_focus(cx: &mut TestAppContext) {
+    use crate::command_palette::PaletteAction;
+
+    let fixture = open(cx);
+    let terminal = fixture.view.read_with(cx, |app, cx| {
+        app.terminal().unwrap().read(cx).focus_handle(cx)
+    });
+    for action in [PaletteAction::FindFiles, PaletteAction::SwitchSession].repeat(2) {
+        cx.update_window(fixture.handle, |_, window, cx| {
+            assert!(terminal.is_focused(window));
+            fixture.view.update(cx, |app, cx| {
+                assert!(action.run_shortcut(app, window, cx));
+            });
+            // Mount and cancel within a single update. Returning from this
+            // callback would allow the deferred focus transfer to run.
+            window.render_frame(cx);
+            assert!(window.find("command").visible());
+            window.press("escape", cx);
+            assert!(!window.has_active_dialog(cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(fixture.handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(terminal.is_focused(window), "{action:?} reclaimed focus");
+            assert!(fixture.view.read(cx).dialogs.command_palette.is_none());
+        })
+        .unwrap();
+    }
+    dispose(&fixture, cx);
 }
 
 #[gpui_kit::test]

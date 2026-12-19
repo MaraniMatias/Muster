@@ -317,23 +317,42 @@ fn measure_focus_toggle(
     handle: gpui_kit::AnyWindowHandle,
     prefix: &str,
 ) {
-    let mut samples = [std::time::Duration::ZERO; 40];
-    for (i, duration) in samples.iter_mut().enumerate() {
-        cx.run_until_parked();
-        cx.update_window(handle, |_, window, cx| {
-            let started = std::time::Instant::now();
-            window.click("toggle-panels", cx);
-            window.render_frame(cx);
-            *duration = started.elapsed();
-            assert_eq!(window.try_find("navigation-panel").is_some(), i % 2 != 0);
-        })
-        .unwrap();
+    fn distribution(label: &str, samples: &mut [Duration]) {
+        samples.sort_unstable();
+        let n = samples.len();
+        let percentile = |pct: usize| samples[(pct * n).div_ceil(100) - 1];
+        eprintln!(
+            "{label} ({n}) p50={:?} p95={:?} max={:?}",
+            percentile(50),
+            percentile(95),
+            samples[n - 1]
+        );
     }
-    samples.sort_unstable();
-    eprintln!(
-        "{prefix}: toggle + layout (40) p50={:?} p95={:?}",
-        samples[19], samples[37]
+
+    let mut hide = [Duration::ZERO; 20];
+    let mut show = [Duration::ZERO; 20];
+    for i in 0..40 {
+        cx.run_until_parked();
+        let showing = i % 2 != 0;
+        let elapsed = cx
+            .update_window(handle, |_, window, cx| {
+                let started = std::time::Instant::now();
+                window.click("toggle-panels", cx);
+                window.render_frame(cx);
+                let elapsed = started.elapsed();
+                assert_eq!(window.try_find("navigation-panel").is_some(), showing);
+                elapsed
+            })
+            .unwrap();
+        let samples = if showing { &mut show } else { &mut hide };
+        samples[i / 2] = elapsed;
+    }
+    distribution(
+        &format!("{prefix}: toggle + layout"),
+        &mut [hide, show].concat(),
     );
+    distribution(&format!("{prefix}: hide"), &mut hide);
+    distribution(&format!("{prefix}: restore"), &mut show);
 }
 
 fn capture_frame(
@@ -1074,12 +1093,22 @@ fn file_gallery(cx: &mut HeadlessAppContext, output: &std::path::Path) {
 fn capture_workspace_surfaces() {
     let output = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/glass-lab");
     std::fs::create_dir_all(&output).unwrap();
-    let output = tempfile::Builder::new()
+    let capture_dir = tempfile::Builder::new()
         .prefix("visual-")
         .tempdir_in(output)
-        .unwrap()
-        .keep();
-    eprintln!("Captures: {}", output.display());
+        .unwrap();
+    // Repeated verification can discard just this run's PNGs. Preserve
+    // the normal gallery workflow and never remove another run's output.
+    let output = if std::env::var_os("MUSTER_DISCARD_CAPTURES").as_deref()
+        == Some(std::ffi::OsStr::new("1"))
+    {
+        eprintln!("Temporary captures: {}", capture_dir.path().display());
+        capture_dir.path().to_path_buf()
+    } else {
+        let path = capture_dir.keep();
+        eprintln!("Captures: {}", path.display());
+        path
+    };
     let mut cx = HeadlessAppContext::with_platform(
         Arc::new(gpui_apple::AppleTextSystem::new()),
         Arc::new(gpui_kit::assets::AllAssets),

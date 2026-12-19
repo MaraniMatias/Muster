@@ -251,16 +251,18 @@ fn matching(rows: &[Row], query: &str) -> Vec<usize> {
     let mut prefix = Vec::new();
     let mut other = Vec::new();
     for (index, row) in rows.iter().enumerate() {
+        let name = &row.names[0];
+        if *name == query {
+            exact.push(index);
+            continue;
+        }
         if !tokens
             .iter()
             .all(|token| row.names.iter().any(|name| name.contains(token)))
         {
             continue;
         }
-        let name = &row.names[0];
-        if *name == query {
-            exact.push(index);
-        } else if tokens.contains(&name.as_str()) {
+        if tokens.contains(&name.as_str()) {
             token_match.push(index);
         } else if tokens.iter().any(|token| name.starts_with(token)) {
             prefix.push(index);
@@ -268,10 +270,15 @@ fn matching(rows: &[Row], query: &str) -> Vec<usize> {
             other.push(index);
         }
     }
-    exact.extend(token_match);
-    exact.extend(prefix);
-    exact.extend(other);
-    exact
+    // A repository or branch search often fills only the last bucket.
+    let mut buckets = [exact, token_match, prefix, other]
+        .into_iter()
+        .filter(|bucket| !bucket.is_empty());
+    let mut matches = buckets.next().unwrap_or_default();
+    for bucket in buckets {
+        matches.extend(bucket);
+    }
+    matches
 }
 
 type Confirm = dyn Fn(Target, &mut Window, &mut App);
@@ -281,6 +288,7 @@ struct Picker {
     rows: Rc<[Row]>,
     query: SharedString,
     matches: Vec<usize>,
+    installed_selection: Option<Rc<Cell<usize>>>,
     confirm: Box<Confirm>,
 }
 
@@ -289,6 +297,7 @@ impl Picker {
         Self {
             state,
             matches: (0..rows.len()).collect(),
+            installed_selection: None,
             rows: rows.into(),
             query: SharedString::default(),
             confirm,
@@ -305,15 +314,22 @@ impl Picker {
 
 impl Render for Picker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let position = self
+            .state
+            .read(cx)
+            .selected_index()
+            .map_or(0, |index| index.row);
+        // CommandState retains the installed items. Reinstalling custom children
+        // forces GPUI Kit to measure every result, even on unrelated redraws.
+        if let Some(selected) = &self.installed_selection {
+            selected.set(position);
+            return self.state.clone().into_any_element();
+        }
         let search = cx.weak_entity();
         let confirm = search.clone();
         let presented = self.query.clone();
-        let selected = Rc::new(Cell::new(
-            self.state
-                .read(cx)
-                .selected_index()
-                .map_or(0, |index| index.row),
-        ));
+        let selected = Rc::new(Cell::new(position));
+        self.installed_selection = Some(selected.clone());
         Command::new(&self.state)
             .aria_label("Switch session")
             .placeholder("Search terminals or worktrees…")
@@ -370,6 +386,7 @@ impl Render for Picker {
                     if picker.query != query {
                         picker.matches = matching(&picker.rows, &query);
                         picker.query = query;
+                        picker.installed_selection = None;
                         cx.notify();
                     }
                 });
@@ -385,6 +402,7 @@ impl Render for Picker {
                     }
                 });
             })
+            .into_any_element()
     }
 }
 
@@ -512,6 +530,21 @@ mod tests {
     }
 
     #[test]
+    fn search_keeps_all_rank_buckets_stable_across_duplicate_names() {
+        let rows = [
+            row(0, "run-pi", "main"),
+            row(1, "pi-tools", "main"),
+            row(2, "pi", "main"),
+            row(3, "Pi Main", "dev"),
+            row(4, "pi", "main"),
+            row(5, "PI MAIN", "dev"),
+            row(6, "sh", "pi/main"),
+        ];
+        assert_eq!(matching(&rows, " pi Main "), [3, 5, 2, 4, 1, 0, 6]);
+        assert_eq!(matching(&rows, " MÚSTER "), [0, 1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
     fn search_ignores_decoration_and_never_caps_the_reachable_sessions() {
         let rows: Vec<_> = (0..4096).map(|i| row(i, "Pi", "main")).collect();
         for query in ["Current", "Blocked", "4096", "checkout", "session"] {
@@ -584,7 +617,12 @@ mod tests {
                         assert!(window.find("session-choice-session-65").visible());
                         window.press("down", cx);
                     }
-                    5 => window.press("enter", cx),
+                    5 => {
+                        let second = window.find(IndexPath::new(1));
+                        assert_eq!(second.selected(), Some(true));
+                        assert_eq!(second.label(), Some("66 · nvim · Múster / fix/scroll"));
+                        window.press("enter", cx);
+                    }
                     _ => {
                         assert_eq!(chosen.take().as_deref(), Some("session-65"));
                         window.click(IndexPath::new(0), cx);

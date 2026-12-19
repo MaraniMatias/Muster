@@ -971,17 +971,13 @@ fn listed_directory_is_empty(
 /// and moves everything under it every time a folder is opened.
 fn flatten<'a>(
     source: &TreeSource<'a>,
-    directory: &str,
+    directory: &(String, String),
     depth: usize,
     ancestors: Rc<[Ancestor]>,
     rows: &mut Vec<TreeRow<'a>>,
 ) {
-    let children = match source
-        .entries
-        .get(&(source.checkout.to_owned(), directory.to_owned()))
-    {
-        Some(children) => children,
-        None => return,
+    let Some(children) = source.entries.get(directory) else {
+        return;
     };
     for entry in children {
         let index = rows.len();
@@ -1037,7 +1033,7 @@ fn flatten<'a>(
             });
             continue;
         }
-        flatten(source, &entry.path, depth + 1, chain, rows);
+        flatten(source, &key, depth + 1, chain, rows);
     }
 }
 
@@ -1076,7 +1072,8 @@ pub(crate) fn prepare_tree<'a>(
     window: &gpui_kit::Window,
 ) -> PreparedTree<'a> {
     let mut rows = Vec::new();
-    flatten(source, "", 0, Rc::new([]), &mut rows);
+    let root = (source.checkout.to_owned(), String::new());
+    flatten(source, &root, 0, Rc::new([]), &mut rows);
     // No floor at the panel's width: a row shorter than the panel is stretched to
     // it by the layout, so a tree that fits scrolls nowhere without this having to
     // know how wide the panel is inside its border.

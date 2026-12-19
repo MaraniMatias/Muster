@@ -388,20 +388,23 @@ impl ReviewState {
     }
 
     /// The paths in `checkout` that hold a note, with how many of them count,
-    /// in the order the paths were first written on.
+    /// ordered by the first included note on each path.
     ///
     /// The panel's rows are this and nothing else, so the list cannot claim a
     /// file it has no note on, and cannot forget one it does.
     pub(crate) fn noted_paths(&self, checkout: &str) -> Vec<(&str, usize)> {
         let mut paths: Vec<(&str, usize)> = Vec::new();
+        // Index by borrowed path while preserving first occurrence order.
+        // A scan of all earlier paths for each note is quadratic on a
+        // large review, and this runs on every sidebar repaint.
+        let mut positions = HashMap::new();
         for note in self.included_notes(checkout) {
-            match paths
-                .iter_mut()
-                .find(|(path, _)| *path == note.path.as_str())
-            {
-                Some(counted) => counted.1 += 1,
-                None => paths.push((note.path.as_str(), 1)),
-            }
+            let path = note.path.as_str();
+            let index = *positions.entry(path).or_insert_with(|| {
+                paths.push((path, 0));
+                paths.len() - 1
+            });
+            paths[index].1 += 1;
         }
         paths
     }
@@ -2583,6 +2586,29 @@ mod tests {
             created_at: "1".into(),
             updated_at: "1".into(),
         }
+    }
+
+    #[test]
+    fn grouped_notes_keep_first_included_order_and_per_checkout_counts() {
+        let mut state = ReviewState::default();
+        let mut first = note("1", "outdated");
+        first.outdated = true;
+        let mut later = note("2", "current");
+        later.path = "src/file.txt".into();
+        let last = note("3", "second");
+        state
+            .notes
+            .insert("checkout-1".into(), vec![first, later, last]);
+        assert!(state.noted_paths("checkout-2").is_empty());
+        assert_eq!(
+            state.noted_paths("checkout-1"),
+            [("src/file.txt", 1), ("file.txt", 1)]
+        );
+        state.include_outdated = true;
+        assert_eq!(
+            state.noted_paths("checkout-1"),
+            [("file.txt", 2), ("src/file.txt", 1)]
+        );
     }
 
     #[test]

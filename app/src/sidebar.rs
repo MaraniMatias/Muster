@@ -88,6 +88,54 @@ const CLOSE_SLOT: f32 = 20.;
 const STATE_TEXT: f32 = 11.;
 pub(crate) const REPO_PREFIX: f32 = DISCLOSURE + ICON + 2. * ROW_GAP;
 
+/// Session rows paint their labels separately. Use the base control for
+/// the hit area, retaining Kit's pointer focus and text-selection policy.
+/// A close prompt canceled with Escape must return to the prior terminal.
+fn session_button(id: String) -> BaseButton {
+    BaseButton::new(SharedString::from(id))
+        .absolute()
+        .cursor_default()
+        .rounded(px(CONTROL_RADIUS))
+        .on_any_mouse_down(|event, window, cx| {
+            window.prevent_default();
+            if event.button == MouseButton::Left {
+                gpui_kit::component::GlobalState::suppress_text_selection(cx);
+            }
+        })
+}
+
+/// Keep hit areas, focus, menus and drag geometry in the normal tree.
+/// Only the noninteractive content is lazy. Use this frame's clip instead
+/// of the previous scroll offset so even a full-page jump paints at once.
+/// Accessibility traversal requires real descendants for offscreen rows.
+fn session_visual(
+    window: &Window,
+    render: impl FnOnce(&Window) -> AnyElement + 'static,
+) -> AnyElement {
+    if window.is_a11y_active() {
+        render(window)
+    } else {
+        canvas(
+            move |bounds, window, cx| {
+                if !bounds.intersects(&window.content_mask().bounds) {
+                    return None;
+                }
+                let mut row = render(window);
+                row.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+                Some(row)
+            },
+            |_, row, window, cx| {
+                if let Some(mut row) = row {
+                    row.paint(window, cx);
+                }
+            },
+        )
+        .w_full()
+        .h(px(ROW_HEIGHT))
+        .into_any_element()
+    }
+}
+
 pub(crate) fn foreground_program_icon(
     program: ForegroundProgram,
     size: Pixels,
@@ -385,17 +433,6 @@ impl TerminalWindow {
         items
     }
 
-    /// The item the pane is showing, if it is showing one of the panel's rows.
-    ///
-    /// Every checkout is asked, because the pane only shows the active one and a
-    /// row under any other workdir is by definition not it.
-    fn shown_item(&self) -> Option<OpenItem> {
-        let checkout = self.navigation.active_checkout.as_deref()?;
-        self.items_in(checkout)
-            .into_iter()
-            .find(|item| item.shown_by(self))
-    }
-
     /// Open an item from the panel.
     ///
     /// The same gesture the person used to get there the first time, and
@@ -534,6 +571,16 @@ pub(crate) struct SidebarDrag {
     pub(crate) position: (f32, f32),
     pub(crate) started: bool,
     pub(crate) target: Option<SidebarDropTarget>,
+}
+
+/// Render-only state shared by the rows of one panel. A pointer press
+/// identifies the draggable item before it crosses the drag threshold.
+#[derive(Clone, Copy)]
+struct SidebarRowState {
+    dragging: bool,
+    dragging_terminal: bool,
+    dragging_workdir: bool,
+    pane_selected: bool,
 }
 
 impl SidebarDrag {
@@ -869,24 +916,7 @@ impl TerminalWindow {
     pub(crate) fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let roles = Roles::of(cx);
         let weak = cx.weak_entity();
-        let dragging = self
-            .interaction
-            .sidebar_drag
-            .as_ref()
-            .is_some_and(|drag| drag.started);
-        // The two gestures share one drag surface, so each of them asks what
-        // the panel is carrying.
-        let dragging_terminal = self
-            .interaction
-            .sidebar_drag
-            .as_ref()
-            .is_some_and(|drag| drag.is_terminal());
-        let dragging_workdir = self
-            .interaction
-            .sidebar_drag
-            .as_ref()
-            .is_some_and(|drag| !drag.is_terminal());
-        let drag = (dragging, dragging_terminal, dragging_workdir);
+        let drag = self.interaction.sidebar_drag.as_ref();
         let drag_rows = Rc::new(RefCell::new(Vec::new()));
         let drag_dispatcher = self.sidebar_drag_dispatcher_element(weak, drag_rows.clone());
         let mut rows = Vec::<AnyElement>::new();
@@ -910,6 +940,23 @@ impl TerminalWindow {
             _ => None,
         };
         let layout = (path_lift, insertion);
+        // Only one pane can own selection. Do not rebuild the active
+        // checkout's review rows for every other expanded checkout.
+        let view_is_shown = self.shows_pinned_view();
+        let mut active_items = self
+            .navigation
+            .active_checkout
+            .as_deref()
+            .map(|id| self.items_in(id));
+        let state = SidebarRowState {
+            dragging: drag.is_some_and(|drag| drag.started),
+            dragging_terminal: drag.is_some_and(SidebarDrag::is_terminal),
+            dragging_workdir: drag.is_some_and(|drag| !drag.is_terminal()),
+            pane_selected: view_is_shown
+                || active_items
+                    .as_ref()
+                    .is_some_and(|items| items.iter().any(|item| item.shown_by(self))),
+        };
         for (repo_index, repo) in self.navigation.repos.iter().enumerate() {
             rows.push(self.repo_heading_row(
                 window,
@@ -917,7 +964,7 @@ impl TerminalWindow {
                 (repo, repo_index),
                 drag_rows.clone(),
                 layout,
-                drag,
+                state,
             ));
             if self.navigation.folded_repos.contains(&repo.id) {
                 continue;
@@ -929,7 +976,14 @@ impl TerminalWindow {
                 let id = checkout.id.clone();
                 let title = checkout_title(repo, checkout);
                 let folded = self.navigation.folded_checkouts.contains(&id);
-                let row = self.workdir_row(window, cx, repo, checkout, drag_rows.clone(), drag);
+                let row = self.workdir_row(
+                    window,
+                    cx,
+                    repo,
+                    (checkout, &title),
+                    drag_rows.clone(),
+                    state,
+                );
                 let folded_append_marker = folded
                     && self.interaction.sidebar_drag.as_ref().is_some_and(|drag| {
                         drag.started
@@ -962,15 +1016,7 @@ impl TerminalWindow {
                     continue;
                 }
                 let mut checkout_children = Vec::<AnyElement>::new();
-                // What the centre pane is showing, if it is showing one of this
-                // window's items. It is one question asked once per workdir: a
-                // row is drawn under the workdir that owns it, and the pane only
-                // shows what its own active workdir is looking at.
-                let open_is_shown = self.shown_item().is_some();
-                // The view on screen is a row of its own, so the terminal rows
-                // give the selection up to it: a terminal left marked while a
-                // file is being read says the pane is somewhere else.
-                let view_is_shown = self.shows_pinned_view();
+
                 for (session_index, session) in checkout.sessions.iter().enumerate() {
                     let Some(session_row) = self.session_row(
                         window,
@@ -978,7 +1024,7 @@ impl TerminalWindow {
                         checkout,
                         (session, session_index),
                         drag_rows.clone(),
-                        (open_is_shown, view_is_shown),
+                        state,
                     ) else {
                         continue;
                     };
@@ -1030,7 +1076,11 @@ impl TerminalWindow {
                 // reviewed here. Nothing else is a row — a file somebody only
                 // read is not unfinished work, and the row above says which
                 // file the pane is on.
-                let items = self.items_in(&id);
+                let items = if self.navigation.active_checkout.as_ref() == Some(&id) {
+                    active_items.take().unwrap_or_default()
+                } else {
+                    self.items_in(&id)
+                };
                 // The view the centre pane is on, when it is not showing a
                 // terminal: a file being read, or a change being read. It is
                 // one row however many files were clicked through, because the
@@ -1080,7 +1130,7 @@ impl TerminalWindow {
                 }
                 // The full row is clickable; the plus sits on the session glyph axis.
                 let new_terminal_row =
-                    Self::new_terminal_row(cx, checkout, &title, drag_rows.clone(), drag);
+                    Self::new_terminal_row(cx, checkout, &title, drag_rows.clone(), state);
                 rows.push(Self::workdir_group(
                     cx,
                     &checkout.id,
@@ -1111,7 +1161,7 @@ impl TerminalWindow {
             );
         }
         let ghost = self.sidebar_drag_ghost();
-        self.sidebar_panel(window, cx, rows, drag_dispatcher, ghost, dragging)
+        self.sidebar_panel(window, cx, rows, drag_dispatcher, ghost, state.dragging)
     }
 
     fn sidebar_drag_dispatcher_element(
@@ -1187,12 +1237,16 @@ impl TerminalWindow {
         repo: (&Repo, usize),
         drag_rows: Rc<RefCell<Vec<SidebarRowBounds>>>,
         layout: (f32, Option<usize>),
-        drag: (bool, bool, bool),
+        state: SidebarRowState,
     ) -> AnyElement {
         let roles = Roles::of(cx);
         let weak = cx.weak_entity();
         let (path_lift, insertion) = layout;
-        let (dragging, _, dragging_workdir) = drag;
+        let SidebarRowState {
+            dragging,
+            dragging_workdir,
+            ..
+        } = state;
         let (repo, repo_index) = repo;
         let id = repo.id.clone();
         let folded = self.navigation.folded_repos.contains(&id);
@@ -1549,25 +1603,24 @@ impl TerminalWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
         repo: &Repo,
-        checkout: &Checkout,
+        checkout: (&Checkout, &str),
         drag_rows: Rc<RefCell<Vec<SidebarRowBounds>>>,
-        drag: (bool, bool, bool),
+        state: SidebarRowState,
     ) -> AnyElement {
         let roles = Roles::of(cx);
-        let (dragging, dragging_terminal, _) = drag;
-        let title = checkout_title(repo, checkout);
+        let SidebarRowState {
+            dragging,
+            dragging_terminal,
+            pane_selected,
+            ..
+        } = state;
+        let (checkout, title) = checkout;
         let folded = self.navigation.folded_checkouts.contains(&checkout.id);
         let id = checkout.id.clone();
         let fold_id = id.clone();
         let select_id = id.clone();
         let active = self.navigation.active_checkout.as_deref() == Some(&id);
-        let selected = active && self.navigation.active_session.is_none()
-            // The workdir row stands in for "this is what the pane is
-            // showing", which it can only be when nothing inside it is:
-            // with an open item the item's own row wears the selection,
-            // and so does the row that names the view on screen.
-            && self.shown_item().is_none()
-            && !self.shows_pinned_view();
+        let selected = active && self.navigation.active_session.is_none() && !pane_selected;
         let has_close = repo.kind == RepoKind::Git
             && !checkout.is_primary
             && self.navigation.home.as_deref() != Some(&id);
@@ -1635,7 +1688,7 @@ impl TerminalWindow {
         });
         let name = sidebar_name(
             window,
-            &title,
+            title,
             room - badge.as_ref().map_or(0., |(_, _, width)| *width),
         );
         let icon = if checkout.is_missing {
@@ -1962,19 +2015,7 @@ impl TerminalWindow {
             (!parts.is_empty()).then(|| parts.join(" · "))
         });
         let badge = pi_badge(&status);
-        let suffix = badge.or(agent_suffix.as_deref());
         let blocked = badge.is_some() && status.pi_task == Some(PiTaskState::Blocked);
-        // The trailing slot takes its room from the name, so a long name
-        // is cut rather than pushed under the slot.
-        let label_room = self.navigation.sidebar_width - CHILD_TEXT - INSET - CLOSE_SLOT;
-        let suffix_limit = (label_room - ROW_GAP - 48.).max(0.);
-        let name_room = label_room
-            - suffix.map_or(0., |text| {
-                sidebar_text_width(window, text, STATE_TEXT)
-                    .as_f32()
-                    .min(suffix_limit)
-                    + ROW_GAP
-            });
         // Pi's own state, read only while Pi is what is in front of
         // the shell: a report left over from a process that is gone
         // is not a report about this row.
@@ -2045,77 +2086,115 @@ impl TerminalWindow {
                 )
                 .into_any_element()
         } else {
-            div()
-                .flex()
-                .items_center()
-                .h(px(ROW_HEIGHT))
-                .w_full()
-                .min_w_0()
-                .gap(px(ROW_GAP))
-                .child({
-                    let color = if unknown || blocked {
-                        roles.status.warning
-                    } else if pi {
-                        if pi_state.working {
-                            roles.status.success
-                        } else if pi_state.failed {
-                            roles.status.danger_text
-                        } else {
-                            roles.text_muted
-                        }
-                    } else if agent {
-                        agent_row_ink(&roles, agent_state.as_ref())
-                    } else if failed {
-                        roles.status.danger_text
-                    } else if busy {
-                        roles.status.success
-                    } else {
-                        roles.text_muted
-                    };
-                    let working = (pi && pi_state.working)
-                        || agent_state.as_ref().is_some_and(|state| state.working);
-                    let asking = blocked || agent_state.as_ref().is_some_and(|state| state.asking);
-                    session_glyph(program, working, asking, px(ICON), color)
-                })
-                .child(
-                    div()
-                        .id(format!("session-name-{id}"))
-                        .test_support()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        // One line, always: a name that does not
-                        // fit is cut with an ellipsis, never
-                        // wrapped onto a second line that spills
-                        // out of the row.
-                        .whitespace_nowrap()
-                        .child(sidebar_name(window, &title, name_room)),
-                )
-                .when_some(suffix, |row, suffix| {
-                    row.child(
+            let color = if unknown || blocked {
+                roles.status.warning
+            } else if pi {
+                if pi_state.working {
+                    roles.status.success
+                } else if pi_state.failed {
+                    roles.status.danger_text
+                } else {
+                    roles.text_muted
+                }
+            } else if agent {
+                agent_row_ink(&roles, agent_state.as_ref())
+            } else if failed {
+                roles.status.danger_text
+            } else if busy {
+                roles.status.success
+            } else {
+                roles.text_muted
+            };
+            let working =
+                (pi && pi_state.working) || agent_state.as_ref().is_some_and(|state| state.working);
+            let asking = blocked || agent_state.as_ref().is_some_and(|state| state.asking);
+            let id = id.clone();
+            let label = title.clone();
+            let suffix = badge.map(str::to_owned).or(agent_suffix);
+            let label_room = self.navigation.sidebar_width - CHILD_TEXT - INSET - CLOSE_SLOT;
+            let render = move |window: &Window| {
+                let suffix_limit = (label_room - ROW_GAP - 48.).max(0.);
+                let name_room = label_room
+                    - suffix.as_deref().map_or(0., |text| {
+                        sidebar_text_width(window, text, STATE_TEXT)
+                            .as_f32()
+                            .min(suffix_limit)
+                            + ROW_GAP
+                    });
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(ROW_HEIGHT))
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(ROW_GAP))
+                    .child(session_glyph(program, working, asking, px(ICON), color))
+                    .child(
                         div()
-                            .id(SharedString::from(format!("session-agent-{id}")))
+                            .id(format!("session-name-{id}"))
                             .test_support()
-                            .flex_shrink_0()
-                            .max_w(px(suffix_limit))
-                            .truncate()
-                            .text_size(px(STATE_TEXT))
-                            .text_color(if blocked {
-                                roles.status.warning
-                            } else if pi_state.failed {
-                                roles.status.danger_text
-                            } else if pi_state.working {
-                                roles.status.success
-                            } else {
-                                roles.text_muted
-                            })
-                            .child(suffix.to_owned()),
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            // One line, always: a name that does not
+                            // fit is cut with an ellipsis, never
+                            // wrapped onto a second line that spills
+                            // out of the row.
+                            .whitespace_nowrap()
+                            .child(sidebar_name(window, &label, name_room)),
                     )
-                })
-                .into_any_element()
+                    .when_some(suffix, |row, suffix| {
+                        row.child(
+                            div()
+                                .id(SharedString::from(format!("session-agent-{id}")))
+                                .test_support()
+                                .flex_shrink_0()
+                                .max_w(px(suffix_limit))
+                                .truncate()
+                                .text_size(px(STATE_TEXT))
+                                .text_color(if blocked {
+                                    roles.status.warning
+                                } else if pi_state.failed {
+                                    roles.status.danger_text
+                                } else if pi_state.working {
+                                    roles.status.success
+                                } else {
+                                    roles.text_muted
+                                })
+                                .child(suffix),
+                        )
+                    })
+                    .into_any_element()
+            };
+            session_visual(window, render)
         };
         Some((title, state_label, content))
+    }
+
+    fn activate_session_row(
+        &mut self,
+        id: &str,
+        directory_available: bool,
+        event: &gpui_kit::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if std::mem::take(&mut self.interaction.suppress_sidebar_click) {
+            return;
+        }
+        if directory_available && event.click_count() == 2 {
+            self.start_rename(id, window, cx);
+        } else {
+            let id = id.to_owned();
+            self.request_document_transition(
+                Box::new(move |app, window, cx| {
+                    app.select_session_after_document_decision(&id, window, cx)
+                }),
+                window,
+                cx,
+            );
+        }
     }
 
     fn session_row(
@@ -2125,30 +2204,24 @@ impl TerminalWindow {
         checkout: &Checkout,
         session: (&Session, usize),
         drag_rows: Rc<RefCell<Vec<SidebarRowBounds>>>,
-        shown: (bool, bool),
+        state: SidebarRowState,
     ) -> Option<AnyElement> {
         let (session, session_index) = session;
-        let (open_is_shown, view_is_shown) = shown;
         let roles = Roles::of(cx);
         let weak = cx.weak_entity();
-        let dragging = self
-            .interaction
-            .sidebar_drag
-            .as_ref()
-            .is_some_and(|drag| drag.started);
-        let dragging_terminal = self
-            .interaction
-            .sidebar_drag
-            .as_ref()
-            .is_some_and(|drag| drag.is_terminal());
+        let SidebarRowState {
+            dragging,
+            dragging_terminal,
+            pane_selected,
+            ..
+        } = state;
         let (title, state_label, content) = self.session_content(session, window, roles)?;
         // A file or a change set is what the pane is showing, so a
         // terminal does not wear the selection with it: one open
         // item leaves one row reading as open, and the session that
         // still holds its shell is not what this window is looking at.
-        let selected = self.navigation.active_session.as_deref() == Some(&session.id)
-            && !open_is_shown
-            && !view_is_shown;
+        let selected =
+            self.navigation.active_session.as_deref() == Some(&session.id) && !pane_selected;
         let id = session.id.clone();
         let click_id = id.clone();
         let drag_id = id.clone();
@@ -2188,38 +2261,15 @@ impl TerminalWindow {
             .h(px(ROW_HEIGHT))
             .when(selected, |row| row.bg(roles.row_rest(true)))
             .when(row_clickable, |row| {
-                row.on_click(
-                    cx.listener(move |app, event: &gpui_kit::ClickEvent, window, cx| {
-                        if app.interaction.suppress_sidebar_click {
-                            app.interaction.suppress_sidebar_click = false;
-                            return;
-                        }
-                        if directory_available && event.click_count() == 2 {
-                            app.start_rename(&row_click_id, window, cx);
-                        } else {
-                            let id = row_click_id.clone();
-                            app.request_document_transition(
-                                Box::new(move |app, window, cx| {
-                                    app.select_session_after_document_decision(&id, window, cx);
-                                }),
-                                window,
-                                cx,
-                            );
-                        }
-                    }),
-                )
+                row.on_click(cx.listener(move |app, event, window, cx| {
+                    app.activate_session_row(&row_click_id, directory_available, event, window, cx);
+                }))
             })
             .when(!renaming, |row| {
                 row.child(
-                    Button::new(SharedString::from(format!("select-session-{id}")))
-                        .text()
-                        .cursor_default()
-                        .absolute()
-                        .left(px(0.))
-                        .right(px(0.))
-                        .top(px(0.))
-                        .bottom(px(0.))
-                        .p_0()
+                    session_button(format!("select-session-{id}"))
+                        .inset_0()
+                        .focus_visible(|style| style.border_1().border_color(roles.focus))
                         .aria_selected(selected)
                         .resting_tooltip(state_label.clone())
                         .accessibility_label(state_label)
@@ -2237,45 +2287,36 @@ impl TerminalWindow {
                                 }
                             }),
                         )
-                        .on_click(cx.listener(
-                            move |app, event: &gpui_kit::ClickEvent, window, cx| {
-                                cx.stop_propagation();
-                                if app.interaction.suppress_sidebar_click {
-                                    app.interaction.suppress_sidebar_click = false;
-                                    return;
-                                }
-                                if directory_available && event.click_count() == 2 {
-                                    app.start_rename(&click_id, window, cx);
-                                } else {
-                                    let id = click_id.clone();
-                                    app.request_document_transition(
-                                        Box::new(move |app, window, cx| {
-                                            app.select_session_after_document_decision(
-                                                &id, window, cx,
-                                            );
-                                        }),
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            },
-                        )),
+                        .on_click(cx.listener(move |app, event, window, cx| {
+                            cx.stop_propagation();
+                            app.activate_session_row(
+                                &click_id,
+                                directory_available,
+                                event,
+                                window,
+                                cx,
+                            );
+                        })),
                 )
             })
             .child(div().flex_1().min_w_0().pr(px(CLOSE_SLOT)).child(content))
             .child(
-                Button::new(SharedString::from(format!("close-session-{id}")))
-                    .ghost()
-                    .absolute()
-                    .right(px(8.))
-                    .top(px(3.))
-                    .h(px(20.))
-                    .w(px(20.))
-                    .p_0()
+                session_button(format!("close-session-{id}"))
+                    .right(px(INSET))
+                    .top(px((ROW_HEIGHT - CLOSE_SLOT) / 2.))
+                    .size(px(CLOSE_SLOT))
+                    .text_color(if closing {
+                        roles.text_disabled
+                    } else {
+                        roles.text
+                    })
                     .opacity(if row_focused { 1. } else { 0. })
                     .group_hover(row_group.clone(), |style| style.opacity(1.))
+                    .hover(|style| style.bg(roles.hover))
+                    .active(|style| style.bg(roles.pressed))
                     .focus(|style| style.opacity(1.))
-                    .icon(Icon::new(IconName::X).size(px(14.)))
+                    .focus_visible(|style| style.border_1().border_color(roles.focus))
+                    .child(Icon::new(IconName::X).size_4())
                     .resting_tooltip("Close terminal")
                     .accessibility_label(format!("Close terminal session: {title}"))
                     .disabled(closing)
@@ -2600,10 +2641,14 @@ impl TerminalWindow {
         checkout: &Checkout,
         title: &str,
         drag_rows: Rc<RefCell<Vec<SidebarRowBounds>>>,
-        drag: (bool, bool, bool),
+        state: SidebarRowState,
     ) -> AnyElement {
         let roles = Roles::of(cx);
-        let (dragging, dragging_terminal, _) = drag;
+        let SidebarRowState {
+            dragging,
+            dragging_terminal,
+            ..
+        } = state;
         let create_id = checkout.id.clone();
         div()
             .relative()

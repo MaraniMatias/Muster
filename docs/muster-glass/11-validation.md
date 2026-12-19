@@ -99,9 +99,34 @@ Open all sections, edit sizes, cancel, reopen and verify no writes. Repeat with 
 
 Compare the same build profile, hardware, scale, viewport, session count and input workload. Record three warmed runs per variant plus a separate cold open. Measure idle redraws, active terminal frame intervals, resize responsiveness, picker latency, memory after repeated open/close, and read counts during tree scroll. Exercise a busy PTY behind a modal. Record tool, duration and median/p95 where meaningful. Proposed investigation trigger: repeatable >10% regression in median or p95 versus Graphite; collect more samples before attributing a noisy result. Any lost input, perpetual idle redraw, unbounded resource growth or new UI-thread scan blocks acceptance regardless of timing.
 
+The [P10 measurements and limits](13-compact-migration.md#p10--runtime-performance-and-stability)
+cover paired offscreen toggle and search runs, retained editor/diff
+redraws and modal input isolation. Keep interactive and offscreen results
+in separate rows when completing this check.
+
 ### A12 · Accessibility and platform parity (F5)
 
 Run keyboard-only and with available screen readers. Inspect names for close, disclosure, dock, note buttons, settings choices and picker results. Check selected-hover, focus-visible, disabled-primary, errors and high contrast. Keep system-owned Linux controls usable in both tiled and floating modes. No new animation. Check every essential action in opaque mode.
+
+## macOS checks without desktop automation
+
+Activate the GPUI test platform's accessibility bridge only inside the
+fixture. `accessibility_tracks_panel_visibility_and_the_selected_inspector`
+checks the published tree, not VoiceOver. The late-activation test checks
+Unicode output, scale and input routing; the hidden-window test exercises
+a real PTY behind simulated window presentation events.
+
+To check all offscreen states without keeping images, set
+`MUSTER_DISCARD_CAPTURES=1` for the test process. The fixture uses its
+own temporary directory under the lab target and removes only that run
+on drop. Omit the variable to keep a gallery. Never point a cleanup job
+at a profile or the committed comparison sheets.
+
+For native testing on an isolated desktop, bring the display out of sleep
+and unlock it first. Accessibility is for automating controls and keyboard
+input; screen recording is for collecting window pixels. Neither establishes
+actual VoiceOver behavior. A human can do the checks without granting
+automation access. The packaged app's notification authorization is separate.
 
 ## Linux native checks
 

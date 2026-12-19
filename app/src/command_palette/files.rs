@@ -314,12 +314,7 @@ pub(super) fn open(
     let task = cx.spawn_in(window, async move |view, cx| {
         let catalog = worker.await;
         let _ = view.update_in(cx, |app, window, cx| {
-            if app
-                .dialogs
-                .command_palette
-                .as_ref()
-                .is_some_and(|palette| palette.id == id)
-            {
+            if super::is_current(app, id) {
                 let catalog = if source.resolve(app).is_some() {
                     catalog
                 } else {

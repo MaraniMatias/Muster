@@ -78,7 +78,9 @@ pub fn load(path: &Path) -> Result<WindowGeometry, String> {
     };
     let geometry: WindowGeometry = serde_json::from_slice(&bytes)
         .map_err(|error| format!("invalid window state {}: {error}", path.display()))?;
-    geometry.validate()?;
+    geometry
+        .validate()
+        .map_err(|error| format!("invalid window state {}: {error}", path.display()))?;
     Ok(geometry)
 }
 
@@ -230,11 +232,16 @@ mod tests {
     fn a_window_state_this_build_cannot_read_is_refused_and_never_written_over() {
         let temp = tempdir().unwrap();
         let path = temp.path().join("native-window.json");
-        let old = br#"{"width":1000.0,"height":700.0,"maximized":false,"somethingElse":1}"#;
-        fs::write(&path, old).unwrap();
-        assert!(load(&path).is_err());
-        assert!(save(&path, &WindowGeometry::default()).is_err());
-        assert_eq!(fs::read(&path).unwrap(), old);
+        for old in [
+            r#"{"width":1000.0,"height":700.0,"maximized":false,"somethingElse":1}"#,
+            r#"{"width":1000.0,"height":20001.0,"maximized":true}"#,
+        ] {
+            fs::write(&path, old).unwrap();
+            let error = load(&path).unwrap_err();
+            assert!(error.contains(&path.display().to_string()), "{error}");
+            assert!(save(&path, &WindowGeometry::default()).is_err());
+            assert_eq!(fs::read(&path).unwrap(), old.as_bytes());
+        }
     }
 
     #[test]
