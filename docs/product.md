@@ -157,6 +157,15 @@ draft in place. A successful Save still writes to the original file.
 
 ## Where the Files panel sits
 
+With no usable checkout there is no inspector slot, regardless of the saved
+dock position. The center offers Open directory, or New terminal when a
+checkout has no session, with the corresponding shortcut. Opening a workspace
+disables the action without changing the saved panel preference.
+
+Commands, Find files and Sessions share a compact list and a footer with the
+available keys. Empty lists do not suggest Enter. Commands display their
+existing bindings and keep the selection synchronized with the filtered list.
+
 The window has two shapes, and the Files and Changes panel is in one of them.
 Beside the body, it is a column of its own at the right of the window; under
 the sidebar, it is the lower half of the sidebar's own column, and the workdirs
@@ -330,9 +339,9 @@ forget or reconcile.
   a person can click back into. Outdated notes do not count, by the same rule the
   diff's own count uses, so the panel and the pane cannot disagree.
 
-Both carry what is waiting on them in the row's one label string —
-`code.rs (edited)`, `notes.txt (2 notes)` — because the marker is what tells your
-typing apart from your review at a glance. The whole row is the item, so it has
+A row has one accessible label, such as `code.rs (edited)` or
+`notes.txt (2 notes)`. The visible marker has its own space, so a long
+filename can shorten without hiding the state. The whole row is the item, so it has
 no close button: a draft is finished in the editor (Save or Cancel) and a note is
 deleted where it was written, because a quiet X that threw away unsaved edits or
 a written note would be a destructive action wearing a neutral control's clothes.
@@ -553,6 +562,11 @@ It is deliberately **not** `gpui::uniform_list`: that does not publish where it 
 scrolled to, and the folder stack drawn over the rows it names is exactly that number.
 `ScrollHandle::offset()` is.
 
+The widest row sets the horizontal scroll extent even when off screen.
+Shorter rows use their own measured width so an unrelated long name cannot
+push their Git counts away. Below 260 px, pinned and ordinary rows use
+the same compact gaps. Full filenames remain reachable by scrolling.
+
 Settings → Interface → Sticky folder rows controls the folder overlay.
 The tree reads it at startup and after successful Apply. Turning it off
 keeps the same scroll position and row spacing. Cancel and failed saves
@@ -576,10 +590,11 @@ as 999+ with the exact count in the tooltip. Changes rows keep the file
 icon, Git marker and available line counts on a single 26 px line. When
 basenames repeat, a secondary label shows the differing directory suffix.
 The tooltip carries the full path, previous path for a rename and exact
-known totals, even when the row is narrow. A stacked
-column keeps at least 120 px for each panel, including when restoring a
-split in a smaller window. Collapse the list to give changed files more
-room. Reopening it scrolls the notes into view when the panel is short.
+known totals, even when the row is narrow. A stacked column keeps at least
+120 px for each panel, including when restoring a split in a smaller window.
+Below 220 px of height, filenames and directories share a row in Git order.
+The Notes header includes the saved and included counts. Collapsing notes
+restores the file list; reopening them scrolls the notes into view.
 
 The Changes footer offers Open review when the matching checkout has no
 open diff. With that diff open, Copy review is explicitly Markdown and
@@ -638,6 +653,10 @@ rebuilds it from the text that was saved. A drawing has no caret, so the
 keyboard goes with the region that holds it rather than with the editor behind
 it. `an_svg_file_opens_as_its_drawing_and_reads_as_source_on_request` in
 `app/src/inspector_tests.rs` pins it.
+
+Long document names elide in the middle to keep their extension. The path
+loses its leading directories first. The language chooser shows up to eight
+whole rows and an explicit empty state when a query has no matches.
 
 **The header's icon copies the file's path.** The name in the header is a name
 inside the checkout, and the path a person pastes into a terminal or a message is
@@ -864,76 +883,53 @@ The rules it depends on, each pinned by a test:
 
 ## The review composer
 
-`app/src/diff.rs` draws the note being written as a row of the diff and
-`app/src/review.rs` owns the draft. It composes a range label, a `Select` over
-the line numbers a range could start on, a `Textarea`, and Save/Cancel actions.
-The picker uses the toolkit's `Vec<SharedString>` delegate so each candidate is
-only a line label. The toolkit places each annotation in a padded box; the composer
-takes back that padding with `m_neg_3` so the card sits flush between diff lines.
+`app/src/diff/comment_lane.rs` owns the pointer gesture. Hovering a row
+reveals **+** in a fixed-width column. A click opens a one-line note.
+During a drag the toolbar previews the side and inclusive range or flags
+an invalid target without inserting a card. Release on a valid source row
+to open one focused composer below the last line. A release on a pinned
+header, gap, card or outside the patch cancels. Holding near an edge
+scrolls through valid source rows. Escape cancels a gesture first, then
+the draft.
 
-Keyboard behavior is part of the composer contract: the platform modifier+Return
-saves by intercepting Return before the `Textarea`, plain Return inserts a newline,
-and Escape cancels. The composer shows the shortcut, identifies new and
-edited drafts, and separates Save note and Cancel from saved-note actions.
+A drag that begins in code selects text, even across the comment column.
+The toolkit owns source and line selection, including Copy and Select All.
+The comment highlight is a decoration, never the clipboard selection.
+With the diff focused, use Shift+Up/Down to select lines and Option+Return
+(Alt+Enter) to explicitly start a comment.
 
-The comparison toolbar shows file count and only the line totals known
-for every displayed file. Previous and Next cycle through saved notes in
-loaded patches without replacing the line selection or opening unrelated
-files. They are disabled while composing. The comparison origin remains
-a searchable title-bar control, not a second selector in the toolbar.
+The composer shows the side, range, multiline field, Save note and Cancel.
+Drag its endpoint handles in the + column or use the button pairs before
+and after the range label. In the field, Ctrl+Alt+Up/Down moves the start;
+add Shift to move the end. Plain Return inserts a newline. The platform
+modifier+Return saves before the field can insert a newline.
 
-Both sides of a change are sides: a note opens on a line the diff **removed** as
-readily as on one it added, widens over removed lines, is washed over them, and is
-saved and exported against `ReviewSide::Old`. Nothing about the composer treats
-the added side as the real one.
+Outside a drag the comparison toolbar shows file count and only the line
+totals known for every displayed file. Previous and Next identify the
+current saved card with a chevron and cycle through notes in loaded
+patches without replacing the line selection or opening unrelated files.
+They are disabled while composing. The comparison origin remains a
+searchable title-bar control, not a second selector in the toolbar.
 
-**Exported old-side lines are negative numbers**: `review_line_label` writes `-3`
-for old line 3 and `3` for new line 3, and the Markdown fence carries that side
-(` ```js{-3,-72} `). The composer's picker additionally prefixes a newly added
-line with `+` and an old-side line with `-`; unchanged new-side context stays
-unprefixed. Those picker marks help distinguish diff rows and do not change the
-export format.
+A comment has one file, comparison, loaded hunk and side. Context carries
+both source numbers. An initial drag cannot cross a replacement. To move
+a draft from an addition to the removed block above it, move the start
+explicitly onto a deletion. The end becomes the last contiguous deletion
+in that block. Old lines still export as negative numbers, for example
+`-3` for old line 3; new line 3 exports as `3`.
 
-Five rules it depends on, each pinned by a test:
-
-- **A range is written the way GitLab writes one.** The `+` fixes where the note
-  ends, and a `+` clicked on a line above an open draft says where it starts: that
-  click widens the draft and keeps its text, because it is the same comment about
-  more of the same change. A click at or below it is a different line and opens a
-  new note. A note being edited is never widened this way — its range is what it
-  was saved against.
-- **Where the range ends was decided by the `+`.** Only the picker moves it, and
-  it is offered from the moment the note opens rather than after a range exists.
-  Its candidates are every line the diff draws from the top of the note's own hunk
-  down to the line it ends on, **on either side**: a change that removed the lines
-  above an added one is part of the same range, so a note that ends on a `+` may
-  start on a `−`. An untouched line is one line of both sides and is named on the
-  side the note is anchored to. Its confirm is routed back through
-  `set_review_note_start`, so the picker and the draft are one state rather than
-  two.
-- **The box does not move, and the lines do.** The card is attached to the
-  composer's **anchor** — the line the `+` or `−` was clicked on — so choosing
-  another start leaves the box where the person is typing; and the range is driven
-  onto `DiffState::set_selected_lines` by one helper, so the lines the note covers
-  are washed in the diff's own selection. The wash belongs to a **note**, not to a
-  draft: it is visible while the note is being written, it is kept when the note
-  is applied — the wash is what says which lines the comment is about — and it
-  goes back to the note that was applied last when a draft is dropped. Another
-  note takes the mark over, and a note that is deleted, exported or delivered
-  takes its lines with it.
-  The toolkit's selection is a text selection, so anything that clears the
-  window's selection takes the wash with it; the window puts it back while the
-  diff has nothing selected, and a selection of the person's own is left alone.
-- **Both sides are sides.** `begin_review_note` opens a draft on a `−` line as
-  readily as on a `+` one, the picker offers the removed lines above it, the wash
-  is drawn over them, and the saved note and its export say `old`. A note is a
-  range on **one** side, so choosing a start on the other side turns the note to
-  that side and ends it on the last line of that side the range covers; a note
-  that covers both sides is two notes.
-- **⌘↵ saves, and it is an interceptor rather than a key handler.** Interceptors
-  run before the input's own Return, so stopping it there is what keeps the
-  keystroke from also inserting the newline a plain Return writes. Enter on its own
-  still writes one, and `esc` still cancels.
+- The input and its original attachment stay in place as the range changes.
+  A single-line handle extends in either direction. A second + above the
+  range moves the start; one below moves the end. The label previews
+  the adjustment, but the draft excerpt changes only on a valid release.
+  Editing a saved note changes only its draft until Save.
+- Save captures the adjusted source excerpt and its hash. Cancel restores
+  the preceding mark. Removing or completing a note removes its mark.
+  The 8 KiB excerpt limit counts UTF-8 bytes including intervening newlines.
+- Folding the file, changing the source or losing window activation cancels
+  an in-progress gesture. A stale draft keeps its text, but cannot write a
+  new range onto a different patch. A saved note whose original lines have
+  disappeared still permits text-only edits with its original excerpt.
 - **A saved note has Edit, Copy and Delete icons on its header row.** Each
   has a tooltip and a screen-reader label. The pencil opens the composer with
   the saved text and range. Copy leaves the note in place and copies its
@@ -941,7 +937,8 @@ Five rules it depends on, each pinned by a test:
   with its language and signed line range, then the quoted comment. It includes
   no review metadata.
   An outdated note still copies, with a notification that its anchor changed.
-  The cross asks first; the window owns the dialog (`review.delete_confirmation`).
+  The cross asks first. The dialog identifies the note by file, side and
+  range and belongs to the window (`review.delete_confirmation`).
 
 **The diff's primary action is Copy by default.** It copies the same Markdown
 as Save as Markdown file, including outdated notes only when requested. It
@@ -1268,14 +1265,12 @@ The Settings action in the title bar opens this panel, and the review storage,
 Review notes section: they are one surface now, which is what `docs/product.md`'s
 **Settings → Forget delivered reviews…** had been claiming.
 
-**The Review notes section is two blocks, and only the first is a preference.**
-The storage row carries the folder it currently resolves to as a third line
-under its help text, cut to the column and named in full on a rest; the two
-maintenance actions are below it on one right-aligned line, because as rows of
-their own each button stretched to the panel's width, which is a toolbar drawn
-across the dialog and makes a maintenance command look like the panel's main
-one. A disabled action says why: both are offered from the title bar, and the
-one that is unavailable is unavailable for a reason the panel states on a rest.
+**Review notes has one preference and two maintenance actions.**
+The export folder appears below its setting, with the complete path on hover.
+If the folder cannot be resolved, the warning wraps instead of truncating
+the error. The two maintenance buttons share a right-aligned row below the
+setting. A disabled action explains why on hover. Keyboard shortcuts includes
+the keys for commenting on selected lines and moving either range endpoint.
 
 **Clearing the cache needs a checkout, not a diff open.** The default location
 is one folder, `~/.muster/tmp/reviews`, that every checkout writes to, so which

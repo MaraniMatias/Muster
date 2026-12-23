@@ -4,6 +4,14 @@
 
 **Baseline: `923e809` in `feat/muster-glass`.** The first pass established native materials and working interactions. It did not establish visual parity. The second pass prioritizes the macOS workflow: identify a waiting session, switch to it, inspect files, compose a review and return to the same terminal. Linux comes last. The G-series reports remain historical evidence, not a completion checklist for this pass.
 
+## Current work and queued requests
+
+- **Next · [P07d · Inline note editor](14-diff-ux.md#p07d--inline-note-editor)** proposed, not implemented. Paused for budget on 2026-12-20. Resume with a narrow/wide visual proposal only. Review it with the user before changing code or draft behavior.
+- **[P11b · Cross-screen review](#p11b--cross-screen-review)** implemented and compared. [Workspace](evidence/p11b-workspace.jpg) · [Dialogs](evidence/p11b-dialogs.jpg). After P07d, finish isolated macOS validation and address findings before P12.
+- **[P07c · Diff polish and performance](#p07c--diff-polish-and-performance)** implemented and [visually compared](evidence/p07c-diff-polish.jpg) after [P07b](14-diff-ux.md).
+- **P11 · Terminal lifecycle:** automated pass complete. See [results and remaining manual checks](#terminal-lifecycle-and-recovery).
+- **Last · P12:** Linux desktop checks wait until all UI/UX work and native macOS validation are complete. Distribution is a separate decision.
+
 ## P01 · What is on screen
 
 [Open the baseline sheet at full size](evidence/p01-baseline.png). Each pair shows the same synthetic task on macOS Metal, first at 1440 × 884 (Glass over white), then 900 × 600 (Graphite). Graphite here is not Linux. The PTY runs `cat`, not Pi or Neovim. The gallery shows intended composition, not an executable specification of the child applications.
@@ -398,6 +406,178 @@ headless redraws, not display frames, 256 separate shells or VoiceOver.
   dragging and canceling close in a large live window. Profile before
   attempting full virtualization: hidden rows still register controls.
   The local standalone executable was updated; no package was published.
+
+### P11 · Maintenance checkpoint after 6512137
+
+- [Panel layout](../../app/src/app/panels.rs) owns the three resizable
+  groups, sizing, and panel focus transitions. The inspector and saved
+  widths use the same slot rules. Hidden or stacked panels do not overwrite
+  the independent side width. Tests compare the bounds to the storage contract.
+- Git reads and document saves get the repository and checkout from one
+  navigation lookup. Durable and uncertain publication update the same
+  document baseline. Only the durable path may complete queued navigation.
+- Terminal drag feedback resolves the target row once per checkout, outside
+  the session loop. Tests cover stationary pointers, moving in either
+  direction, retaining the PTY, and stale or invalid slots.
+- Release on arm64 macOS, Rust 1.100.1: 1,038 regular tests, ten opt-in
+  tests, three example tests, fmt and Clippy passed. The paired Metal run
+  covers the panel extraction and final integration, not the initial
+  subagent edits in isolation: 158 of 163 images matched exactly; five
+  differed in the temporary folder label. Native interaction remains open.
+- Manual check: change panel widths, stack and restore Files, drag a
+  terminal above and below a sibling, then cancel a dirty-file prompt.
+  Check that the file, keyboard focus and running process are retained.
+
+### Terminal lifecycle and recovery
+
+Local P11 run on macOS arm64, Rust 1.100.1, `6512137` plus the
+maintenance and lifecycle edits. The standalone Release executable was
+rebuilt, not published or installed.
+
+- [PTY](../../core/src/pty/mod.rs): closing before first layout releases the
+  pending slave so the reader gets EOF. Closing during creation waits for
+  the spawn to publish its child and IDs. Existing process-group ownership
+  checks, foreground termination policy and busy-close prompts stay in place.
+- [Runtime](../../app/src/terminal/session.rs): the first lazy launch result
+  is shared by input, layout and resize. A failing executable previously
+  appeared to succeed on a second resize. A fresh session can still start.
+  When an owner shuts down its own backend, retained views no longer leave
+  polling, writing or wake delivery alive. An owner sharing a backend still
+  closes only its sessions. Repeated identical status failures do not request
+  repeated repaints; failure and recovery each wake the consumer.
+- Verified: 1,045 regular workspace tests, 11 opt-in tests, three example
+  tests, fmt and release Clippy passed. Repeated the close, shutdown,
+  status recovery and failed-launch group 20 times. Eight separate
+  start-vs-close trials check reader EOF and child cleanup.
+  Tests cover owned shells and foreground groups, not intentionally detached
+  descendants or every operating-system failure.
+- [Idle probe](../../app/src/perf.rs): six real local PTYs, one second of
+  warm-up and ten seconds quiet. No output counter changes, new coalesced
+  wakes or pending wake tokens. The isolated test process took 11.14 s
+  wall, 0.08 s user and 0.15 s system with peak RSS about 40 MiB. This
+  includes startup and shutdown; it is not an interactive CPU or memory
+  measurement.
+
+Reproduce on a test host with a limited number of parallel PTYs:
+
+```sh
+rustup run 1.100.1 cargo test --locked --release -p muster --lib --target-dir target/glass-lab perf_quiet_terminal_workers -- --ignored --nocapture --test-threads=1
+```
+
+**Manual follow-up:** in an isolated Dev profile start two disposable
+terminals. Cancel a busy-close prompt with Escape and type in the original
+session. Then exit the child normally, close its terminal and confirm the
+other still accepts input. Test quit/relaunch and sleep/wake separately.
+The user can perform these without granting automation permissions.
+
+### P07b · Diff comments and source selection
+
+The [marker lane](../../app/src/diff/comment_lane.rs) uses the toolkit's
+public gutter and decoration APIs. One row-height of fixed width buys a
+dedicated drag target. Move the handles there; the four individual steps
+sit by the range label so a single line never has four tiny hit targets.
+The [source rules](../../app/src/review/range.rs) validate the current
+comparison and excerpt separately from text selection.
+
+Local macOS arm64 Release, Rust 1.100.1, `6512137` plus P11 and P07b.
+Passed: 1,051 regular workspace tests, 11 opt-in and three lab tests,
+formatting, locked workspace Clippy and the standalone Release build.
+The [comparison and remaining checks](14-diff-ux.md#verification) cover
+synthetic data, not desktop input or the installed application.
+
+### P07c · Diff polish and performance
+
+**Implemented.** Hover reveals + without moving the code. Both handles stay
+visible. Dragging previews the side and range in the toolbar and updates
+the draft label. Clicking + below a draft extends the end. Previous and
+Next now identify the current saved card independently of the line mark.
+The pinned header separates from the patch without covering a drop target.
+
+**Visually compared.** [P07b and P07c](evidence/p07c-diff-polish.jpg) use the
+same 900 × 600 draft and data. The [capture fixture](../../app/src/workspace_visual_tests.rs)
+also covers 1440 × 884 at 2×, Glass on blue, white and black, and Graphite.
+The saved card, focused draft and outdated state have distinct labels,
+icons and borders. The drag check compares source bounds before and during
+the gesture, including at the narrow size.
+
+**Interaction verified in mounted tests.** [Coverage](../../app/src/inspector_tests.rs)
+includes Home/End, wheel scrolling well past the initial markers, jumps
+within 2,000 lines, stationary edge scroll under the sticky header, release
+on the header, a 620-deletion/650-addition replacement, invalid targets,
+Escape during resize and navigation without replacing the saved mark.
+The editor retains its text, focus and caret. Source copy stays independent.
+
+**Performance.** [The marker lane](../../app/src/diff/comment_lane.rs)
+indexes source numbers at parse time. Previously each render built a
+marker for every loaded row. It now supplies a bounded window per side
+plus overscan. Fold changes are batched. [Range lookup](../../app/src/review/range.rs)
+uses sorted row indices per side. No toolkit patch or new dependency.
+
+| Release fixture | P07b retained render | P07c retained render | Change |
+| --- | ---: | ---: | ---: |
+| 1 file, 100 rows | 2.256 ms | 2.272 ms | +0.7% |
+| 1 file, 1,000 rows | 2.467 ms | 2.285 ms | −7.4% |
+| 1 file, 5,000 rows | 3.330 ms | 2.287 ms | −31.3% |
+| 48 files, 3,840 rows | 3.287 ms | 2.376 ms | −27.7% |
+
+Local macOS arm64, Rust 1.100.1, `6512137` plus P11/P07b before and the
+P07c worktree after. [Headless benchmark](../../app/src/perf.rs):
+2,000 iterations per case, one before and one final run. The 5,000-row
+prepare-and-render case went from 3.967 to 2.973 ms. These are fixture
+averages, not native latency or a guarantee for every file.
+
+```sh
+rustup run 1.100.1 cargo test --locked --release --target-dir target/glass-lab -p muster --lib -- --ignored --test-threads=1 --nocapture perf_large_diff_through_app_state capture_workspace_surfaces
+```
+
+**Checks passed.** 1,054 regular workspace tests, 11 opt-in and three lab
+tests. Formatting, locked release Clippy across all targets with warnings
+denied, standalone Release build and strict signature verification passed.
+No installation or publication.
+
+**Pending.** In an [isolated macOS profile](00-isolation.md), try fast
+trackpad scroll, both drag edges, switching apps mid-drag, keyboard focus
+on return and contrast over live backgrounds. The review below covers the
+mounted app, not these desktop checks.
+
+## P11b · Cross-screen review
+
+**Implemented and visually compared.** [Workspace before and after](evidence/p11b-workspace.jpg) · [Dialogs before and after](evidence/p11b-dialogs.jpg).
+The 900 × 600 crops use the same synthetic data and 2× scale. The before
+run adds missing test scenes to the P07c worktree without changing its UI.
+
+| Surface | Finding and result |
+| --- | --- |
+| First launch, opening, empty terminal | The empty inspector left a transparent strip and the sidebar cut off its instructions. The [panel layout](../../app/src/app/panels.rs) omits the slot until a usable checkout exists. The center shows a single primary action with its shortcut. The busy action stays disabled. |
+| Sidebar, session switcher and focus mode | A short filename could lose its extension while a review count disappeared into the ellipsis. The [sidebar](../../app/src/sidebar.rs) now reserves space for the state, favors the filename and keeps the full accessible label. Checked folded and expanded workspaces, rename cancellation, menus, status words and the return from focus mode. |
+| Files, Changes and review list | A wide sibling pushed every row's Git counts off screen. [Rows](../../app/src/inspector.rs) now size independently while a spacer keeps the full horizontal extent. Below 260 px the narrower gaps also apply to sticky ancestors. A stack shorter than 220 px shows directories inline and combines the Notes toggle with the summary. At 120 px, All changes, one file and access to notes fit together. Opening Notes scrolls them into view. |
+| Commands, Sessions and Find files | Commands cut through an action. The [pickers](../../app/src/command_palette.rs) use compact rows and a shared keyboard footer. Commands show real bindings, matches and the active result. Empty results keep Cancel but offer no Enter action. |
+| Editor, syntax chooser, Markdown, tables and images | [Long paths](../../app/src/document.rs) retain the filename and extension. The language menu now fits eight complete rows, prompts for a search and reports no matches. Checked Save/Discard cancellation, Markdown, TSV, transparent PNG and SVG. No changes to syntax colors, data parsing or image rendering. |
+| Diff and review | Rechecked the P07c composer, handles, origin menu, navigation, outdated and busy states. The [delete dialog](../../app/src/review.rs) identifies the file, side and range. The send dialog distinguishes now from next turn. Only Cancel was exercised on the synthetic delivery choice. |
+| Settings, worktrees and other dialogs | [Settings](../../app/src/settings.rs) wraps export-folder errors and lists range shortcuts. Inline dialogs dim the workspace. [Worktree removal](../../app/src/worktree_dialog.rs) highlights uncommitted files and unmerged commits; acknowledgements and deletion checks are unchanged. Checked directory fallback, pending errors, menu placement, confirmations and notices. |
+
+**Checks.** macOS arm64, Rust 1.100.1 Release, `6512137` plus the local
+P11, P07b/c and P11b changes. The [gallery](../../app/src/workspace_visual_tests.rs)
+grew from 227 to 275 PNGs. All decoded: 139 at 900 × 600 and 136 at
+1440 × 884, rendered at 2×. Compared representative crops across Graphite
+and Glass on white, black and blue. Not every scene has every variant.
+
+- Mounted checks covered command navigation and filtering, no-match and
+  Escape states, narrow tree counts, horizontal reach, the 120 px stack,
+  review context, dialog cancellation and bounds. The fixtures did not
+  delete a worktree or send a review.
+- Passed 1,055 regular workspace tests, 11 opt-in tests, three lab tests,
+  formatting, locked Release Clippy with warnings denied and the standalone
+  Release build. Verified the local executable's signature. No installation,
+  release or publication. The 5,000-row retained diff averaged 2.293 ms
+  in this run (P07c: 2.287 ms); this is a headless fixture, not frame latency.
+
+**Pending on macOS.** Use the [isolated Dev profile](00-isolation.md). Check
+the system folder picker, real window controls and menus, VoiceOver and
+keyboard focus, Reduce Transparency, mixed-scale displays, panel resizing,
+fast trackpad scrolling, busy close, sleep/wake and relaunch. Check host
+permissions, notifications and external agent delivery separately. Fix
+any issues found here before starting P12. No Linux work in this pass.
 
 ## Technical debt and order of work
 

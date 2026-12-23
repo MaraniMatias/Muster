@@ -6,6 +6,8 @@ Optimize the everyday loop: watch Pi in one worktree, edit in Neovim in another,
 
 [![Pi in Muster with navigation, opaque terminal and review inspector](images/01-pi.jpg)](images/01-pi.jpg)
 
+**P11b · Cross-screen review:** [Results and remaining macOS checks](13-compact-migration.md#p11b--cross-screen-review) · [Workspace](evidence/p11b-workspace.jpg) · [Dialogs](evidence/p11b-dialogs.jpg). See also [diff polish and timings](13-compact-migration.md#p07c--diff-polish-and-performance) and [comment ranges](14-diff-ux.md). Linux comes last.
+
 ## Start here
 
 1. Read [isolation and baseline](00-isolation.md) before launching **any** binary. Switching Git directories alone does not isolate the user profile.

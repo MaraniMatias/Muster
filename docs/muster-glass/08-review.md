@@ -18,10 +18,12 @@ A change to origin asks for fresh totals, list and diff from the authoritative p
 
 ## Diff layout and composer
 
+[P07b](14-diff-ux.md) replaces the start-only picker. [P07c](13-compact-migration.md#p07c--diff-polish-and-performance) adds live feedback, identifies the current card and bounds marker work to the viewport. [Visual comparison](evidence/p07c-diff-polish.jpg).
+
 - Keep [diff](../../app/src/diff.rs) lazy loading and windowed rows. Preserve sticky file headers, fold, open-file affordance only when that file still exists, a keyboard path to commands and current per-file position. Restore the anchor by file identity and source line plus intra-row offset. Do not reset to list index zero when a patch arrives.
 - Honor the existing access to review from old and new lines, context menus, existing review affordances and the suggestion helper. Do not add a second diff engine or modify the pinned component. The line-number gutters must not unexpectedly change width on selection.
-- The composer should show side, end line, range-start chooser, multiline text, Save note and Cancel. Keep its footer reachable in the narrowest useful body. Tab order follows the actual controls. Save shortcut uses the current interceptor before normal Return; plain Return inserts a line, Escape cancels. Verify existing platform behavior rather than inventing a Linux shortcut.
-- Each range occupies one side. Changing the start onto the other side adjusts its end per the existing logic. Keep the highlighted wash while editing and after save, restore the last applied mark on cancel, and clear only a removed or completed mark. Never replace a user's text selection with the mark.
+- Click or drag in the + column. Move the handles there or step either endpoint with the buttons flanking the range. Keep Save and Cancel reachable at 900 × 600. Check [keyboard controls and source limits](../product.md#the-review-composer).
+- Keep a single loaded hunk and side per range. Moving the start onto a removed block above an addition explicitly switches to that block. Restore the last saved mark on Cancel. Copy uses only the reader's selection.
 - A saved note card retains Edit, Copy and Delete with named buttons, tooltips and the current deletion confirmation. “Outdated” includes its existing recovery actions. Use muted context, readable comment text and a distinguishable draft border without requiring hue to understand state.
 
 ## Proposed Changes inspector projection
