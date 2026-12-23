@@ -182,7 +182,9 @@ impl SessionOwner {
             shutdown(&self.backend);
         }
         for shell in shells {
-            if let Err(error) = shell.session.close().wait() {
+            if self.owns_backend {
+                shell.session.finish_shutdown();
+            } else if let Err(error) = shell.session.close().wait() {
                 log::warn!("terminal cleanup failed: {error}");
             }
         }

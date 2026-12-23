@@ -518,14 +518,19 @@ impl TerminalWindow {
                         );
                     } else {
                         let mut preview = div()
-                            .p_2()
+                            .w_full()
+                            .rounded(px(compact::CONTROL_RADIUS))
                             .bg(roles.surface_inset)
+                            .p_2()
                             .text_size(px(12.))
-                            .child(format!(
-                                "{} uncommitted file{} may be lost if you delete this worktree:",
-                                info.dirty_files.len(),
-                                if info.dirty_files.len() == 1 { "" } else { "s" }
-                            ));
+                            .child(div().flex().items_center().gap_1()
+                                .text_color(roles.status.warning)
+                                .child(Icon::new(IconName::TriangleAlert).size(px(compact::ICON)))
+                                .child(div().flex_1().min_w_0().child(format!(
+                                    "{} uncommitted file{} may be lost if you delete this worktree:",
+                                    info.dirty_files.len(),
+                                    if info.dirty_files.len() == 1 { "" } else { "s" }
+                                ))));
                         for file in info.dirty_files.iter().take(8) {
                             let path = escape_git_path(file);
                             preview = preview.child(
@@ -609,8 +614,10 @@ impl TerminalWindow {
                         content = content.child(
                             div()
                                 .p_2()
+                                .rounded(px(compact::CONTROL_RADIUS))
                                 .bg(roles.surface_inset)
                                 .text_size(px(12.))
+                                .text_color(roles.status.warning)
                                 .child(warning),
                         );
                         if info.branch.is_none() {

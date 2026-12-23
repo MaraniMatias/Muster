@@ -359,7 +359,7 @@ impl SettingsDraft {
 fn settings_row(
     label: &'static str,
     description: &'static str,
-    detail: Option<(&'static str, String)>,
+    detail: Option<(&'static str, Result<String, String>)>,
     roles: Roles,
     control: impl IntoElement,
 ) -> AnyElement {
@@ -388,15 +388,12 @@ fn settings_row(
 
 /// The half of a row that says what the setting is.
 ///
-/// `detail` is where the setting writes right now — a resolved folder — carried under
-/// its help text in the same muted ink, so a path belongs to the control that chooses
-/// it rather than floating under the row on its own line. It is cut to the column and
-/// named in full once the pointer rests on it, because the tail is the half of a path
-/// that identifies it.
+/// A resolved folder stays with its picker. Keep the full text available
+/// on hover and distinguish a failed lookup from an actual path.
 fn settings_row_text(
     label: &'static str,
     description: &'static str,
-    detail: Option<(&'static str, String)>,
+    detail: Option<(&'static str, Result<String, String>)>,
     roles: Roles,
 ) -> Div {
     div()
@@ -421,20 +418,26 @@ fn settings_row_text(
             )
         })
         .when_some(detail, |row, (id, detail)| {
-            row.child(
-                div()
-                    .id(id)
-                    .test_support()
-                    .mt(px(2.))
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(11.))
-                    .line_height(px(15.))
-                    .text_color(roles.text_muted)
-                    .aria_label(detail.clone())
-                    .child(detail.clone())
-                    .resting_tooltip(detail),
-            )
+            let node = div()
+                .id(id)
+                .test_support()
+                .mt(px(2.))
+                .min_w_0()
+                .text_size(px(12.))
+                .line_height(px(16.));
+            match detail {
+                Ok(path) => row.child(
+                    node.truncate()
+                        .text_color(roles.text_muted)
+                        .aria_label(path.clone())
+                        .child(path.clone())
+                        .resting_tooltip(path),
+                ),
+                Err(error) => row.child(
+                    node.text_color(roles.status.warning)
+                        .child(format!("Export folder unavailable: {error}")),
+                ),
+            }
         })
 }
 
@@ -524,11 +527,6 @@ fn settings_shortcut_row(
 
 /// Read-only reference opened from Interface, independent of the settings draft.
 fn settings_shortcuts(roles: Roles) -> AnyElement {
-    let shift = if cfg!(target_os = "macos") {
-        "⇧"
-    } else {
-        "Shift+"
-    };
     let shortcuts = [
         (
             "settings-shortcut-command-palette",
@@ -551,25 +549,25 @@ fn settings_shortcuts(roles: Roles) -> AnyElement {
         (
             "settings-shortcut-new-worktree",
             "New worktree",
-            format!("{APP_SHORTCUT_MODIFIER}{shift}T"),
+            crate::app::NEW_WORKTREE_HINT.to_owned(),
             Some("In a Git repository."),
         ),
         (
             "settings-shortcut-toggle-panels",
             "Toggle panels",
-            format!("{APP_SHORTCUT_MODIFIER}/"),
+            crate::app::TOGGLE_PANELS_HINT.to_owned(),
             None,
         ),
         (
             "settings-shortcut-new-terminal",
             "New terminal",
-            format!("{APP_SHORTCUT_MODIFIER}N"),
+            crate::app::NEW_TERMINAL_HINT.to_owned(),
             None,
         ),
         (
             "settings-shortcut-focus-terminal",
             "Focus terminal",
-            format!("{APP_SHORTCUT_MODIFIER}{shift}Escape"),
+            crate::app::FOCUS_TERMINAL_HINT.to_owned(),
             Some("When a terminal is visible."),
         ),
         (
@@ -583,6 +581,28 @@ fn settings_shortcuts(roles: Roles) -> AnyElement {
             "Save review note",
             format!("{APP_SHORTCUT_MODIFIER}Return"),
             Some("When the review composer is focused."),
+        ),
+        (
+            "settings-shortcut-comment-lines",
+            "Comment on selected lines",
+            if cfg!(target_os = "macos") {
+                "⌥Return"
+            } else {
+                "Alt+Enter"
+            }
+            .to_owned(),
+            Some("Select lines with Shift+↑ or Shift+↓ in the diff."),
+        ),
+        (
+            "settings-shortcut-comment-start",
+            "Move comment start",
+            if cfg!(target_os = "macos") {
+                "⌃⌥↑ / ↓"
+            } else {
+                "Ctrl+Alt+↑ / ↓"
+            }
+            .to_owned(),
+            Some("In the review composer. Add Shift to move the end."),
         ),
     ];
 
@@ -682,7 +702,7 @@ fn select_row(
     id: &'static str,
     label: &'static str,
     description: &'static str,
-    detail: Option<(&'static str, String)>,
+    detail: Option<(&'static str, Result<String, String>)>,
     roles: Roles,
     picker: &Entity<SelectState<Vec<SharedString>>>,
     disabled: bool,
@@ -1581,10 +1601,7 @@ impl TerminalWindow {
                     .and_then(|id| self.document_source(id))
                     .map(|(repo, checkout)| {
                         muster_core::files::review_export_folder(&repo, &checkout, storage)
-                    })
-                    .map(|result| match result {
-                        Ok(path) => path.display().to_string(),
-                        Err(error) => format!("unavailable: {error}"),
+                            .map(|path| path.display().to_string()).map_err(|error| error.to_string())
                     });
                 // The default cache is one folder under the home directory that every checkout
                 // writes to, so what clearing it needs is a checkout rather than a diff open:

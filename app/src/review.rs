@@ -1,21 +1,24 @@
 //! The window's line-anchored review drafts and their Markdown export.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+pub(crate) mod range;
+
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use self::range::{Edge, Source, Span, CHANGED};
 use crate::app::TerminalWindow;
 use crate::theme::Roles;
+use crate::tooltip::RestingTooltip;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::dialog::{Dialog, DialogContent, DialogFooter};
 use gpui_kit::component::diff::{DiffLineRange, DiffSide};
 use gpui_kit::component::input::{InputState, TextareaState};
-use gpui_kit::component::select::{SelectEvent, SelectState};
-use gpui_kit::component::IndexPath;
 use gpui_kit::{
-    div, px, AnyElement, AppContext, ClipboardItem, Context, Entity, Focusable, IntoElement,
-    ParentElement, SharedString, Styled, Window,
+    div, px, AnyElement, AppContext, ClipboardItem, Context, Entity, Focusable, InteractiveElement,
+    IntoElement, ParentElement, StatefulInteractiveElement, Styled, TestSupportExt, Window,
 };
 use muster_core::navigation::DiffOrigin;
 use muster_core::review::{
@@ -29,10 +32,7 @@ static NEXT_NOTE_ID: AtomicU64 = AtomicU64::new(0);
 type AnchorHashes = HashMap<(ReviewSide, usize), Option<String>>;
 type AnchorHashCache = HashMap<(String, String), (String, AnchorHashes)>;
 
-/// The range a note covers, in the coordinates the diff's own selection speaks.
-///
-/// A note names a side and the lines on it, and the diff washes a range in
-/// those same terms, so the two are one thing said twice.
+/// Review decoration coordinates, independent of the reader's own selection.
 fn review_note_range(
     path: &str,
     side: ReviewSide,
@@ -48,111 +48,6 @@ fn review_note_range(
         line_start,
         line_end,
     )
-}
-
-/// Candidate first lines for a note range: every line from the top of its own hunk down to the
-/// line it ends on, on either side.
-///
-/// A change that removed the lines above an added one is part of the same range, so a note that
-/// ends on a `+` may still start on a `−`. An untouched line is one line of both sides and is
-/// named on the side the note is anchored to, which is what keeps the same text from being offered
-/// twice under two numbers.
-pub(crate) fn review_start_lines(
-    lines: &BTreeMap<(ReviewSide, usize), muster_core::review::DiffLine>,
-    anchor: (ReviewSide, usize),
-) -> Vec<(ReviewSide, usize)> {
-    if anchor.1 == 0 || !lines.contains_key(&anchor) {
-        return Vec::new();
-    }
-    let drawn = drawn_line(lines, anchor);
-    let Some(run) = review_drawn_lines(lines)
-        .into_iter()
-        .find(|run| run.contains(&drawn))
-    else {
-        return Vec::new();
-    };
-    let Some(index) = run.iter().position(|line| *line == drawn) else {
-        return Vec::new();
-    };
-    let mut starts = Vec::new();
-    let mut bytes = 0;
-    for (at, line) in run[..=index].iter().enumerate().rev() {
-        let side = match lines[line].mark {
-            '-' => ReviewSide::Old,
-            '+' => ReviewSide::New,
-            _ => anchor.0,
-        };
-        bytes += lines[line].text.len() + usize::from(at != index);
-        if bytes > MAX_NOTE_CODE_BYTES {
-            break;
-        }
-        starts.push((side, line.1));
-    }
-    starts.reverse();
-    starts
-}
-
-/// The line of the drawing a line of the diff belongs to: an untouched line is one line of both
-/// sides, so it is drawn once, on the new side's numbering.
-fn drawn_line(
-    lines: &BTreeMap<(ReviewSide, usize), muster_core::review::DiffLine>,
-    line: (ReviewSide, usize),
-) -> (ReviewSide, usize) {
-    match lines[&line].mark {
-        ' ' => (ReviewSide::New, line.1),
-        _ => line,
-    }
-}
-
-/// The lines a diff draws, in order, one run per hunk.
-///
-/// The old and the new side are two numbered copies of the same hunk, so the drawing is their
-/// merge: a removed line is only in the old one, an added line only in the new one, and an
-/// untouched line is in both. A removal is written before the addition that replaced it, and a gap
-/// in either side's numbering is where one hunk ends and the next begins.
-fn review_drawn_lines(
-    lines: &BTreeMap<(ReviewSide, usize), muster_core::review::DiffLine>,
-) -> Vec<Vec<(ReviewSide, usize)>> {
-    let next_of = |side: ReviewSide, after: usize| {
-        lines
-            .range((side, after + 1)..)
-            .next()
-            .map(|((_, line), _)| *line)
-    };
-    let mut runs = Vec::new();
-    let (mut old, mut new) = (0usize, 0usize);
-    while let (Some(next_old), Some(next_new)) =
-        (next_of(ReviewSide::Old, old), next_of(ReviewSide::New, new))
-    {
-        old = next_old - 1;
-        new = next_new - 1;
-        let mut run = Vec::new();
-        loop {
-            let old_mark = lines.get(&(ReviewSide::Old, old + 1)).map(|line| line.mark);
-            let new_mark = lines.get(&(ReviewSide::New, new + 1)).map(|line| line.mark);
-            if old_mark == Some('-') {
-                old += 1;
-                run.push((ReviewSide::Old, old));
-            } else if new_mark == Some('+') {
-                new += 1;
-                run.push((ReviewSide::New, new));
-            } else if old_mark == Some(' ') && new_mark == Some(' ') {
-                old += 1;
-                new += 1;
-                run.push((ReviewSide::New, new));
-            } else if old_mark.is_some() {
-                old += 1;
-                run.push((ReviewSide::Old, old));
-            } else if new_mark.is_some() {
-                new += 1;
-                run.push((ReviewSide::New, new));
-            } else {
-                break;
-            }
-        }
-        runs.push(run);
-    }
-    runs
 }
 
 pub(crate) fn cached_anchor_hashes(
@@ -442,91 +337,64 @@ pub(crate) fn opencode_round_state(status: muster_core::opencode::RoundStatus) -
 pub(crate) struct ReviewComposer {
     pub(crate) checkout_id: String,
     pub(crate) path: String,
-    /// The line the note was opened on, which is where the composer card hangs
-    /// and where the picker counts back from. Choosing a start on the other side
-    /// of the change moves the range, never the card.
+    /// Keep the card stationary while the draft changes underneath it.
     pub(crate) anchor: (ReviewSide, usize),
+    pub(crate) source: Option<Rc<Source>>,
     pub(crate) side: ReviewSide,
     pub(crate) line_start: usize,
     pub(crate) line_end: usize,
     pub(crate) code: String,
     pub(crate) editing_id: Option<String>,
     pub(crate) input: Entity<TextareaState>,
-    /// The toolkit select that moves where this note's range starts.
-    pub(crate) start_picker: Entity<SelectState<Vec<SharedString>>>,
     _save_keys: gpui_kit::Subscription,
-    _picker_events: gpui_kit::Subscription,
     _subscription: gpui_kit::Subscription,
 }
 
-/// Picker labels keep the old side negative and mark added lines on the new side.
-fn review_start_label(line: usize, side: ReviewSide, mark: char) -> SharedString {
-    match side {
-        ReviewSide::Old => format!("-{line}").into(),
-        ReviewSide::New if mark == '+' => format!("+{line}").into(),
-        ReviewSide::New => line.to_string().into(),
-    }
-}
-
-/// The side and line a picker item stands for, without its change marker.
-fn review_line_label(label: &str) -> Option<(ReviewSide, usize)> {
-    if let Some(line) = label.strip_prefix('-') {
-        return Some((ReviewSide::Old, line.parse().ok()?));
-    }
-    Some((
-        ReviewSide::New,
-        label.strip_prefix('+').unwrap_or(label).parse().ok()?,
-    ))
-}
-
-/// The lines a note range could start on, and the one this note starts at.
-///
-/// The delegate is the toolkit's own `Vec<SharedString>`, so a candidate is a
-/// line number with its change marker, without a code preview.
-fn review_start_choices(
-    lines: &BTreeMap<(ReviewSide, usize), muster_core::review::DiffLine>,
-    start: (ReviewSide, usize),
-    anchor: (ReviewSide, usize),
-) -> (Vec<SharedString>, Option<IndexPath>) {
-    let starts = review_start_lines(lines, anchor);
-    (
-        starts
-            .iter()
-            .map(|(side, line)| review_start_label(*line, *side, lines[&(*side, *line)].mark))
-            .collect(),
-        starts
-            .iter()
-            .position(|line| *line == start)
-            .map(|row| IndexPath::default().row(row)),
-    )
-}
-
-/// A draft's range picker, and the route from what it confirms back to the draft.
-///
-/// The confirm carries a line number, so what choosing one means belongs to
-/// [`TerminalWindow::set_review_note_start`]: the picker reports what was picked
-/// and nothing else, which is what keeps the two one state rather than two.
-fn review_start_picker(
-    lines: &BTreeMap<(ReviewSide, usize), muster_core::review::DiffLine>,
-    start: (ReviewSide, usize),
-    anchor: (ReviewSide, usize),
-    window: &mut Window,
-    cx: &mut Context<TerminalWindow>,
-) -> (
-    Entity<SelectState<Vec<SharedString>>>,
-    gpui_kit::Subscription,
-) {
-    let (items, selected) = review_start_choices(lines, start, anchor);
-    let picker = cx.new(|cx| SelectState::new(items, selected, window, cx));
-    let events = cx.subscribe_in(&picker, window, |app, _, event, window, cx| {
-        let SelectEvent::Confirm(Some(line)) = event else {
-            return;
-        };
-        if let Some((side, line)) = review_line_label(line) {
-            app.set_review_note_start(side, line, window, cx);
+impl ReviewComposer {
+    pub(crate) fn span(&self) -> Span {
+        Span {
+            side: self.side,
+            start: self.line_start,
+            end: self.line_end,
         }
-    });
-    (picker, events)
+    }
+
+    pub(crate) fn current(&self, app: &TerminalWindow) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(|source| source.current(app) && source.has_range(self.span()))
+    }
+
+    // An old note with a missing anchor still allows edits to its prose.
+    pub(crate) fn can_save(&self, app: &TerminalWindow) -> bool {
+        if app.navigation.active_checkout.as_ref() != Some(&self.checkout_id)
+            || !app
+                .diff_pane
+                .open_diff
+                .as_ref()
+                .is_some_and(|(checkout, path)| {
+                    checkout == &self.checkout_id && path.as_ref().is_none_or(|p| p == &self.path)
+                })
+        {
+            return false;
+        }
+        self.current(app)
+            || self.editing_id.as_ref().is_some_and(|id| {
+                app.review
+                    .notes
+                    .get(&self.checkout_id)
+                    .into_iter()
+                    .flatten()
+                    .any(|note| {
+                        &note.id == id
+                            && note.path == self.path
+                            && note.side == self.side
+                            && note.line_start == self.line_start
+                            && note.line_end.unwrap_or(note.line_start) == self.line_end
+                            && note.code == self.code
+                    })
+            })
+    }
 }
 
 /// The keystroke that finishes a note, registered for as long as the composer is open.
@@ -541,7 +409,22 @@ fn review_save_keys(
     let focus = input.read(cx).focus_handle(cx);
     let weak = cx.weak_entity();
     cx.intercept_keystrokes(move |event, window, cx| {
-        if !focus.is_focused(window) || event.keystroke.key != "enter" {
+        if !focus.is_focused(window) {
+            return;
+        }
+        let mods = event.keystroke.modifiers;
+        if mods.control
+            && mods.alt
+            && !mods.platform
+            && matches!(event.keystroke.key.as_str(), "up" | "down")
+        {
+            let edge = if mods.shift { Edge::End } else { Edge::Start };
+            let delta = if event.keystroke.key == "up" { -1 } else { 1 };
+            let _ = weak.update(cx, |app, cx| app.step_review_edge(edge, delta, cx));
+            cx.stop_propagation();
+            return;
+        }
+        if event.keystroke.key != "enter" {
             return;
         }
         let app_modifier = if cfg!(target_os = "macos") {
@@ -605,14 +488,8 @@ impl TerminalWindow {
     ) {
         let was_loading = self.review.opencode_loading
             && self.review.opencode_checkout.as_deref() == Some(checkout);
-        if self.review.complete_notes(checkout, completed)
-            && self
-                .diff_pane
-                .open_diff
-                .as_ref()
-                .is_some_and(|(owner, _)| owner == checkout)
-        {
-            self.sync_review_note_selection(cx);
+        if self.review.complete_notes(checkout, completed) {
+            cx.notify();
         }
         if was_loading
             && !self.review.opencode_loading
@@ -640,15 +517,12 @@ impl TerminalWindow {
     /// Insert the note's captured range as editable comment text. This is not
     /// clipboard selection and never changes the captured source or export format.
     pub(crate) fn suggest_review_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(composer) = self.review.composer.as_ref().filter(|composer| {
-            self.diff_pane
-                .open_diff
-                .as_ref()
-                .is_some_and(|(checkout, path)| {
-                    *checkout == composer.checkout_id
-                        && path.as_ref().is_none_or(|path| *path == composer.path)
-                })
-        }) else {
+        let Some(composer) = self
+            .review
+            .composer
+            .as_ref()
+            .filter(|composer| composer.current(self))
+        else {
             return;
         };
         if !composer.input.read(cx).value().is_empty() {
@@ -667,67 +541,76 @@ impl TerminalWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((checkout_id, _)) = self.diff_pane.open_diff.as_ref() else {
-            return;
-        };
-        let path = range.path().to_string();
-        let Some(diff) = self
-            .files_panel
-            .git_diff
-            .get(&(checkout_id.clone(), path.clone()))
-        else {
-            return;
-        };
-        let (side, start, end) = if range.side() == range.end_side() {
-            let start = range.start().min(range.end());
-            let end = range.start().max(range.end());
-            (range.side(), start, end)
-        } else {
-            (range.end_side(), range.end(), range.end())
-        };
-        let side = match side {
-            DiffSide::Original => ReviewSide::Old,
-            DiffSide::Modified => ReviewSide::New,
-        };
-        // A range is written the way GitLab writes one: the `+` fixes where the
-        // note ends, and a `+` clicked on a line above an open one says where it
-        // starts. So the click above widens the note already being written and
-        // keeps its text — it is the same comment about more of the same change —
-        // while a click at or below it is a different line and opens a new note.
-        // A note being edited is not a draft to widen: its range is what it was
-        // saved against, so any `+` opens a new one instead.
-        if self.review.composer.as_ref().is_some_and(|composer| {
-            composer.editing_id.is_none()
-                && composer.checkout_id == *checkout_id
-                && composer.path == path
-                && composer.anchor.0 == side
-                && start < composer.anchor.1
-        }) {
-            self.set_review_note_start(side, start, window, cx);
+        if range.side() != range.end_side() {
+            self.push_info(range::OTHER_SIDE, cx);
             return;
         }
-        let lines = review::read_diff_lines(&diff.patch);
-        let Some(code) = review::review_range_code(&lines, side, start, end) else {
-            self.push_error("The selected diff lines are not loaded.", cx);
-            return;
+        let span = Span {
+            side: match range.side() {
+                DiffSide::Original => ReviewSide::Old,
+                DiffSide::Modified => ReviewSide::New,
+            },
+            start: range.start().min(range.end()),
+            end: range.start().max(range.end()),
         };
-        if code.len() > MAX_NOTE_CODE_BYTES {
-            self.push_error("A review note cannot anchor more than 8 KiB of code.", cx);
+        if let Some(draft) = self.review.composer.as_ref() {
+            // Use the same edge as the pointer lane, retaining the input and caret.
+            if draft.path == range.path().as_str()
+                && span.start == span.end
+                && let Some(source) = draft.source.as_ref().filter(|_| draft.current(self))
+            {
+                let target = gpui_kit::component::diff::DiffLinePosition::new(
+                    range.path().clone(),
+                    range.side(),
+                    span.start,
+                );
+                let next = source.locate(&target).and_then(|i| {
+                    source.resize(draft.span(), source.edge_at(draft.span(), &target), i)
+                });
+                self.adjust_review_range(next, cx);
+            } else {
+                self.push_info(
+                    "Save or cancel the open draft before starting another note.",
+                    cx,
+                );
+            }
             return;
         }
+        if let Some(source) = Source::load(self, range.path().as_str()) {
+            self.open_comment(Rc::new(source), span, window, cx);
+        }
+    }
+
+    pub(crate) fn open_comment(
+        &mut self,
+        source: Rc<Source>,
+        span: Span,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.review.composer.is_some() || !source.current(self) {
+            return;
+        }
+        let code = match source.code(span) {
+            Ok(code) => code,
+            Err(reason) => {
+                self.push_info(reason, cx);
+                return;
+            }
+        };
+        let Span { side, start, end } = span;
         let input = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx).auto_grow(1, 6);
             input.set_placeholder("What should change here?", window, cx);
             input
         });
         input.read(cx).focus_handle(cx).focus(window, cx);
-        let (start_picker, picker_events) =
-            review_start_picker(&lines, (side, start), (side, end), window, cx);
         let save_keys = review_save_keys(&input, cx);
         let subscription = cx.observe(&input, |_, _, cx| cx.notify());
         self.review.composer = Some(ReviewComposer {
-            checkout_id: checkout_id.clone(),
-            path,
+            checkout_id: source.checkout.clone(),
+            path: source.path.clone(),
+            source: Some(source),
             anchor: (side, end),
             side,
             line_start: start,
@@ -735,12 +618,9 @@ impl TerminalWindow {
             code,
             editing_id: None,
             input,
-            start_picker,
             _save_keys: save_keys,
-            _picker_events: picker_events,
             _subscription: subscription,
         });
-        self.sync_review_note_selection(cx);
         cx.notify();
     }
 
@@ -750,10 +630,25 @@ impl TerminalWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(draft) = &self.review.composer {
+            if draft.editing_id.as_deref() == Some(id) {
+                draft.input.read(cx).focus_handle(cx).focus(window, cx);
+            } else {
+                self.push_info(
+                    "Save or cancel the open draft before editing another note.",
+                    cx,
+                );
+            }
+            return;
+        }
+        let Some((checkout, _)) = &self.diff_pane.open_diff else {
+            return;
+        };
         let Some(note) = self
             .review
             .notes
-            .values()
+            .get(checkout)
+            .into_iter()
             .flatten()
             .find(|note| note.id == id)
             .cloned()
@@ -767,20 +662,8 @@ impl TerminalWindow {
             input
         });
         input.read(cx).focus_handle(cx).focus(window, cx);
-        let lines = self
-            .files_panel
-            .git_diff
-            .get(&(note.checkout_id.clone(), note.path.clone()))
-            .map(|diff| review::read_diff_lines(&diff.patch))
-            .unwrap_or_default();
         let line_end = note.line_end.unwrap_or(note.line_start);
-        let (start_picker, picker_events) = review_start_picker(
-            &lines,
-            (note.side, note.line_start),
-            (note.side, line_end),
-            window,
-            cx,
-        );
+        let source = Source::load(self, &note.path).map(Rc::new);
         let save_keys = review_save_keys(&input, cx);
         let subscription = cx.observe(&input, |_, _, cx| cx.notify());
         self.review.composer = Some(ReviewComposer {
@@ -793,51 +676,28 @@ impl TerminalWindow {
             code: note.code,
             editing_id: Some(note.id),
             input,
-            start_picker,
+            source,
             _save_keys: save_keys,
-            _picker_events: picker_events,
             _subscription: subscription,
         });
-        self.sync_review_note_selection(cx);
         cx.notify();
     }
 
-    /// The lines a note covers, washed in the diff's own selection.
-    ///
-    /// A note is about a range, and a range is invisible while the box that writes
-    /// it floats over the diff: the start moves, the end does not, and nothing on
-    /// screen says which lines the comment now covers. The toolkit's selection
-    /// already paints that state, so the composer drives it rather than washing
-    /// the lines a second time in a colour of its own. Called from where a draft
-    /// is opened, moved or dropped, and from a diff that was rebuilt underneath
-    /// one: a fresh state starts with nothing selected.
-    pub(crate) fn sync_review_note_selection(&mut self, cx: &mut Context<Self>) {
-        let range = self.review_selection_range();
-        self.apply_diff_selection(range, cx);
-    }
-
-    /// The lines the diff's own selection wears: the draft being written, or
-    /// the note that was applied last.
-    ///
-    /// A draft borrows the mark while it is written, because the range it
-    /// covers is the one the composer is changing. With no draft, the note that
-    /// was applied last owns it, so the lines a comment is about stay washed on
-    /// the diff.
-    fn review_selection_range(&self) -> Option<DiffLineRange> {
+    /// The draft temporarily borrows the saved note's mark. Neither mark
+    /// enters DiffState's selection, including during a live preview.
+    pub(crate) fn review_selection_range(&self) -> Option<DiffLineRange> {
+        let (checkout, _) = self.diff_pane.open_diff.as_ref()?;
         if let Some(composer) = self.review.composer.as_ref() {
-            return Some(review_note_range(
-                &composer.path,
-                composer.side,
-                composer.line_start,
-                composer.line_end,
-            ));
+            return composer
+                .current(self)
+                .then(|| composer.span().range(&composer.path));
         }
         let id = self.review.marked.as_ref()?;
         let note = self
             .review
             .notes
-            .values()
-            .flatten()
+            .get(checkout)?
+            .iter()
             .find(|note| &note.id == id)?;
         Some(review_note_range(
             &note.path,
@@ -847,80 +707,45 @@ impl TerminalWindow {
         ))
     }
 
-    /// The range the diff's own selection wears, applied to the diff on screen.
-    ///
-    /// The selection is the diff's own, so a range that is not on screen is
-    /// simply not drawn: the toolkit washes the lines it can find and leaves
-    /// the rest alone.
-    fn apply_diff_selection(&mut self, range: Option<DiffLineRange>, cx: &mut Context<Self>) {
-        if let Some(view) = self.diff_pane.diff_view.as_ref() {
-            view.state
-                .update(cx, |state, cx| state.set_selected_lines(range, cx));
-        }
+    pub(crate) fn step_review_edge(&mut self, edge: Edge, delta: isize, cx: &mut Context<Self>) {
+        let Some(draft) = self.review.composer.as_ref() else {
+            return;
+        };
+        let next = draft
+            .source
+            .as_ref()
+            .ok_or(CHANGED)
+            .and_then(|source| source.step(draft.span(), edge, delta));
+        self.adjust_review_range(next, cx);
     }
 
-    pub(crate) fn set_review_note_start(
+    pub(crate) fn adjust_review_range(
         &mut self,
-        start_side: ReviewSide,
-        line_start: usize,
-        window: &mut Window,
+        next: Result<Span, &'static str>,
         cx: &mut Context<Self>,
     ) {
-        let Some(composer) = self.review.composer.as_ref() else {
+        let Some(draft) = self.review.composer.as_ref() else {
             return;
         };
-        if line_start == 0 {
-            return;
-        }
-        let (checkout_id, path, anchor) = (
-            composer.checkout_id.clone(),
-            composer.path.clone(),
-            composer.anchor,
-        );
-        let Some(diff) = self
-            .files_panel
-            .git_diff
-            .get(&(checkout_id.clone(), path.clone()))
-        else {
-            return;
-        };
-        let lines = review::read_diff_lines(&diff.patch);
-        // The range is read on the side its start is on, so a start the change
-        // removed turns the note to the removed side and ends it on the last line
-        // of that side the range covers. The anchor is where it was clicked, so
-        // the card stays where the comment is being written.
-        let Some(line_end) = review_start_lines(&lines, anchor)
-            .into_iter()
-            .rev()
-            .find(|(side, _)| *side == start_side)
-            .map(|(_, line)| line)
-        else {
-            return;
-        };
-        let Some(code) = review::review_range_code(&lines, start_side, line_start, line_end) else {
-            return;
-        };
-        if code.len() > MAX_NOTE_CODE_BYTES {
-            return;
-        }
-        // The picker is how this line is chosen, so it is told what the draft now
-        // says rather than left to agree with it by itself.
-        let chosen = review_start_label(
-            line_start,
-            start_side,
-            lines[&(start_side, line_start)].mark,
-        );
-        let composer = self.review.composer.as_mut().expect("composer was read");
-        composer.side = start_side;
-        composer.line_start = line_start;
-        composer.line_end = line_end;
-        composer.code = code;
-        composer.start_picker.update(cx, |picker, cx| {
-            picker.set_selected_value(&chosen, window, cx)
+        let result = next.and_then(|span| {
+            let source = draft
+                .source
+                .as_ref()
+                .filter(|_| draft.current(self))
+                .ok_or(CHANGED)?;
+            Ok((span, source.code(span)?))
         });
-        self.review.anchor_hashes.remove(&(checkout_id, path));
-        self.sync_review_note_selection(cx);
-        cx.notify();
+        match result {
+            Ok((span, code)) => {
+                let draft = self.review.composer.as_mut().expect("draft was checked");
+                draft.side = span.side;
+                draft.line_start = span.start;
+                draft.line_end = span.end;
+                draft.code = code;
+                cx.notify();
+            }
+            Err(reason) => self.push_info(reason, cx),
+        }
     }
 
     pub(crate) fn save_review_note(&mut self, cx: &mut Context<Self>) {
@@ -939,22 +764,15 @@ impl TerminalWindow {
             self.push_error("A review note cannot anchor more than 8 KiB of code.", cx);
             return;
         }
-        // The lines the note covers, kept for the diff: a note that is applied
-        // leaves its range washed on the diff, because the mark is what says
-        // which lines the comment is about.
-        let range = review_note_range(
-            &composer.path,
-            composer.side,
-            composer.line_start,
-            composer.line_end,
-        );
+        if !composer.can_save(self) {
+            self.push_info(CHANGED, cx);
+            return;
+        }
         let composer = self.review.composer.take().expect("composer was checked");
         let mut applied = composer.editing_id.clone();
-        if composer.editing_id.is_none() {
-            self.review
-                .anchor_hashes
-                .remove(&(composer.checkout_id.clone(), composer.path.clone()));
-        }
+        self.review
+            .anchor_hashes
+            .remove(&(composer.checkout_id.clone(), composer.path.clone()));
         let notes = self
             .review
             .notes
@@ -1007,13 +825,11 @@ impl TerminalWindow {
         // The note that was applied owns the mark: its lines stay washed on the
         // diff until another note takes the mark over or that note is deleted.
         self.review.marked = applied;
-        self.apply_diff_selection(Some(range), cx);
         cx.notify();
     }
 
     pub(crate) fn cancel_review_note(&mut self, cx: &mut Context<Self>) {
         self.review.composer = None;
-        self.sync_review_note_selection(cx);
         cx.notify();
     }
 
@@ -1100,7 +916,6 @@ impl TerminalWindow {
         // note, so a note that is not there owns nothing.
         if self.review.marked.as_deref() == Some(id) {
             self.review.marked = None;
-            self.apply_diff_selection(None, cx);
         }
         if self
             .review
@@ -1109,7 +924,6 @@ impl TerminalWindow {
             .is_some_and(|draft| draft.editing_id.as_deref() == Some(id))
         {
             self.review.composer = None;
-            self.sync_review_note_selection(cx);
         }
         cx.notify();
     }
@@ -1286,7 +1100,23 @@ impl TerminalWindow {
     /// What deleting a note costs, said before it is done: it leaves the review, so a
     /// later export or a sent review does not carry it, and it cannot be undone.
     pub(crate) fn review_delete_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.review.delete_confirmation.as_ref()?;
+        let (checkout, id) = self.review.delete_confirmation.as_ref()?;
+        let target = self
+            .review
+            .notes
+            .get(checkout)
+            .into_iter()
+            .flatten()
+            .find(|note| &note.id == id)
+            .map(|note| {
+                let side = note.side.as_str();
+                let start = note.line_start;
+                let range = match note.line_end {
+                    Some(end) if end > start => format!("{side} lines {start}–{end}"),
+                    _ => format!("{side} line {start}"),
+                };
+                format!("{} · {range}", note.path)
+            });
         let roles = Roles::of(cx);
         let cancel = cx.weak_entity();
         let cancel_for_escape = cx.weak_entity();
@@ -1297,12 +1127,24 @@ impl TerminalWindow {
                 .border_color(roles.border_strong)
                 .width(px(440.))
                 .title("Delete this note?")
-                .content(|content: DialogContent, _, _| {
-                    content.child(
-                        div().text_size(px(12.)).child(
-                            "The note is removed from this review: a later export or a sent review does not carry it, and it cannot be undone.",
-                        ),
-                    )
+                .content(move |content: DialogContent, _, _| {
+                    let mut body = div().flex().flex_col().gap_2().text_size(px(13.));
+                    if let Some(target) = target.as_ref() {
+                        body = body.child(
+                            div()
+                                .id("review-delete-target")
+                                .test_support()
+                                .min_w_0()
+                                .truncate()
+                                .text_ellipsis_start()
+                                .aria_label(target.clone())
+                                .child(target.clone())
+                                .resting_tooltip(target.clone()),
+                        );
+                    }
+                    content.child(body.child(div().text_color(roles.text_muted).child(
+                        "Future reviews won’t include this note. Deleting it can’t be undone.",
+                    )))
                 })
                 .footer(
                     DialogFooter::new()
@@ -1692,9 +1534,9 @@ impl TerminalWindow {
             .as_deref()
             .and_then(|session_id| self.agent_watch.agent.session(session_id))
             .map(|session| session.display_title().to_string())
-            .unwrap_or_else(|| "the selected session".into());
+            .unwrap_or_else(|| "The selected session".into());
         let message = format!(
-            "{session} is working right now. Send the review into the turn that is running, queue it for the turn that follows, or do not send it."
+            "{session} is working. Send now to include the review in this turn, or queue it for the next turn."
         );
         Some(
             Dialog::new(cx)
@@ -2378,105 +2220,6 @@ impl TerminalWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_note_may_start_on_a_line_the_change_removed_above_the_line_it_ends_on() {
-        // Two untouched lines, two the change removed, one it added: the note ends
-        // on the added one and may start on any line the diff draws above it.
-        let lines = review::read_diff_lines("@@ -1,4 +1,3 @@\n one\n two\n-three\n-four\n+THREE");
-        let starts = review_start_lines(&lines, (ReviewSide::New, 3));
-        assert_eq!(
-            starts,
-            vec![
-                (ReviewSide::New, 1),
-                (ReviewSide::New, 2),
-                (ReviewSide::Old, 3),
-                (ReviewSide::Old, 4),
-                (ReviewSide::New, 3),
-            ]
-        );
-        assert_eq!(
-            review_start_choices(&lines, (ReviewSide::New, 2), (ReviewSide::New, 3))
-                .0
-                .iter()
-                .map(|label| label.as_ref())
-                .collect::<Vec<_>>(),
-            ["1", "2", "-3", "-4", "+3"]
-        );
-        // A note that ends on a removed line is offered the untouched lines above
-        // it on that side, because they are the numbers a range on it is written
-        // in.
-        assert_eq!(
-            review_start_lines(&lines, (ReviewSide::Old, 4)),
-            vec![
-                (ReviewSide::Old, 1),
-                (ReviewSide::Old, 2),
-                (ReviewSide::Old, 3),
-                (ReviewSide::Old, 4),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_range_never_reaches_over_the_gap_into_the_next_hunk() {
-        let lines = BTreeMap::from([
-            (
-                (ReviewSide::Old, 3),
-                muster_core::review::DiffLine {
-                    text: "old 3".into(),
-                    mark: '-',
-                },
-            ),
-            (
-                (ReviewSide::Old, 5),
-                muster_core::review::DiffLine {
-                    text: "old 5".into(),
-                    mark: '-',
-                },
-            ),
-            (
-                (ReviewSide::New, 4),
-                muster_core::review::DiffLine {
-                    text: "new 4".into(),
-                    mark: '+',
-                },
-            ),
-            (
-                (ReviewSide::New, 7),
-                muster_core::review::DiffLine {
-                    text: "new 7".into(),
-                    mark: '+',
-                },
-            ),
-        ]);
-
-        assert_eq!(
-            review_start_lines(&lines, (ReviewSide::Old, 5)),
-            vec![(ReviewSide::Old, 5)]
-        );
-        assert_eq!(
-            review_start_lines(&lines, (ReviewSide::New, 4)),
-            vec![(ReviewSide::Old, 3), (ReviewSide::New, 4)]
-        );
-        assert_eq!(
-            review_start_lines(&lines, (ReviewSide::New, 7)),
-            vec![(ReviewSide::Old, 5), (ReviewSide::New, 7)]
-        );
-    }
-
-    #[test]
-    fn picker_labels_keep_old_lines_negative_and_mark_added_new_lines() {
-        for (side, mark, label) in [
-            (ReviewSide::Old, ' ', "-22"),
-            (ReviewSide::New, '+', "+22"),
-            (ReviewSide::New, ' ', "22"),
-        ] {
-            assert_eq!(review_start_label(22, side, mark).as_ref(), label);
-            // The label is the whole of what the picker reports, so the side the
-            // note ends up on has to come back out of it too.
-            assert_eq!(review_line_label(label), Some((side, 22)));
-        }
-    }
 
     #[test]
     fn unresolved_rounds_block_new_review_dispatch_until_explicit_resolution() {

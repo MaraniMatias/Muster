@@ -39,7 +39,7 @@ use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -766,11 +766,9 @@ struct Shared {
     /// The last size the PTY itself reported, which is the OS's answer and not
     /// this crate's bookkeeping.
     applied: Mutex<(u16, u16)>,
-    /// Whether the child has been started yet.
-    ///
-    /// It starts once the size it will keep is known, so the shell draws its
-    /// first prompt into the grid it is going to be shown in.
-    child_started: AtomicBool,
+    /// The first input, resize and initial view layout may race. A PTY
+    /// has only one pending child, so all callers must see the same result.
+    child_start: OnceLock<Result<(), String>>,
     /// Output chunks parsed. The unit the wake coalescing is measured in.
     chunks: AtomicU64,
     /// What Pi has said about the task in front of it.
@@ -804,7 +802,7 @@ impl Shared {
             pi: Mutex::new(PiTracker::default()),
             opencode: Mutex::new(OpenCodeTracker::default()),
             pi_replies: AtomicU64::new(0),
-            child_started: AtomicBool::new(false),
+            child_start: OnceLock::new(),
         }
     }
 
@@ -815,10 +813,7 @@ impl Shared {
     /// another size redraws that prompt from the cursor, and the drawing it
     /// replaces stays on screen.
     fn start_child(&self, backend: &TerminalBackend, id: &str) -> Result<(), String> {
-        if self.child_started.swap(true, Ordering::AcqRel) {
-            return Ok(());
-        }
-        backend.start(id)
+        self.child_start.get_or_init(|| backend.start(id)).clone()
     }
 
     /// The parser, for the threads that look at it without parsing into it.
@@ -1337,6 +1332,13 @@ impl Inner {
         self.side.queue.queued_requests() > 0 || self.control.has_pending_resize()
     }
 
+    /// Stop the session's workers without asking the backend to close a PTY.
+    fn stop_workers(&self) {
+        self.control.stop();
+        self.side.wake.release();
+        self.side.queue.stop();
+    }
+
     /// The whole close, on the caller's thread. [`TerminalSession::close`] runs
     /// this somewhere else.
     fn close_sequence(&self) -> Result<CloseReport, SessionError> {
@@ -1669,8 +1671,9 @@ impl TerminalSession {
                         // A terminal that is used before it has been sized still
                         // has a shell to run: the child starts here, and the
                         // bytes wait in the line discipline for it.
-                        shared.start_child(&backend, &id).ok();
-                        let result = backend.write(&id, bytes);
+                        let result = shared
+                            .start_child(&backend, &id)
+                            .and_then(|()| backend.write(&id, bytes));
                         if let Err(error) = &result
                             && !shared.closing.load(Ordering::Acquire)
                         {
@@ -1745,9 +1748,7 @@ impl TerminalSession {
             })
         })();
         if let Err(error) = workers {
-            control.stop();
-            inner.side.wake.release();
-            inner.side.queue.stop();
+            inner.stop_workers();
             if let Err(close_error) = backend.close(&inner.id) {
                 log::error!("terminal startup cleanup failed: {close_error}");
             }
@@ -2150,6 +2151,13 @@ impl TerminalSession {
         self.inner.begin_close()
     }
 
+    /// Retire handles still held by views after the owner shut down the backend.
+    /// A regular close would need a fresh status that is no longer available.
+    pub(crate) fn finish_shutdown(&self) {
+        self.inner.shared().closing.store(true, Ordering::Release);
+        self.inner.stop_workers();
+    }
+
     /// The rest of the close, on its own thread.
     ///
     /// Off the caller's thread because the backend's close is allowed a grace
@@ -2171,12 +2179,7 @@ impl TerminalSession {
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        // Threads first: the resize worker and the poller hold the backend and
-        // must not outlive the session that owns it. Then the writer, then the
-        // wake.
-        self.control.stop();
-        self.side.wake.release();
-        self.side.queue.stop();
+        self.stop_workers();
         // The PTY itself is not closed here, and deliberately: `backend.close`
         // is a decision a host makes with the person in front of it, and
         // `shutdown` is the one that ends everything at once. The private
@@ -2621,6 +2624,119 @@ mod tests {
         std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
     }
 
+    fn assert_workers_stopped(control: &Control, queue: &WriteQueue, wake: &TerminalWake) {
+        assert!(control.state.lock().unwrap().stopping);
+        assert!(control.workers.lock().unwrap().is_empty());
+        assert_eq!(queue.push(vec![b'x']), Err(EnqueueError::Stopped));
+        while wake.take() {}
+        assert!(matches!(
+            wake.0.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+    }
+
+    #[test]
+    fn a_failed_first_start_cannot_become_a_phantom_success_on_resize() {
+        let dir = TempDir::new().unwrap();
+        let backend = Arc::new(TerminalBackend::default());
+        let mut bad = config(dir.path(), "exit 0");
+        bad.shell = Some(dir.path().join("missing-shell"));
+        let session = TerminalSession::spawn(Arc::clone(&backend), bad).unwrap();
+        let wake = session.take_wake().unwrap();
+        let first = session.start_at(80, 24).unwrap_err();
+        let second = session.start_at(81, 25);
+        session.close().wait().unwrap();
+        assert_workers_stopped(&session.inner.control, &session.inner.side.queue, &wake);
+        assert!(matches!(first, SessionError::Spawn(_)));
+        assert_eq!(second, Err(first));
+
+        let next = TerminalSession::spawn(
+            Arc::clone(&backend),
+            config(dir.path(), "printf recovered; exec cat"),
+        )
+        .unwrap();
+        next.start_at(80, 24).unwrap();
+        wait_for("the next shell to start", || {
+            grid(&next).contains("recovered")
+        });
+        next.close().wait().unwrap();
+    }
+
+    #[test]
+    fn close_one_and_shutdown_can_race_with_a_retained_live_terminal() {
+        let dir = TempDir::new().unwrap();
+        let backend = Arc::new(TerminalBackend::default());
+        let owner = crate::session_owner::SessionOwner::new(Arc::clone(&backend), true);
+        let shell = owner
+            .spawn(config(dir.path(), "printf ready; exec cat"))
+            .unwrap();
+        let session = &shell.session;
+        let wake = session.take_wake().unwrap();
+        session.start_at(80, 24).unwrap();
+        wait_for("the running shell", || grid(session).contains("ready"));
+        let barrier = std::sync::Barrier::new(2);
+        thread::scope(|scope| {
+            let closing = scope.spawn(|| {
+                barrier.wait();
+                owner.close_one(session.id())
+            });
+            barrier.wait();
+            owner.stop();
+            closing.join().unwrap().unwrap();
+        });
+        assert_workers_stopped(&session.inner.control, &session.inner.side.queue, &wake);
+        assert!(backend.status(session.id()).is_err());
+        assert_eq!(session.send_text("after close"), Err(SessionError::Closing));
+        assert!(owner.spawn(config(dir.path(), "exit 0")).is_err());
+        owner.stop();
+    }
+
+    #[test]
+    fn stopping_a_shared_owner_retires_only_its_own_sessions() {
+        let dir = TempDir::new().unwrap();
+        let backend = Arc::new(TerminalBackend::default());
+        let first = crate::session_owner::SessionOwner::new(Arc::clone(&backend), false);
+        let other = crate::session_owner::SessionOwner::new(Arc::clone(&backend), false);
+        let owned = first.spawn(config(dir.path(), "exec cat")).unwrap();
+        let sibling = other.spawn(config(dir.path(), "exec cat")).unwrap();
+        let wake = owned.session.take_wake().unwrap();
+        owned.session.start_at(80, 24).unwrap();
+        sibling.session.start_at(80, 24).unwrap();
+
+        first.stop();
+        assert!(owned.session.is_closing());
+        assert!(backend.status(owned.session.id()).is_err());
+        assert_workers_stopped(
+            &owned.session.inner.control,
+            &owned.session.inner.side.queue,
+            &wake,
+        );
+        sibling.session.send_text("still-running\n").unwrap();
+        wait_for("the other owner's shell to answer", || {
+            grid(&sibling.session).contains("still-running")
+        });
+        other.stop();
+        assert!(backend.status(sibling.session.id()).is_err());
+    }
+
+    #[test]
+    fn owner_shutdown_releases_workers_even_when_a_view_retains_the_session() {
+        let dir = TempDir::new().unwrap();
+        let backend = Arc::new(TerminalBackend::default());
+        let owner = crate::session_owner::SessionOwner::new(backend, true);
+        let shell = owner.spawn(config(dir.path(), "exit 0")).unwrap();
+        let session = shell.session.clone();
+        let wake = session.take_wake().unwrap();
+        drop(shell);
+
+        owner.stop();
+
+        assert!(session.is_closing());
+        assert!(matches!(session.resize(90, 25), Err(SessionError::Closing)));
+        assert_workers_stopped(&session.inner.control, &session.inner.side.queue, &wake);
+        owner.close_one(session.id()).unwrap();
+    }
+
     #[test]
     fn last_external_handle_releases_workers_without_closing_the_child() {
         let dir = tempfile::tempdir().unwrap();
@@ -2635,14 +2751,7 @@ mod tests {
         assert!(!control.state.lock().unwrap().stopping);
         drop(clone);
         assert!(inner.upgrade().is_none(), "workers retained the session");
-        assert!(control.state.lock().unwrap().stopping);
-        assert!(control.workers.lock().unwrap().is_empty());
-        assert_eq!(queue.push(vec![b'x']), Err(EnqueueError::Stopped));
-        while wake.take() {}
-        assert!(matches!(
-            wake.0.try_recv(),
-            Err(mpsc::TryRecvError::Disconnected)
-        ));
+        assert_workers_stopped(&control, &queue, &wake);
         assert_eq!(
             backend.status(&id).unwrap().state,
             TerminalProcessState::Running
@@ -2926,6 +3035,29 @@ mod tests {
         assert!(parser_available, "reply wait held the parser lock");
         assert!(result.is_err());
         assert!(side_protocol_error(&side).is_some_and(|error| error.contains("queue timed out")));
+    }
+
+    #[test]
+    fn repeated_status_reads_wake_only_on_failure_and_recovery() {
+        let dir = TempDir::new().unwrap();
+        let mut shell = config(dir.path(), "exit 0");
+        // Leave the child unstarted and drive the next polls ourselves.
+        shell.status_interval = Duration::from_secs(3600);
+        let session = TerminalSession::spawn(Arc::new(TerminalBackend::default()), shell).unwrap();
+        let wake = session.take_wake().unwrap();
+        assert!(wake.wait(PATIENCE), "missing initial status");
+        let initial = session.status();
+
+        session.inner.record_failure("unavailable".into());
+        assert!(wake.take());
+        session.inner.record_failure("unavailable".into());
+        assert!(!wake.take(), "an unchanged failure woke the view");
+
+        assert_eq!(session.inner.poll_and_record().unwrap(), initial);
+        assert!(wake.take(), "recovery did not wake the view");
+        assert_eq!(session.inner.poll_and_record().unwrap(), initial);
+        assert!(!wake.take(), "an unchanged status woke the view");
+        session.close().wait().unwrap();
     }
 
     #[test]

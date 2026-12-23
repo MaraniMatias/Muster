@@ -68,7 +68,7 @@ async fn collapsed_folders_hide_cached_children_loading_and_errors(cx: &mut Test
                 let tree = crate::inspector::prepare_tree(&crate::inspector::TreeSource {
                     checkout: &fixture.checkout, entries: &entries, loading: &loading,
                     errors: &errors, expanded: &expanded, statuses: None,
-                }, &mut app.files_panel.measured_widths, window);
+                }, &mut app.files_panel.measured_widths, window, 280.);
                 assert_eq!(tree.rows.len(), 1, "collapsed folder, cached state {state}");
                 assert!(matches!(&tree.rows[0], TreeRow::Entry { entry, depth: 0, .. } if entry.path == "folder"));
             }
@@ -8135,6 +8135,23 @@ async fn a_review_note_with_a_missing_line_stays_visible_on_its_file(cx: &mut Te
     .await;
     assert!(draw_until(&fixture, cx, "review-destination"));
     assert!(draw_until(&fixture, cx, "review-card-orphan-note"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.click("edit-review-orphan-note", cx);
+        window.render_frame(cx);
+        assert!(window.find("review-composer-card").visible());
+        assert_eq!(window.find("review-start-up").disabled(), Some(true));
+        let draft = fixture.view.read(cx).review.composer.as_ref().unwrap();
+        draft.input.clone().update(cx, |input, cx| {
+            input.set_value("Keep the excerpt", window, cx)
+        });
+        window.render_frame(cx);
+        window.click("save-review-note", cx);
+        let note = &fixture.view.read(cx).review.notes[&fixture.checkout][0];
+        assert_eq!(note.content, "Keep the excerpt");
+        assert_eq!(note.code, "original line");
+        assert_eq!(note.line_start, 99);
+    })
+    .unwrap();
     close(&fixture, cx);
 }
 
@@ -8216,7 +8233,7 @@ async fn an_unknown_review_can_be_checked_again_without_authorizing_a_duplicate(
 #[gpui_kit::test]
 async fn review_suggestion_and_export_finish_the_note_and_its_range(cx: &mut TestAppContext) {
     use gpui_kit::component::diff::{DiffLineRange, DiffSide};
-    use muster_core::review::{review_note_key, ReviewContext, ReviewSide, ReviewStorage};
+    use muster_core::review::{review_note_key, ReviewContext, ReviewStorage};
 
     let fixture = open_git(cx);
     std::fs::write(fixture.root.join("change.txt"), "one\ntwo\nthree\n").unwrap();
@@ -8243,7 +8260,7 @@ async fn review_suggestion_and_export_finish_the_note_and_its_range(cx: &mut Tes
                 window,
                 cx,
             );
-            app.set_review_note_start(ReviewSide::New, 2, window, cx);
+            app.step_review_edge(crate::review::range::Edge::Start, -1, cx);
         });
         window.render_frame(cx);
         window.click("suggest-review-changes", cx);
@@ -8322,15 +8339,7 @@ async fn review_suggestion_and_export_finish_the_note_and_its_range(cx: &mut Tes
         );
         assert_eq!(app.review.notes_for(&fixture.checkout, None), 2);
         assert!(app.review.exported.is_none());
-        assert!(app
-            .diff_pane
-            .diff_view
-            .as_ref()
-            .unwrap()
-            .state
-            .read(cx)
-            .selected_lines()
-            .is_some());
+        assert!(app.review_selection_range().is_some());
     });
     let path = muster_core::files::export_review_markdown(
         &repo,
@@ -8351,15 +8360,7 @@ async fn review_suggestion_and_export_finish_the_note_and_its_range(cx: &mut Tes
         );
         assert_eq!(app.review.exported.as_ref().unwrap().note_paths, note_paths);
         assert_eq!(app.review.notes_for(&fixture.checkout, None), 0);
-        assert!(app
-            .diff_pane
-            .diff_view
-            .as_ref()
-            .unwrap()
-            .state
-            .read(cx)
-            .selected_lines()
-            .is_none());
+        assert!(app.review_selection_range().is_none());
         assert!(app.review.marked.is_none());
     });
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -8430,15 +8431,7 @@ async fn review_delivery_keeps_an_open_edit_and_never_finishes_uncertain_notes(
                     cx,
                 );
                 assert_eq!(app.review.notes_for(&fixture.checkout, None), 1);
-                assert!(app
-                    .diff_pane
-                    .diff_view
-                    .as_ref()
-                    .unwrap()
-                    .state
-                    .read(cx)
-                    .selected_lines()
-                    .is_some());
+                assert!(app.review_selection_range().is_some());
             }
             app.edit_review_note(&original.id, window, cx);
             let input = app.review.composer.as_ref().unwrap().input.clone();
@@ -8531,6 +8524,14 @@ async fn review_navigation_cycles_loaded_notes_without_replacing_the_mark(cx: &m
         ] {
             window.render_frame(cx);
             window.click(button, cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window
+                    .within(format!("review-card-{expected}"))
+                    .find("review-note-heading")
+                    .selected(),
+                Some(true)
+            );
             let diff = &fixture.view.read(cx).diff_pane;
             assert_eq!(
                 diff.diff_view.as_ref().unwrap().note_cursor.as_deref(),
@@ -8783,9 +8784,14 @@ fn saved_notes_fit_the_narrow_and_stacked_changes_inspector(cx: &mut TestAppCont
             if stacked {
                 assert_eq!(panel.size.height, px(120.));
                 assert_eq!(panel.bottom(), window.viewport_size().height);
-                window.scroll("change-group-/", scroll, cx);
-                window.render_frame(cx);
                 let file = window.find("change-control-file.rs").bounds();
+                let root = window.find("change-context-file.rs").bounds();
+                assert!(root.size.width > px(0.) && root.right() <= file.right());
+                assert!(file.bottom() <= toggle.bounds().top());
+                let summary = window.find("changes-compact-summary").bounds();
+                assert!(summary.left() >= toggle.bounds().right());
+                assert!(summary.right() <= window.find("changes-open-review").bounds().left());
+                assert!(toggle.bounds().bottom() <= panel.bottom());
                 assert!(file.origin.y >= window.find("all-changes").bounds().bottom());
                 assert!(file.origin.y >= dock.bottom());
                 window.scroll("all-changes", scroll, cx);
@@ -9244,6 +9250,624 @@ async fn the_document_header_copies_the_files_path(cx: &mut TestAppContext) {
     close(&fixture, cx);
 }
 
+async fn open_lane(cx: &mut TestAppContext, text: &str, all: bool) -> GitFixture {
+    let fixture = open_git(cx);
+    let key = (fixture.checkout.clone(), "change.txt".to_owned());
+    std::fs::write(fixture.root.join(&key.1), text).unwrap();
+    fixture.view.update(cx, |app, cx| {
+        if all {
+            app.diff_pane.expanded_diffs.insert(key.clone());
+        }
+        app.open_changes(&fixture.checkout, (!all).then(|| key.1.clone()), cx);
+    });
+    cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
+        fixture
+            .view
+            .read(cx)
+            .files_panel
+            .git_diff
+            .contains_key(&key)
+    })
+    .await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    fixture
+}
+
+fn lane(window: &Window, line: usize) -> Point<Pixels> {
+    window.find(("review-new", line)).bounds().center()
+}
+
+#[gpui_kit::test]
+async fn comment_lane_follows_jumps_and_scrolls_back_past_the_sticky_header(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::component::diff::{DiffLinePosition, DiffSide};
+    let fixture = open_lane(cx, &"one line\n".repeat(2_000), true).await;
+    let (first, edge) = cx
+        .update_window(fixture.handle, |_, window, cx| {
+            let state = fixture
+                .view
+                .read(cx)
+                .diff_pane
+                .diff_view
+                .as_ref()
+                .unwrap()
+                .state
+                .clone();
+            window.press("end", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let last = window.find(("review-new", 2_000usize)).bounds();
+            assert!(window
+                .find("review-patch")
+                .bounds()
+                .contains(&last.center()));
+            window.press("home", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.find(("review-new", 1usize)).visible());
+            // Scroll farther than the marker budget without any explicit
+            // reveal call. The wheel moves GPUI's list, not the window.
+            for _ in 0..16 {
+                window.scroll(
+                    "review-patch",
+                    gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-320.))),
+                    cx,
+                );
+                window.render_frame(cx);
+            }
+            let top = state
+                .read(cx)
+                .top_visible_line(DiffSide::Modified)
+                .unwrap()
+                .line();
+            assert!(top > 100, "wheel stayed near line {top}");
+            assert!(window.find(("review-new", top + 3)).visible());
+            for line in [1_750, 104, 1_100] {
+                state.update(cx, |diff, cx| {
+                    diff.scroll_to_line(
+                        DiffLinePosition::new("change.txt", DiffSide::Modified, line),
+                        cx,
+                    )
+                });
+                window.render_frame(cx);
+                window.render_frame(cx);
+                let view = fixture.view.read(cx).diff_pane.diff_view.as_ref().unwrap();
+                let marker_count = view
+                    .visible_markers(state.read(cx), window.viewport_size().height)
+                    .len();
+                assert!(
+                    marker_count > 0 && marker_count < 150,
+                    "indexed {marker_count} controls for one viewport"
+                );
+                let below_header = lane(window, line + 3);
+                assert!(window.find("review-patch").bounds().contains(&below_header));
+            }
+            let header = window.find("diff-pinned-file-change.txt").bounds();
+            let first = lane(window, 1_108);
+            let edge = point(first.x, header.bottom() + px(6.));
+            pointer_move(window, first, None, cx);
+            pointer_down(window, first, cx);
+            pointer_move(window, edge, Some(MouseButton::Left), cx);
+            window.render_frame(cx);
+            (
+                fixture.view.read(cx).comment_preview().unwrap().start(),
+                edge,
+            )
+        })
+        .unwrap();
+    for _ in 0..4 {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.update_window(fixture.handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    }
+    cx.update_window(fixture.handle, |_, window, cx| {
+        let after = fixture.view.read(cx).comment_preview().unwrap().start();
+        assert!(after < first, "edge scroll up: {first} → {after}");
+        let over_header = edge - point(px(0.), px(12.));
+        pointer_move(window, over_header, Some(MouseButton::Left), cx);
+        pointer_up(window, over_header, cx);
+        window.render_frame(cx);
+        assert!(fixture.view.read(cx).review.composer.is_none());
+        assert!(fixture.view.read(cx).comment_preview().is_none());
+        let from = lane(window, 1_108);
+        let to = lane(window, 1_110);
+        drag_pointer(window, from, to, cx);
+        window.render_frame(cx);
+        let draft = fixture.view.read(cx).review.composer.as_ref().unwrap();
+        assert_eq!((draft.line_start, draft.line_end), (1_108, 1_110));
+        assert_eq!(draft.code, "one line\none line\none line");
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn comment_lane_scrolls_at_the_edge_and_exits_on_fold(cx: &mut TestAppContext) {
+    let fixture = open_lane(cx, &"line\n".repeat(100), true).await;
+    let end = cx
+        .update_window(fixture.handle, |_, window, cx| {
+            let first = lane(window, 3);
+            let bounds = window.find("review-patch").bounds();
+            let end = point(first.x, bounds.bottom() - px(6.));
+            pointer_move(window, first, None, cx);
+            pointer_down(window, first, cx);
+            pointer_move(window, end, Some(MouseButton::Left), cx);
+            window.render_frame(cx);
+            let before = fixture.view.read(cx).comment_preview().unwrap().end();
+            (end, before)
+        })
+        .unwrap();
+    for _ in 0..4 {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.update_window(fixture.handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    }
+    cx.update_window(fixture.handle, |_, window, cx| {
+        let after = fixture.view.read(cx).comment_preview().unwrap().end();
+        assert!(
+            after > end.1,
+            "a stationary pointer should extend the preview: {} → {after}",
+            end.1
+        );
+        fixture.view.update(cx, |app, cx| {
+            app.diff_pane
+                .expanded_diffs
+                .remove(&(fixture.checkout.clone(), "change.txt".to_owned()));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        pointer_up(window, end.0, cx);
+        window.render_frame(cx);
+        let app = fixture.view.read(cx);
+        assert!(app.review.composer.is_none());
+        assert!(app.comment_preview().is_none());
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn comment_lane_both_directions_resize_cancel_and_save(cx: &mut TestAppContext) {
+    use gpui_kit::component::diff::{DiffLineRange, DiffSide};
+    use gpui_kit::Focusable;
+    let fixture = open_lane(cx, "one\ntwo\nthree\nfour\nfive\nsix\n", false).await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("untouched".into()));
+        let code = window.within(("new", 1usize)).find("source").bounds();
+        let marker = window.find(("review-new", 2usize)).bounds();
+        assert!(marker.right() <= code.left());
+        assert_eq!(
+            marker.size.width, code.size.height,
+            "the lane reserves one row height"
+        );
+        assert_eq!(marker.size.width, marker.size.height);
+        for (a, b) in [(2, 5), (5, 2)] {
+            let from = lane(window, a);
+            let mut to = lane(window, b);
+            to.x = code.left() + px(4.);
+            pointer_move(window, from, None, cx);
+            pointer_down(window, from, cx);
+            window.render_frame(cx);
+            pointer_move(window, to, Some(MouseButton::Left), cx);
+            window.render_frame(cx);
+            assert!(window.try_find("review-composer-card").is_none());
+            assert_eq!(
+                fixture.view.read(cx).comment_preview(),
+                Some(DiffLineRange::new("change.txt", DiffSide::Modified, 2, 5))
+            );
+            assert_eq!(
+                window.find("review-range-preview").label(),
+                Some("new lines 2–5")
+            );
+            assert_eq!(window.within(("new", 1usize)).find("source").bounds(), code);
+            pointer_up(window, to, cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("review-composer-range").label(),
+                Some("new lines 2–5")
+            );
+            let input = fixture
+                .view
+                .read(cx)
+                .review
+                .composer
+                .as_ref()
+                .unwrap()
+                .input
+                .clone();
+            assert!(input.read(cx).focus_handle(cx).is_focused(window));
+            assert_eq!(
+                window
+                    .within(("new", 1usize))
+                    .find("source")
+                    .bounds()
+                    .left(),
+                code.left()
+            );
+            if a == 2 {
+                window.press("escape", cx);
+                window.render_frame(cx);
+                assert!(fixture.view.read(cx).review.composer.is_none());
+            }
+        }
+        let input = fixture
+            .view
+            .read(cx)
+            .review
+            .composer
+            .as_ref()
+            .unwrap()
+            .input
+            .clone();
+        input.update(cx, |input, cx| input.set_value("Keep this", window, cx));
+        window.press("left", cx);
+        window.render_frame(cx);
+        let caret = input.read(cx).cursor();
+        let card = window.find("review-composer-card").bounds();
+        for (a, b) in [(2, 1), (5, 4), (4, 1), (1, 4)] {
+            let (from, to) = (lane(window, a), lane(window, b));
+            drag_pointer(window, from, to, cx);
+            window.render_frame(cx);
+            let draft = fixture.view.read(cx).review.composer.as_ref().unwrap();
+            assert_eq!(draft.input.entity_id(), input.entity_id());
+            assert_eq!(input.read(cx).value().as_str(), "Keep this");
+            assert_eq!(input.read(cx).cursor(), caret);
+            assert!(input.read(cx).focus_handle(cx).is_focused(window));
+            assert_eq!(
+                (draft.line_start, draft.line_end),
+                (1, if a == 2 { 5 } else { b })
+            );
+            assert_eq!(
+                window.find("review-composer-card").bounds().origin,
+                card.origin
+            );
+        }
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some("untouched")
+        );
+        assert_eq!(
+            fixture
+                .view
+                .read(cx)
+                .review
+                .notes_for(&fixture.checkout, None),
+            0
+        );
+        window.click("save-review-note", cx);
+        window.render_frame(cx);
+        let note = fixture.view.read(cx).review.notes[&fixture.checkout][0].clone();
+        assert_eq!((note.line_start, note.line_end), (1, Some(4)));
+        assert_eq!(note.code, "one\ntwo\nthree\nfour");
+        assert_eq!(
+            note.code_hash,
+            muster_core::review::review_anchor_hash(&note.code)
+        );
+        fixture
+            .view
+            .update(cx, |app, cx| app.edit_review_note(&note.id, window, cx));
+        window.render_frame(cx);
+        window.click("review-start-down", cx);
+        window.render_frame(cx);
+        window.click("cancel-review-note", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            fixture.view.read(cx).review.notes[&fixture.checkout][0],
+            note
+        );
+        assert_eq!(
+            fixture.view.read(cx).review_selection_range(),
+            Some(DiffLineRange::new("change.txt", DiffSide::Modified, 1, 4))
+        );
+        window.click(format!("edit-review-{}", note.id), cx);
+        window.render_frame(cx);
+        let (from, to) = (lane(window, 4), lane(window, 3));
+        drag_pointer(window, from, to, cx);
+        window.render_frame(cx);
+        window.click("save-review-note", cx);
+        window.render_frame(cx);
+        let notes = &fixture.view.read(cx).review.notes[&fixture.checkout];
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].id, note.id);
+        assert_eq!(notes[0].code, "one\ntwo\nthree");
+        assert_eq!(
+            notes[0].code_hash,
+            muster_core::review::review_anchor_hash(&notes[0].code)
+        );
+        assert_eq!(notes[0].line_end, Some(3));
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn comment_lane_preserves_both_sides_across_a_large_replacement(cx: &mut TestAppContext) {
+    use gpui_kit::component::diff::{DiffLinePosition, DiffSide};
+    let fixture = open_git(cx);
+    let path = fixture.root.join("change.txt");
+    std::fs::write(&path, "old\n".repeat(620)).unwrap();
+    commit_all(&fixture.root, "original");
+    std::fs::write(&path, "new\n".repeat(650)).unwrap();
+    fixture.view.update(cx, |app, cx| {
+        app.open_changes(&fixture.checkout, Some("change.txt".into()), cx)
+    });
+    cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
+        fixture
+            .view
+            .read(cx)
+            .files_panel
+            .git_diff
+            .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
+    })
+    .await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        let state = fixture
+            .view
+            .read(cx)
+            .diff_pane
+            .diff_view
+            .as_ref()
+            .unwrap()
+            .state
+            .clone();
+        for (side, row, name) in [
+            (DiffSide::Original, 520, "review-old"),
+            (DiffSide::Modified, 470, "review-new"),
+            (DiffSide::Original, 616, "review-old"),
+        ] {
+            state.update(cx, |diff, cx| {
+                diff.scroll_to_line(DiffLinePosition::new("change.txt", side, row), cx)
+            });
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.find((name, row + 2)).visible());
+        }
+        let end_old = window.find(("review-old", 620usize)).bounds();
+        let start_new = window.find(("review-new", 1usize)).bounds();
+        assert!(end_old.bottom() <= start_new.top());
+        let (from, to) = (end_old.center(), start_new.center());
+        drag_pointer(window, from, to, cx);
+        window.render_frame(cx);
+        assert!(fixture.view.read(cx).review.composer.is_none());
+        let other = window.find(("review-old", 618usize)).bounds().center();
+        drag_pointer(window, from, other, cx);
+        window.render_frame(cx);
+        let draft = fixture.view.read(cx).review.composer.as_ref().unwrap();
+        assert_eq!(draft.code, "old\nold\nold");
+        assert_eq!(draft.side, muster_core::review::ReviewSide::Old);
+        assert_eq!((draft.line_start, draft.line_end), (618, 620));
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn comment_lane_add_below_and_live_resize_keep_input_and_committed_span(
+    cx: &mut TestAppContext,
+) {
+    let fixture = open_lane(cx, "one\ntwo\nthree\nfour\nfive\n", false).await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.click(("review-new", 2usize), cx);
+        window.render_frame(cx);
+        let input = fixture
+            .view
+            .read(cx)
+            .review
+            .composer
+            .as_ref()
+            .unwrap()
+            .input
+            .clone();
+        input.update(cx, |input, cx| {
+            input.set_value("Keep this text", window, cx)
+        });
+        window.render_frame(cx);
+        let card = window.find("review-composer-card").bounds();
+        window.click(("review-new", 4usize), cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("review-composer-range").label(),
+            Some("new lines 2–4")
+        );
+        let (from, to) = (lane(window, 4), lane(window, 5));
+        pointer_move(window, from, None, cx);
+        pointer_down(window, from, cx);
+        pointer_move(window, to, Some(MouseButton::Left), cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("review-composer-range").label(),
+            Some("new lines 2–5")
+        );
+        assert_eq!(window.find("review-composer-card").bounds(), card);
+        assert_eq!(
+            fixture.view.read(cx).review.composer.as_ref().unwrap().code,
+            "two\nthree\nfour"
+        );
+        window.press("escape", cx);
+        pointer_up(window, to, cx);
+        window.render_frame(cx);
+        assert!(window.try_find("review-range-preview").is_none());
+        assert_eq!(
+            window.find("review-composer-range").label(),
+            Some("new lines 2–4")
+        );
+        let draft = fixture.view.read(cx).review.composer.as_ref().unwrap();
+        assert_eq!(draft.input.entity_id(), input.entity_id());
+        assert_eq!(draft.input.read(cx).value().as_str(), "Keep this text");
+        assert_eq!(draft.code, "two\nthree\nfour");
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn comment_lane_keyboard_selection_requires_explicit_add(cx: &mut TestAppContext) {
+    let fixture = open_lane(cx, "one\ntwo\nthree\nfour\n", false).await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        let state = fixture
+            .view
+            .read(cx)
+            .diff_pane
+            .diff_view
+            .as_ref()
+            .unwrap()
+            .state
+            .clone();
+        window.press("shift-down", cx);
+        window.render_frame(cx);
+        assert!(fixture.view.read(cx).review.composer.is_none());
+        assert!(state.read(cx).selected_lines().is_some());
+        window.press("alt-enter", cx);
+        window.render_frame(cx);
+        let draft = fixture.view.read(cx).review.composer.as_ref().unwrap();
+        assert_eq!(draft.line_start, 1);
+        let end = draft.line_end;
+        assert_eq!(window.find("review-start-up").disabled(), Some(true));
+        window.press("ctrl-alt-shift-down", cx);
+        window.render_frame(cx);
+        window.press("ctrl-alt-down", cx);
+        window.render_frame(cx);
+        let draft = fixture.view.read(cx).review.composer.as_ref().unwrap();
+        assert_eq!((draft.line_start, draft.line_end), (2, end + 1));
+        assert_eq!(state.read(cx).selected_lines().unwrap().start(), 1);
+        let input = draft.input.clone();
+        input.update(cx, |input, cx| input.set_value("a", window, cx));
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(input.read(cx).value().contains('\n'));
+        assert!(fixture.view.read(cx).review.composer.is_some());
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn comment_lane_all_changes_cancel_and_refresh_keep_draft(cx: &mut TestAppContext) {
+    let fixture = open_lane(cx, "one\ntwo\nthree\nfour\n", true).await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        let (start, end) = (lane(window, 2), lane(window, 4));
+        pointer_move(window, start, None, cx);
+        pointer_down(window, start, cx);
+        pointer_move(window, end, Some(MouseButton::Left), cx);
+        window.render_frame(cx);
+        assert!(fixture.view.read(cx).comment_preview().is_some());
+        window.press("escape", cx);
+        pointer_up(window, end, cx);
+        window.render_frame(cx);
+        assert!(fixture.view.read(cx).review.composer.is_none());
+        drag_pointer(window, start, point(px(1.), px(1.)), cx);
+        window.render_frame(cx);
+        assert!(fixture.view.read(cx).review.composer.is_none());
+        window.click(("review-new", 2usize), cx);
+        window.render_frame(cx);
+        let input = fixture
+            .view
+            .read(cx)
+            .review
+            .composer
+            .as_ref()
+            .unwrap()
+            .input
+            .clone();
+        input.update(cx, |input, cx| input.set_value("keep typing", window, cx));
+        window.render_frame(cx);
+        let (from, to) = (lane(window, 2), lane(window, 1));
+        pointer_move(window, from, None, cx);
+        pointer_down(window, from, cx);
+        pointer_move(window, to, Some(MouseButton::Left), cx);
+        window.render_frame(cx);
+        assert!(fixture.view.read(cx).comment_preview().is_some());
+        window.press("escape", cx);
+        pointer_up(window, to, cx);
+        window.render_frame(cx);
+        assert!(fixture.view.read(cx).comment_preview().is_none());
+        assert_eq!(
+            fixture.view.read(cx).review.composer.as_ref().unwrap().code,
+            "two"
+        );
+        pointer_down(window, from, cx);
+        pointer_move(window, to, Some(MouseButton::Left), cx);
+        window.render_frame(cx);
+        assert!(fixture.view.read(cx).comment_preview().is_some());
+        fixture.view.update(cx, |app, cx| {
+            let diff = app
+                .files_panel
+                .git_diff
+                .get_mut(&(fixture.checkout.clone(), "change.txt".into()))
+                .unwrap();
+            diff.revision.push_str("-updated");
+            diff.patch = diff.patch.replace("two", "other");
+            cx.notify();
+        });
+        window.render_frame(cx);
+        pointer_up(window, to, cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("save-review-note").disabled(), Some(true));
+        fixture.view.update(cx, |app, cx| {
+            app.save_review_note(cx);
+            assert!(app.comment_preview().is_none());
+            let draft = app.review.composer.as_ref().unwrap();
+            assert_eq!(draft.code, "two");
+            assert_eq!(draft.input.read(cx).value().as_str(), "keep typing");
+            assert_eq!(draft.input.entity_id(), input.entity_id());
+            assert_eq!(app.review.notes_for(&fixture.checkout, None), 0);
+        });
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn comment_lane_wrapped_source_keeps_tabs_unicode_and_newlines(cx: &mut TestAppContext) {
+    let first = format!("\tlet β = {};", "long_value + ".repeat(14));
+    let second = "\tδ.trim()";
+    let fixture = open_lane(cx, &format!("{first}\n{second}\nlast\n"), false).await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.resize(size(px(900.), px(600.)));
+        window.bounds_changed(cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let a = window.within(("new", 0usize)).find("source").bounds();
+        let b = window.within(("new", 1usize)).find("source").bounds();
+        assert!(a.size.height > b.size.height);
+        let from = point(a.left() + px(1.), a.top() + px(6.));
+        let marker = lane(window, 2);
+        pointer_move(window, from, None, cx);
+        pointer_down(window, from, cx);
+        pointer_move(window, marker, Some(MouseButton::Left), cx);
+        window.render_frame(cx);
+        assert!(fixture.view.read(cx).comment_preview().is_none());
+        // The view can reflow under a held pointer as more runs are measured.
+        let after = window.within(("new", 1usize)).find("source").bounds();
+        let destination = point(after.right() - px(3.), after.center().y);
+        pointer_move(window, destination, Some(MouseButton::Left), cx);
+        pointer_up(window, destination, cx);
+        window.render_frame(cx);
+        assert!(fixture.view.read(cx).review.composer.is_none());
+        window.press("secondary-c", cx);
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some(format!("{first}\n{second}"))
+        );
+        let (from, to) = (lane(window, 2), lane(window, 1));
+        drag_pointer(window, from, to, cx);
+        window.render_frame(cx);
+        let draft = fixture.view.read(cx).review.composer.as_ref().unwrap();
+        assert_eq!(draft.code, format!("{first}\n{second}"));
+        assert_eq!(draft.line_end, 2);
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
 #[gpui_kit::test]
 async fn diff_code_can_be_selected_and_copied_while_a_note_is_marked(cx: &mut TestAppContext) {
     use gpui_kit::component::diff::{DiffLineRange, DiffSide};
@@ -9270,20 +9894,38 @@ async fn diff_code_can_be_selected_and_copied_while_a_note_is_marked(cx: &mut Te
     let start = cx
         .update_window(fixture.handle, |_, window, cx| {
             window.render_frame(cx);
-            window.within(("new", 1usize)).hover("source", cx);
+            let state = fixture
+                .view
+                .read(cx)
+                .diff_pane
+                .diff_view
+                .as_ref()
+                .unwrap()
+                .state
+                .clone();
+            window.press("secondary-a", cx);
+            assert_eq!(
+                state.read(cx).selected_text(cx),
+                "selection_text\nanother_line\n"
+            );
+            assert!(fixture.view.read(cx).review.composer.is_none());
             window.render_frame(cx);
             window
                 .within(("new", 1usize))
-                .click(("add-annotation", 1usize), cx);
+                .click(("review-new", 2usize), cx);
             assert!(
                 fixture.view.read(cx).review.composer.is_some(),
                 "the + still opens a note"
             );
             window.render_frame(cx);
+            assert_eq!(
+                state.read(cx).selected_text(cx),
+                "selection_text\nanother_line\n"
+            );
             let bounds = window.within(("new", 0usize)).find("source").bounds();
             let add = window
                 .within(("new", 0usize))
-                .find(("add-annotation", 0usize))
+                .find(("review-new", 1usize))
                 .bounds();
             assert!(
                 add.right() <= bounds.left(),
@@ -9331,12 +9973,19 @@ async fn diff_code_can_be_selected_and_copied_while_a_note_is_marked(cx: &mut Te
         window.press("secondary-c", cx);
         assert_eq!(
             cx.read_from_clipboard().and_then(|item| item.text()),
-            Some(selected)
+            Some(selected.clone())
         );
+        window.click(("review-new", 1usize), cx);
+        window.render_frame(cx);
+        assert_eq!(state.read(cx).selected_text(cx), selected);
+        window.click("review-start-down", cx);
+        window.render_frame(cx);
+        assert_eq!(state.read(cx).selected_text(cx), selected);
         gpui_kit::base::TextSelection::clear(window, cx);
         window.render_frame(cx);
+        assert!(state.read(cx).selected_lines().is_none());
         assert_eq!(
-            state.read(cx).selected_lines(),
+            fixture.view.read(cx).review_selection_range(),
             Some(DiffLineRange::new("change.txt", DiffSide::Modified, 2, 2))
         );
     })
@@ -9431,7 +10080,8 @@ async fn review_composer_shows_platform_save_shortcut(cx: &mut TestAppContext) {
         let card = window.find("review-composer-card").bounds();
         let patch = window.find("review-toolbar").bounds();
         for id in [
-            "review-range-start",
+            "review-start-up",
+            "review-end-down",
             "cancel-review-note",
             "save-review-note",
         ] {
@@ -9489,19 +10139,23 @@ async fn review_composer_keeps_text_while_widening_and_escape_cancels(cx: &mut T
         let card = window.find("review-composer-card").bounds();
         assert!(card.size.height <= px(124.), "{card:?}");
         assert!(window.find("save-review-note").bounds().size.height <= px(24.));
-        // Legacy's order: the range label, then the picker after it, and the
-        // picker is the size of a line number rather than of a field.
-        let picker = window.find("review-range-start").bounds();
-        assert!(
-            picker.size.height <= px(24.) && picker.size.width <= px(60.),
-            "the picker is compact: {picker:?}"
-        );
-        // A range nobody can see is a range about the wrong lines, so the draft
-        // marks the lines it covers with the diff's own selection.
+        for id in [
+            "review-start-up",
+            "review-start-down",
+            "review-end-up",
+            "review-end-down",
+        ] {
+            let button = window.find(id).bounds();
+            assert!(
+                button.size.height <= px(24.) && button.size.width <= px(24.),
+                "{button:?}"
+            );
+        }
         fixture.view.read_with(cx, |app, cx| {
             let state = &app.diff_pane.diff_view.as_ref().unwrap().state;
+            assert!(state.read(cx).selected_lines().is_none());
             assert_eq!(
-                state.read(cx).selected_lines(),
+                app.review_selection_range(),
                 Some(DiffLineRange::new("change.txt", DiffSide::Modified, 3, 3))
             );
         });
@@ -9565,8 +10219,9 @@ async fn review_composer_keeps_text_while_widening_and_escape_cancels(cx: &mut T
         );
         fixture.view.read_with(cx, |app, cx| {
             let state = &app.diff_pane.diff_view.as_ref().unwrap().state;
+            assert!(state.read(cx).selected_lines().is_none());
             assert_eq!(
-                state.read(cx).selected_lines(),
+                app.review_selection_range(),
                 Some(DiffLineRange::new("change.txt", DiffSide::Modified, 1, 3))
             );
         });
@@ -9575,8 +10230,9 @@ async fn review_composer_keeps_text_while_widening_and_escape_cancels(cx: &mut T
         // says which lines the comment is about.
         fixture.view.read_with(cx, |app, cx| {
             let state = &app.diff_pane.diff_view.as_ref().unwrap().state;
+            assert!(state.read(cx).selected_lines().is_none());
             assert_eq!(
-                state.read(cx).selected_lines(),
+                app.review_selection_range(),
                 Some(DiffLineRange::new("change.txt", DiffSide::Modified, 1, 3))
             );
         });
@@ -9626,8 +10282,9 @@ async fn review_composer_keeps_text_while_widening_and_escape_cancels(cx: &mut T
         // A note being edited marks the lines it was saved against.
         fixture.view.read_with(cx, |app, cx| {
             let state = &app.diff_pane.diff_view.as_ref().unwrap().state;
+            assert!(state.read(cx).selected_lines().is_none());
             assert_eq!(
-                state.read(cx).selected_lines(),
+                app.review_selection_range(),
                 Some(DiffLineRange::new("change.txt", DiffSide::Modified, 1, 3))
             );
         });
@@ -9640,8 +10297,9 @@ async fn review_composer_keeps_text_while_widening_and_escape_cancels(cx: &mut T
         // A cancelled draft gives the mark back to the note it came from: the
         // note that was applied last still says which lines it is about.
         let state = &app.diff_pane.diff_view.as_ref().unwrap().state;
+        assert!(state.read(cx).selected_lines().is_none());
         assert_eq!(
-            state.read(cx).selected_lines(),
+            app.review_selection_range(),
             Some(DiffLineRange::new("change.txt", DiffSide::Modified, 1, 3)),
             "a cancelled draft leaves the applied note's lines marked"
         );
@@ -9757,8 +10415,9 @@ async fn a_saved_note_can_be_copied_edited_and_deleted_from_its_header(cx: &mut 
     // which lines the comment is about.
     fixture.view.read_with(cx, |app, cx| {
         let state = &app.diff_pane.diff_view.as_ref().unwrap().state;
+        assert!(state.read(cx).selected_lines().is_none());
         assert_eq!(
-            state.read(cx).selected_lines(),
+            app.review_selection_range(),
             Some(DiffLineRange::new("change.txt", DiffSide::Modified, 3, 3))
         );
     });
@@ -9819,10 +10478,7 @@ async fn a_saved_note_can_be_copied_edited_and_deleted_from_its_header(cx: &mut 
             composer.input.read(cx).value().as_str(),
             "Keep this comment"
         );
-        assert!(
-            composer.start_picker.read(cx).selected_value().is_some(),
-            "the range the note was saved against is still editable"
-        );
+        assert!(composer.current(app), "the saved range is still editable");
     });
     cx.update_window(fixture.handle, |_, window, cx| {
         window.dispatch_keystroke(gpui_kit::Keystroke::parse("escape").unwrap(), cx);
@@ -9849,31 +10505,25 @@ async fn a_saved_note_can_be_copied_edited_and_deleted_from_its_header(cx: &mut 
         // A note that is gone takes its lines with it: the mark belongs to the
         // note, so a note that is not there owns nothing.
         assert!(
-            app.diff_pane
-                .diff_view
-                .as_ref()
-                .unwrap()
-                .state
-                .read(cx)
-                .selected_lines()
-                .is_none(),
-            "a deleted note leaves no lines marked behind it"
+            app.review_selection_range().is_none(),
+            "a deleted note leaves no mark"
         );
+        assert!(app
+            .diff_pane
+            .diff_view
+            .as_ref()
+            .unwrap()
+            .state
+            .read(cx)
+            .selected_lines()
+            .is_none());
     });
     close(&fixture, cx);
 }
 
-/// The picker is the draft's own control for where its range starts.
-///
-/// It is the toolkit's select over the line numbers the range could start on, so
-/// what it confirms is a line number and the window routes that straight back
-/// into the draft: one state, rather than a control and a range that can
-/// disagree. The confirmation is emitted rather than clicked, because a dropdown
-/// has no row to hit in a headless window.
 #[gpui_kit::test]
-async fn review_range_picker_moves_the_start_line(cx: &mut TestAppContext) {
+async fn review_endpoint_controls_move_both_ends_without_touching_text(cx: &mut TestAppContext) {
     use gpui_kit::component::diff::{DiffLineRange, DiffSide};
-    use gpui_kit::component::select::SelectEvent;
     let fixture = open_git(cx);
     std::fs::write(fixture.root.join("change.txt"), "one\ntwo\nthree\n").unwrap();
     fixture.view.update(cx, |app, cx| {
@@ -9902,42 +10552,31 @@ async fn review_range_picker_moves_the_start_line(cx: &mut TestAppContext) {
         window.render_frame(cx);
     })
     .unwrap();
-    assert!(draw_until(&fixture, cx, "review-range-start"));
+    assert!(draw_until(&fixture, cx, "review-start-up"));
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
-        // The picker names itself rather than being read as its current value,
-        // and it follows the range label, which is the order Legacy draws them
-        // in: what the range is, then the one thing about it that is a choice.
-        let picker = window.find("review-range-start").bounds();
+        assert!(window.try_find("review-range-start").is_none());
         let range = window.find("review-composer-range").bounds();
         assert_eq!(
-            window.find("review-range-start").label(),
-            Some("First line of the range")
+            window.find("review-start-up").label(),
+            Some("Move comment start up")
         );
-        assert!(
-            range.right() <= picker.left(),
-            "the range label comes before the picker: {range:?} then {picker:?}"
-        );
-        assert!(picker.left() - range.right() <= px(8.));
+        assert!(window.find("review-start-down").bounds().right() <= range.left());
+        assert!(window.find("review-end-up").bounds().left() >= range.right());
         let card = window.find("review-composer-card").bounds();
         let save = window.find("save-review-note").bounds();
         let cancel = window.find("cancel-review-note").bounds();
         assert!(cancel.right() <= save.left());
         assert!(card.right() - save.right() <= px(12.));
-        let select = fixture
-            .view
-            .read(cx)
-            .review
-            .composer
-            .as_ref()
-            .unwrap()
-            .start_picker
-            .clone();
-        select.update(cx, |_, cx| {
-            cx.emit(SelectEvent::Confirm(Some(gpui_kit::SharedString::from(
-                "+2",
-            ))))
-        });
+        window.click("review-start-up", cx);
+        window.render_frame(cx);
+        window.click("review-end-up", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("review-composer-range").label(),
+            Some("new line 2")
+        );
+        window.click("review-end-down", cx);
         window.render_frame(cx);
     })
     .unwrap();
@@ -9945,16 +10584,17 @@ async fn review_range_picker_moves_the_start_line(cx: &mut TestAppContext) {
         let composer = app.review.composer.as_ref().unwrap();
         assert_eq!((composer.line_start, composer.line_end), (2, 3));
         assert_eq!(composer.code, "two\nthree");
-        // The picker is the draft's control for this line, so it is told what the
-        // draft now says rather than left to agree with it by itself.
+        assert!(app
+            .diff_pane
+            .diff_view
+            .as_ref()
+            .unwrap()
+            .state
+            .read(cx)
+            .selected_lines()
+            .is_none());
         assert_eq!(
-            composer.start_picker.read(cx).selected_value().cloned(),
-            Some(gpui_kit::SharedString::from("+2"))
-        );
-        // The lines the note now covers are the ones it will be saved against.
-        let state = &app.diff_pane.diff_view.as_ref().unwrap().state;
-        assert_eq!(
-            state.read(cx).selected_lines(),
+            app.review_selection_range(),
             Some(DiffLineRange::new("change.txt", DiffSide::Modified, 2, 3))
         );
     });
@@ -9986,17 +10626,11 @@ async fn a_note_can_cover_lines_the_change_removed(cx: &mut TestAppContext) {
         // The `+` is a control on a drawn diff, so the diff is on screen before
         // the note opens: the lines it covers are washed in that view.
         window.render_frame(cx);
-        fixture.view.update(cx, |app, cx| {
-            app.begin_review_note(
-                &DiffLineRange::new("change.txt", DiffSide::Original, 3, 3),
-                window,
-                cx,
-            )
-        });
+        window.click(("review-old", 3usize), cx);
         window.render_frame(cx);
     })
     .unwrap();
-    assert!(draw_until(&fixture, cx, "review-range-start"));
+    assert!(draw_until(&fixture, cx, "review-start-up"));
     let clicked_anchor_y = cx
         .update_window(fixture.handle, |_, window, cx| {
             let input = fixture
@@ -10015,9 +10649,7 @@ async fn a_note_can_cover_lines_the_change_removed(cx: &mut TestAppContext) {
             let clicked_anchor_y = window.find("review-composer-card").bounds().center().y;
             // The removed line above it is a start this note may be widened to, and
             // widening says the removed side rather than the added one.
-            fixture.view.update(cx, |app, cx| {
-                app.set_review_note_start(muster_core::review::ReviewSide::Old, 2, window, cx)
-            });
+            window.click("review-start-up", cx);
             window.render_frame(cx);
             assert!(
                 (window.find("review-composer-card").bounds().center().y - clicked_anchor_y).abs()
@@ -10032,15 +10664,17 @@ async fn a_note_can_cover_lines_the_change_removed(cx: &mut TestAppContext) {
         assert_eq!(composer.side, muster_core::review::ReviewSide::Old);
         assert_eq!((composer.line_start, composer.line_end), (2, 3));
         assert_eq!(composer.code, "two\nthree");
-        // The picker speaks the export's language: a removed line is a negative
-        // number, which is what says the note is about the old side.
+        assert!(app
+            .diff_pane
+            .diff_view
+            .as_ref()
+            .unwrap()
+            .state
+            .read(cx)
+            .selected_lines()
+            .is_none());
         assert_eq!(
-            composer.start_picker.read(cx).selected_value().cloned(),
-            Some(gpui_kit::SharedString::from("-2"))
-        );
-        let state = &app.diff_pane.diff_view.as_ref().unwrap().state;
-        assert_eq!(
-            state.read(cx).selected_lines(),
+            app.review_selection_range(),
             Some(DiffLineRange::new("change.txt", DiffSide::Original, 2, 3))
         );
         // And the note is saved against the removed side, which is what the
@@ -10080,7 +10714,6 @@ async fn a_note_can_cover_lines_the_change_removed(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn a_note_on_an_added_line_may_start_on_a_removed_one_above_it(cx: &mut TestAppContext) {
     use gpui_kit::component::diff::{DiffLineRange, DiffSide};
-    use gpui_kit::component::select::SelectEvent;
     let fixture = open_git(cx);
     std::fs::write(fixture.root.join("change.txt"), "one\ntwo\nthree\n").unwrap();
     commit_all(&fixture.root, "base");
@@ -10098,20 +10731,34 @@ async fn a_note_on_an_added_line_may_start_on_a_removed_one_above_it(cx: &mut Te
     })
     .await;
     cx.update_window(fixture.handle, |_, window, cx| {
-        // The `+` is a control on a drawn diff, so the diff is on screen before
-        // the note opens: the lines it covers are washed in that view.
         window.render_frame(cx);
-        fixture.view.update(cx, |app, cx| {
-            app.begin_review_note(
-                &DiffLineRange::new("change.txt", DiffSide::Modified, 3, 3),
-                window,
-                cx,
-            )
-        });
+        let old = window.find(("review-old", 2usize)).bounds().center();
+        let new = lane(window, 3);
+        pointer_move(window, old, None, cx);
+        pointer_down(window, old, cx);
+        pointer_move(window, new, Some(MouseButton::Left), cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("review-range-preview").label(),
+            Some(crate::review::range::OTHER_SIDE)
+        );
+        pointer_up(window, new, cx);
+        window.render_frame(cx);
+        assert!(fixture.view.read(cx).review.composer.is_none());
+        let old_end = window.find(("review-old", 3usize)).bounds().center();
+        drag_pointer(window, old_end, old, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("review-composer-range").label(),
+            Some("old lines 2–3")
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.click(("review-new", 3usize), cx);
         window.render_frame(cx);
     })
     .unwrap();
-    assert!(draw_until(&fixture, cx, "review-range-start"));
+    assert!(draw_until(&fixture, cx, "review-start-up"));
     cx.update_window(fixture.handle, |_, window, cx| {
         let input = fixture
             .view
@@ -10125,22 +10772,9 @@ async fn a_note_on_an_added_line_may_start_on_a_removed_one_above_it(cx: &mut Te
         input.update(cx, |input, cx| {
             input.set_value("this line replaces two", window, cx)
         });
-        let picker = fixture
-            .view
-            .read(cx)
-            .review
-            .composer
-            .as_ref()
-            .unwrap()
-            .start_picker
-            .clone();
-        // The removed line above the added one is a start this note may be
-        // widened to, and the picker says so in the export's own language.
-        picker.update(cx, |_, cx| {
-            cx.emit(SelectEvent::Confirm(Some(gpui_kit::SharedString::from(
-                "-2",
-            ))))
-        });
+        window
+            .within(("old", 1usize))
+            .click(("review-old", 2usize), cx);
         window.render_frame(cx);
     })
     .unwrap();
@@ -10152,14 +10786,17 @@ async fn a_note_on_an_added_line_may_start_on_a_removed_one_above_it(cx: &mut Te
         // The card does not travel with the range: the comment is still being
         // written where it was opened.
         assert_eq!(composer.anchor, (muster_core::review::ReviewSide::New, 3));
+        assert!(app
+            .diff_pane
+            .diff_view
+            .as_ref()
+            .unwrap()
+            .state
+            .read(cx)
+            .selected_lines()
+            .is_none());
         assert_eq!(
-            composer.start_picker.read(cx).selected_value().cloned(),
-            Some(gpui_kit::SharedString::from("-2"))
-        );
-        // The lines the note now covers are the lines it is saved against.
-        let state = &app.diff_pane.diff_view.as_ref().unwrap().state;
-        assert_eq!(
-            state.read(cx).selected_lines(),
+            app.review_selection_range(),
             Some(DiffLineRange::new("change.txt", DiffSide::Original, 2, 3))
         );
     });

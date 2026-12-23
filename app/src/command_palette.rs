@@ -8,8 +8,9 @@ use gpui_kit::component::{
     WindowExt,
 };
 use gpui_kit::{
-    canvas, div, px, rems, AnyElement, App, AppContext, Context, Entity, EntityId, IntoElement,
-    Modifiers, ParentElement, SharedString, Styled, Subscription, Window,
+    canvas, div, prelude::FluentBuilder, px, rems, AnyElement, App, AppContext, Context, Entity,
+    EntityId, InteractiveElement, IntoElement, Modifiers, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, TestSupportExt, Window,
 };
 
 use crate::app::TerminalWindow;
@@ -105,6 +106,24 @@ fn terminal_is_visible(app: &TerminalWindow) -> bool {
 }
 
 impl PaletteAction {
+    /// Keep these in sync with app::shortcut. Leave unbound actions blank.
+    fn shortcut(self) -> Option<&'static str> {
+        match self {
+            Self::OpenDirectory => Some(crate::app::OPEN_DIRECTORY_HINT),
+            Self::OpenChanges => Some(crate::app::ALL_CHANGES_HINT),
+            Self::NewTerminal => Some(crate::app::NEW_TERMINAL_HINT),
+            Self::TogglePanels => Some(crate::app::TOGGLE_PANELS_HINT),
+            Self::FocusTerminal => Some(crate::app::FOCUS_TERMINAL_HINT),
+            Self::NewWorktree => Some(crate::app::NEW_WORKTREE_HINT),
+            Self::Settings
+            | Self::FindFiles
+            | Self::SwitchSession
+            | Self::CloseTerminal
+            | Self::ExportReview
+            | Self::SendReview => None,
+        }
+    }
+
     // Bind contextual commands to the item shown when the palette opened.
     // A terminal can exit or the active checkout can change while searching.
     pub(crate) fn target(self, app: &TerminalWindow) -> Option<&str> {
@@ -248,14 +267,75 @@ pub(crate) fn open(
         move |state, _, _| {
             let view = view.clone();
             let actions = actions.clone();
+            let items = actions
+                .iter()
+                .enumerate()
+                .map(|(index, (action, label, _))| {
+                    let state = state.downgrade();
+                    let label = *label;
+                    let hint = action.shortcut();
+                    compact_result(label.into(), move |cx| {
+                        let roles = Roles::of(cx);
+                        // Read the filtered selection at paint time. Keyboard
+                        // and pointer changes do not rebuild the parent dialog.
+                        let Some(state) = state.upgrade() else {
+                            return div().into_any_element();
+                        };
+                        let state = state.read(cx);
+                        let selected = state.selected_index().is_some_and(|row| row.row == index);
+                        let query = state.query(cx);
+                        div()
+                            .id(format!("command-result-{index}"))
+                            .test_support()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .px(px(INSET))
+                            .gap_2()
+                            .rounded(px(crate::theme::compact::CONTROL_RADIUS))
+                            .aria_selected(selected)
+                            .when(selected, |row| row.bg(roles.selected))
+                            .child(
+                                gpui_kit::component::label::Label::new(label)
+                                    .highlights(query)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(roles.text),
+                            )
+                            .when_some(hint, |row, hint| {
+                                row.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .flex_none()
+                                        .text_color(roles.text_muted)
+                                        .child(hint),
+                                )
+                            })
+                            .into_any_element()
+                    })
+                });
             Command::new(state)
-                .placeholder("Search commands…")
+                .aria_label("Commands")
                 .bordered(false)
-                .items(
-                    actions
-                        .iter()
-                        .map(|&(_, label, _)| CommandItem::new().label(label)),
-                )
+                .placeholder("Search commands…")
+                .items(items)
+                .empty(|_, _, cx| {
+                    div()
+                        .id("commands-empty")
+                        .test_support()
+                        .p_3()
+                        .text_color(Roles::of(cx).text_muted)
+                        .child("No matching commands.")
+                })
+                .footer(|state, _, cx| {
+                    picker_footer(
+                        "commands-footer",
+                        "Run command",
+                        state.matched_count() > 0,
+                        cx,
+                    )
+                })
                 .on_confirm(move |index, window, cx| {
                     let Some((action, _, target)) = actions.get(index.row) else {
                         return;
@@ -270,6 +350,39 @@ pub(crate) fn open(
                 })
         },
     );
+}
+
+/// Same keyboard vocabulary and spacing for each searchable list.
+fn picker_footer(
+    id: &'static str,
+    action: &'static str,
+    has_matches: bool,
+    cx: &App,
+) -> AnyElement {
+    let roles = Roles::of(cx);
+    div()
+        .id(id)
+        .test_support()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_4()
+        .px_3()
+        .h(px(crate::theme::compact::HEADER_HEIGHT))
+        .border_t_1()
+        .border_color(roles.border)
+        .text_size(px(12.))
+        .text_color(roles.text_muted)
+        .when(has_matches, |row| row.child("↑ ↓  Navigate"))
+        .child("Esc  Cancel")
+        .when(has_matches, |row| {
+            row.child(div().flex_1()).child(
+                div()
+                    .text_color(roles.text)
+                    .child(format!("Enter  {action}")),
+            )
+        })
+        .into_any_element()
 }
 
 fn compact_dialog(dialog: Dialog, cx: &App, title: &'static str) -> Dialog {

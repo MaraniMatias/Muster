@@ -82,8 +82,9 @@ struct Session {
     child: Mutex<ChildState>,
     /// The child that has been described but not started yet.
     ///
-    /// `None` once the child has started. The slave is held here rather than
-    /// dropped, because the PTY it belongs to is the one the child will run in.
+    /// Start holds this lock through child publication. Close either takes
+    /// the unstarted slave or sees the published child (or failed start).
+    /// Never lock the session registry while holding this gate.
     pending: Mutex<Option<PendingChild>>,
     process_id: Mutex<Option<u32>>,
     /// Direct Pi launches have no shell parent to distinguish as a foreground job.
@@ -267,11 +268,13 @@ impl TerminalBackend {
     /// that starts here draws into the size it will keep.
     pub fn start(&self, id: &str) -> Result<(), String> {
         let session = self.session(id)?;
-        let pending = {
-            let mut pending = session.pending.lock().map_err(|error| error.to_string())?;
-            pending.take()
-        };
-        let Some(PendingChild { slave, command }) = pending else {
+        // Keep close from seeing an empty slot between taking the slave and
+        // publishing the child and its process/session IDs.
+        let mut pending = session.pending.lock().map_err(|error| error.to_string())?;
+        if session.closing.load(Ordering::Acquire) {
+            return Err(format!("terminal session {id} is closing"));
+        }
+        let Some(PendingChild { slave, command }) = pending.take() else {
             return Err(format!("terminal session {id} has no child to start"));
         };
         let child = slave
@@ -295,6 +298,7 @@ impl TerminalBackend {
                 .lock()
                 .map_err(|error| error.to_string())? = session_id;
         }
+        drop(pending);
         Ok(())
     }
 
@@ -677,6 +681,16 @@ fn terminate_session_with(
     mut on_master_contention: impl FnMut(),
 ) -> Result<(), String> {
     session.closing.store(true, Ordering::Release);
+    // The reader owns a session reference. Leaving the unstarted slave in
+    // that session would keep the reader waiting for its own EOF forever.
+    let pending = session
+        .pending
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if pending.is_some() {
+        return Ok(());
+    }
     let mut process = session
         .child
         .lock()
@@ -1927,7 +1941,8 @@ mod tests {
     fn a_group_of_exited_processes_is_a_group_that_is_over() {
         let mut child = unsafe {
             std::process::Command::new("/bin/sh")
-                .args(["-c", "exit 0"])
+                .args(["-c", "read -r line; exit 0"])
+                .stdin(std::process::Stdio::piped())
                 .pre_exec(|| {
                     // setsid and nothing else: a session leader is already the leader of a group
                     // of its own, so its group id is its own pid and nothing else joins that group
@@ -1951,9 +1966,10 @@ mod tests {
         let outcome =
             |signal| signal_group_with(Some(group), Some(group), signal, |_, _| true, send);
 
-        // Alive: the group takes the signal, and the cheap group probe says it is there.
+        // Hold the shell at read until both live probes have run.
         assert_eq!(outcome(0), GroupSignal::Delivered);
         assert!(process_group_exists(group));
+        drop(child.stdin.take());
 
         // Exited and not reaped, which is what a shell killed a moment before the escalation is:
         // its group is a zombie, and what the kernel answers for one is the platform's own --
@@ -1970,7 +1986,7 @@ mod tests {
                 libc::P_PID,
                 group as libc::id_t,
                 info.as_mut_ptr(),
-                libc::WEXITED | libc::WNOWAIT,
+                libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
             )
         } != 0
             // SAFETY: `waitid` wrote the report into `info`, or wrote nothing and left the
@@ -1998,10 +2014,9 @@ mod tests {
         assert_eq!(outcome(libc::SIGKILL), GroupSignal::Delivered);
         assert!(process_group_exists(group));
 
-        // Reaped: the group is not there at all, which the probe can see and which is the same
-        // outcome for the caller.
-        drop(child.wait());
-        assert_eq!(outcome(libc::SIGKILL), GroupSignal::Gone);
+        // After reaping, the numeric group ID is no longer ours. Only probe it.
+        child.wait().unwrap();
+        assert_eq!(outcome(0), GroupSignal::Gone);
         assert!(!process_group_exists(group));
     }
 
@@ -2623,6 +2638,90 @@ mod tests {
     }
 
     use crate::workspace::TerminalProcessState;
+
+    #[test]
+    fn start_and_close_racing_release_the_pty_and_its_reader() {
+        let cwd = tempdir().unwrap();
+        let backend = TerminalBackend::default();
+        for _ in 0..8 {
+            let (reader, ended) = reader_end_sink();
+            backend
+                .open(
+                    "racing".into(),
+                    SpawnOptions {
+                        // A bounded lifetime even if the ownership invariant regresses.
+                        program: PathBuf::from("/bin/sleep"),
+                        args: vec!["10".into()],
+                        cwd: cwd.path().to_owned(),
+                        cols: 80,
+                        rows: 24,
+                        env: vec![],
+                        reader_end: Some(reader),
+                    },
+                    Box::new(|_| Ok(())),
+                )
+                .unwrap();
+            let session = backend.session("racing").unwrap();
+            let gate = std::sync::Barrier::new(2);
+            let started = thread::scope(|scope| {
+                let start = scope.spawn(|| {
+                    gate.wait();
+                    backend.start("racing")
+                });
+                gate.wait();
+                assert!(backend.close("racing").unwrap());
+                start.join().unwrap()
+            });
+            // Either operation may win. A child that won must be gone or
+            // handed to the reaper; in either case the slave must close.
+            assert_eq!(
+                ended.recv_timeout(Duration::from_secs(5)),
+                Ok(ReaderEnd::EndOfStream)
+            );
+            assert!(backend.status("racing").is_err());
+            assert!(session.pending.lock().unwrap().is_none());
+            if started.is_ok() {
+                let child = session.child.lock().unwrap();
+                assert!(child.exit_code.is_some() || child.child_released);
+            }
+        }
+    }
+
+    #[test]
+    fn closing_before_start_releases_the_reader_and_prevents_a_late_start() {
+        let cwd = tempdir().unwrap();
+        for id in ["close", "shutdown"] {
+            let backend = TerminalBackend::default();
+            let (end_sink, ends) = reader_end_sink();
+            backend
+                .open(
+                    id.into(),
+                    SpawnOptions {
+                        program: PathBuf::from("/bin/sh"),
+                        args: vec!["-c".into(), "exit 0".into()],
+                        cwd: cwd.path().to_path_buf(),
+                        cols: 80,
+                        rows: 24,
+                        env: vec![],
+                        reader_end: Some(end_sink),
+                    },
+                    Box::new(|_| Ok(())),
+                )
+                .unwrap();
+
+            if id == "shutdown" {
+                backend.shutdown();
+            } else {
+                assert!(backend.close(id).unwrap());
+            }
+            assert_eq!(
+                ends.recv_timeout(Duration::from_secs(5)),
+                Ok(ReaderEnd::EndOfStream),
+                "{id} left the unstarted PTY reader open"
+            );
+            assert!(backend.start(id).is_err(), "{id} allowed a late start");
+        }
+    }
 
     #[test]
     fn a_reader_that_reaches_the_end_of_the_pty_says_so_exactly_once() {

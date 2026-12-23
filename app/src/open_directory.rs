@@ -12,7 +12,10 @@ use gpui_kit::component::{
     input::{Input, InputState},
     Disableable, Sizable,
 };
-use gpui_kit::{div, px, AnyElement, Context, Entity, IntoElement, ParentElement, Styled};
+use gpui_kit::{
+    div, px, AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement, Styled,
+    TestSupportExt,
+};
 
 use crate::app::TerminalWindow;
 use crate::theme::Roles;
@@ -51,22 +54,24 @@ impl TerminalWindow {
             .width(px(440.))
             .title("Open directory")
             .content(move |content: DialogContent, _, _| {
-                let mut content = content
-                    .child(div().text_size(px(12.)).text_color(roles.text_muted).child(
-                        "The system picker could not open, so type the path of the directory.",
-                    ))
-                    .child(div().mt_3().text_size(px(12.)).child("Path"))
-                    .child(
-                        Input::new(&path)
-                            .small()
-                            .bg(roles.surface_base)
-                            .aria_label("Directory path")
-                            .w_full(),
-                    );
+                let mut content =
+                    content
+                        .child(div().text_size(px(12.)).text_color(roles.text_muted).child(
+                            "The folder picker couldn’t open. Enter a directory path instead.",
+                        ))
+                        .child(div().text_size(px(13.)).child("Path"))
+                        .child(
+                            Input::new(&path)
+                                .small()
+                                .bg(roles.surface_base)
+                                .aria_label("Directory path")
+                                .w_full(),
+                        );
                 if let Some(error) = error.clone() {
                     content = content.child(
                         div()
-                            .mt_2()
+                            .id("open-directory-error")
+                            .test_support()
                             .text_size(px(12.))
                             .text_color(roles.status.danger_text)
                             .child(error),

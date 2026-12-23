@@ -15,7 +15,7 @@ use crate::navigation::{checkout_title, foreground_program, session_title, Foreg
 use crate::sidebar::{pi_badge, session_glyph};
 use crate::terminal::{PiTaskState, SessionStatus, ShellState};
 use crate::theme::{
-    compact::{CONTROL_RADIUS, HEADER_HEIGHT, ICON, INSET, ROW_TEXT_PX},
+    compact::{CONTROL_RADIUS, ICON, INSET, ROW_TEXT_PX},
     Roles,
 };
 use crate::tooltip::RestingTooltip;
@@ -354,31 +354,12 @@ impl Render for Picker {
                     .child(MESSAGE)
             })
             .footer(|state, _, cx| {
-                let roles = Roles::of(cx);
-                let has_results = state.matched_count() > 0;
-                div()
-                    .id("session-search-footer")
-                    .test_support()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(px(HEADER_HEIGHT))
-                    .border_t_1()
-                    .border_color(roles.border)
-                    .px_3()
-                    .gap_4()
-                    .text_xs()
-                    .text_color(roles.text_muted)
-                    .when(has_results, |footer| footer.child("↑ ↓  Navigate"))
-                    .child("Esc  Cancel")
-                    .when(has_results, |footer| {
-                        footer.child(
-                            div()
-                                .ml_auto()
-                                .text_color(roles.text)
-                                .child("Enter  Switch session"),
-                        )
-                    })
+                super::picker_footer(
+                    "session-search-footer",
+                    "Switch session",
+                    state.matched_count() > 0,
+                    cx,
+                )
             })
             .on_query(move |_, _, cx| {
                 let _ = search.update(cx, |picker, cx| {

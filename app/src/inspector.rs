@@ -35,6 +35,9 @@ use crate::{
 const TREE_STEP: f32 = 14.;
 const FOLD_SLOT: f32 = 16.;
 const TREE_GAP: f32 = 7.;
+const COMPACT_TREE_GAP: f32 = 3.;
+const COUNT_GAP: f32 = 4.;
+const COUNT_SIZE: f32 = 11.;
 
 fn tree_inset(depth: usize) -> f32 {
     INSET + depth as f32 * TREE_STEP
@@ -111,19 +114,20 @@ fn row_width(
     window: &gpui_kit::Window,
     depth: usize,
     name: &str,
-    status: &str,
-    additions: Option<u64>,
-    deletions: Option<u64>,
+    status: FileStatus,
+    gap: f32,
 ) -> f32 {
-    let mut width = tree_inset(depth) + FOLD_SLOT + ICON + 2. * TREE_GAP;
+    let mut width = tree_inset(depth) + FOLD_SLOT + ICON + 2. * gap;
     width += measured_width(widths, window, name, ROW_TEXT_PX);
-    if !status.is_empty() {
-        width += TREE_GAP + measured_width(widths, window, status, STATUS_TEXT_PX);
+    if !status.marker.is_empty() {
+        width += gap + measured_width(widths, window, status.marker, STATUS_TEXT_PX);
     }
-    for (sign, count) in [('+', additions), ('-', deletions)] {
-        if let Some(count) = count {
+    let mut spacing = gap;
+    for (sign, count) in [("+", status.additions), ("−", status.deletions)] {
+        if let Some(count) = count.filter(|n| *n != 0) {
             width +=
-                TREE_GAP + measured_width(widths, window, &format!("{sign}{count}"), ROW_TEXT_PX);
+                spacing + measured_width(widths, window, &format!("{sign}{count}"), COUNT_SIZE);
+            spacing = COUNT_GAP;
         }
     }
     width + INSET
@@ -349,7 +353,7 @@ pub(crate) fn status_chip(key: &str, marker: &str, roles: Roles) -> impl IntoEle
         .child(marker.to_owned())
 }
 
-/// The `+n` and `−n` a row ends with, at the row's own size.
+/// Signed counts use the same secondary size as Changes.
 fn count_chips(
     key: &str,
     (added, removed): (Option<u64>, Option<u64>),
@@ -360,7 +364,7 @@ fn count_chips(
             .id(format!("row-{key}-{kind}"))
             .test_support()
             .flex_shrink_0()
-            .text_size(px(ROW_TEXT_PX))
+            .text_size(px(COUNT_SIZE))
             .text_color(ink)
             .child(text)
     };
@@ -368,7 +372,7 @@ fn count_chips(
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(7.))
+        .gap(px(COUNT_GAP))
         .when_some(added.filter(|n| *n != 0), |tail, n| {
             tail.child(count("add", format!("+{n}"), roles.status.success))
         })
@@ -389,9 +393,17 @@ fn change_path(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("/", path))
 }
 
-// Keep Git's order. Only duplicate names need an inline directory, starting
-// after the shared ancestors so the distinguishing part survives truncation.
-fn change_rows(files: &[muster_core::navigation::ChangedFile]) -> Vec<ChangeRow> {
+// Keep Git's order. A short stack shows the directory inside every row.
+// With headings, duplicate names need only the part after the common prefix.
+fn change_rows(files: &[muster_core::navigation::ChangedFile], inline: bool) -> Vec<ChangeRow> {
+    if inline {
+        return (0..files.len())
+            .map(|index| ChangeRow::File {
+                index,
+                context: Some(0),
+            })
+            .collect();
+    }
     let mut names = HashMap::<&str, (&str, bool)>::with_capacity(files.len());
     for file in files {
         let (directory, name) = change_path(&file.path);
@@ -755,6 +767,7 @@ fn sticky_row(
     ancestor: &Ancestor,
     checkout: &str,
     width: gpui_kit::Pixels,
+    gap: f32,
     weak: gpui_kit::WeakEntity<TerminalWindow>,
     roles: Roles,
 ) -> AnyElement {
@@ -771,7 +784,7 @@ fn sticky_row(
             .flex()
             .items_center()
             .min_w(width)
-            .gap(px(TREE_GAP))
+            .gap(px(gap))
             .h(px(ROW_HEIGHT))
             .pl(indent)
             .pr(px(INSET))
@@ -1039,17 +1052,14 @@ fn flatten<'a>(
 
 /// Everything a render of the tree works out before it builds a row.
 ///
-/// What Git did to each row, every visible row of the checkout's tree, and how
-/// wide the widest of them wants to be. The width is the widest row in the whole
-/// tree and not the widest row on screen: Legacy's rows are `max-content` and the
-/// tree scrolls sideways, so a name is readable rather than shortened to fit a
-/// panel that can be resized anyway — which is the only reason a deep tree loses
-/// its tail today. A tree measured by what happens to be on screen grows as it is
-/// scrolled, which moves the geometry while somebody is dragging the scrollbar
-/// that is meant to be the tree's.
+/// The widest row, even off screen, sets the scrollbar's extent. Each
+/// visible row keeps its own intrinsic width so a long sibling never pushes
+/// the Git totals for a short name off the right edge.
 pub(crate) struct PreparedTree<'a> {
     pub(crate) rows: Vec<TreeRow<'a>>,
     pub(crate) widest: f32,
+    gap: f32,
+    row_widths: Vec<f32>,
     /// What Git did to each path of this checkout, which every row reads as it is
     /// built rather than by scanning every changed file once per row.
     pub(crate) statuses: Option<&'a StatusIndex>,
@@ -1070,40 +1080,37 @@ pub(crate) fn prepare_tree<'a>(
     source: &TreeSource<'a>,
     widths: &mut WidthCache,
     window: &gpui_kit::Window,
+    panel_width: f32,
 ) -> PreparedTree<'a> {
     let mut rows = Vec::new();
     let root = (source.checkout.to_owned(), String::new());
     flatten(source, &root, 0, Rc::new([]), &mut rows);
-    // No floor at the panel's width: a row shorter than the panel is stretched to
-    // it by the layout, so a tree that fits scrolls nowhere without this having to
-    // know how wide the panel is inside its border.
-    let widest = rows
+    // The same gap drives the width calculation, ordinary rows and pinned folders.
+    let gap = if panel_width < 260. {
+        COMPACT_TREE_GAP
+    } else {
+        TREE_GAP
+    };
+    let row_widths = rows
         .iter()
-        .map(|row| match row {
-            TreeRow::Entry { entry, depth, .. } => {
-                let FileStatus {
-                    marker,
-                    additions,
-                    deletions,
-                } = status_of(source.statuses, &entry.path);
-                row_width(
-                    widths,
-                    window,
+        .map(|row| {
+            let (depth, name, status) = match row {
+                TreeRow::Entry { entry, depth, .. } => (
                     *depth,
-                    &entry.name,
-                    marker,
-                    additions,
-                    deletions,
-                )
-            }
-            TreeRow::Note { message, depth, .. } => {
-                row_width(widths, window, *depth, message, "", None, None)
-            }
+                    entry.name.as_str(),
+                    status_of(source.statuses, &entry.path),
+                ),
+                TreeRow::Note { message, depth, .. } => (*depth, *message, FileStatus::default()),
+            };
+            row_width(widths, window, depth, name, status, gap)
         })
-        .fold(0., f32::max);
+        .collect::<Vec<_>>();
+    let widest = row_widths.iter().copied().fold(0., f32::max);
     PreparedTree {
         rows,
+        gap,
         widest,
+        row_widths,
         statuses: source.statuses,
     }
 }
@@ -1253,16 +1260,7 @@ impl TerminalWindow {
             }
             return;
         }
-        let Some(checkout) = self.navigation.checkout(id).cloned() else {
-            return;
-        };
-        let Some(repo) = self
-            .navigation
-            .repos
-            .iter()
-            .find(|repo| repo.checkouts.iter().any(|c| c.id == id))
-            .cloned()
-        else {
+        let Some((repo, checkout)) = self.navigation.checkout_snapshot(id) else {
             return;
         };
         if repo.kind != RepoKind::Git {
@@ -1478,16 +1476,7 @@ impl TerminalWindow {
         {
             return;
         }
-        let Some(checkout) = self.navigation.checkout(id).cloned() else {
-            return;
-        };
-        let Some(repo) = self
-            .navigation
-            .repos
-            .iter()
-            .find(|repo| repo.checkouts.iter().any(|c| c.id == id))
-            .cloned()
-        else {
+        let Some((repo, checkout)) = self.navigation.checkout_snapshot(id) else {
             return;
         };
         let token = self.files_panel.next_file_request;
@@ -1587,22 +1576,7 @@ impl TerminalWindow {
         roles: Roles,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
-        let width = match layout {
-            PanelLayout::Side => self
-                .frame
-                .resize
-                .read(cx)
-                .sizes()
-                .get(2)
-                .map_or(self.navigation.panel_width, |width| width.as_f32()),
-            PanelLayout::Below => self
-                .frame
-                .merged_resize
-                .read(cx)
-                .sizes()
-                .first()
-                .map_or(self.navigation.sidebar_width, |width| width.as_f32()),
-        };
+        let width = self.inspector_width(cx);
         let mut tabs = div()
             .flex()
             .flex_1()
@@ -1802,7 +1776,10 @@ impl TerminalWindow {
         roles: Roles,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let rows = change_rows(&status.files);
+        // In a short split a separate heading would take the only visible
+        // row. Keep the directory beside each filename instead.
+        let inline = self.short_inspector(cx);
+        let rows = change_rows(&status.files, inline);
         let id = checkout_id.to_owned();
         let weak = cx.weak_entity();
         // Keep only indices for offscreen files. Like the review list, borrow
@@ -1864,11 +1841,15 @@ impl TerminalWindow {
         .w_full();
         div()
             .flex_1()
-            .min_h(px(ROW_HEIGHT + 8.))
+            .min_h(px(if inline {
+                ROW_HEIGHT
+            } else {
+                2. * ROW_HEIGHT + 8.
+            }))
             .flex()
             .flex_col()
             .on_scroll(|_, _, cx| cx.stop_propagation())
-            .py(px(4.))
+            .when(!inline, |list| list.py(px(4.)))
             .child(list)
             .into_any_element()
     }
@@ -2100,6 +2081,7 @@ impl TerminalWindow {
         let summary = crate::diff::review_note_summary(saved, included);
         let open = self.inspector_review_is_open(checkout_id);
         let collapsed = self.files_panel.review_notes_collapsed;
+        let compact = self.short_inspector(cx);
         let header = Button::new("changes-review-toggle")
             .ghost()
             .xsmall()
@@ -2113,7 +2095,7 @@ impl TerminalWindow {
             .max_w_full()
             .aria_expanded(!collapsed)
             .accessibility_label(format!("Review notes: {summary}"))
-            .label("Review notes")
+            .label(if compact { "Notes" } else { "Review notes" })
             .resting_tooltip(if collapsed {
                 "Show review notes"
             } else {
@@ -2121,16 +2103,17 @@ impl TerminalWindow {
             })
             .on_click(cx.listener(move |app, _, _, cx| {
                 app.files_panel.review_notes_collapsed = !app.files_panel.review_notes_collapsed;
-                if !app.files_panel.review_notes_collapsed && !open {
-                    // With no output footer, scrolling to the end reveals the
-                    // first note even at the minimum split.
+                if app.files_panel.review_notes_collapsed {
+                    app.frame.changes_scroll.set_offset(point(px(0.), px(0.)));
+                } else {
+                    // Bring the expanded notes into view even at minimum height.
                     app.frame.changes_scroll.scroll_to_bottom();
                 }
                 cx.notify();
             }));
-        // Both header lines plus a full note fit below the tabs at 120px.
-        const TOGGLE_HEIGHT: f32 = 20.;
+        const TOGGLE_HEIGHT: f32 = 22.;
         const SUMMARY_HEIGHT: f32 = 16.;
+        let summary_height = if compact { 0. } else { SUMMARY_HEIGHT };
         let min_list_height = if collapsed {
             0.
         } else {
@@ -2142,7 +2125,7 @@ impl TerminalWindow {
             .flex()
             .flex_col()
             .max_h(gpui_kit::relative(0.45))
-            .min_h(px(1. + TOGGLE_HEIGHT + SUMMARY_HEIGHT + min_list_height))
+            .min_h(px(1. + TOGGLE_HEIGHT + summary_height + min_list_height))
             .child(
                 div()
                     .flex_none()
@@ -2152,6 +2135,20 @@ impl TerminalWindow {
                     .px_1()
                     .h(px(TOGGLE_HEIGHT))
                     .child(header)
+                    .when(compact, |row| {
+                        row.child(
+                            div()
+                                .id("changes-compact-summary")
+                                .test_support()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(roles.text_muted)
+                                .child(summary.clone())
+                                .resting_tooltip(summary.clone()),
+                        )
+                    })
                     .when(!open, |row| {
                         let checkout = checkout_id.to_owned();
                         row.child(
@@ -2178,17 +2175,19 @@ impl TerminalWindow {
                         )
                     }),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .px(px(INSET))
-                    .h(px(SUMMARY_HEIGHT))
-                    .line_height(px(SUMMARY_HEIGHT))
-                    .truncate()
-                    .text_xs()
-                    .text_color(roles.text_muted)
-                    .child(summary),
-            );
+            .when(!compact, |section| {
+                section.child(
+                    div()
+                        .flex_none()
+                        .h(px(SUMMARY_HEIGHT))
+                        .px(px(INSET))
+                        .line_height(px(SUMMARY_HEIGHT))
+                        .truncate()
+                        .text_xs()
+                        .text_color(roles.text_muted)
+                        .child(summary),
+                )
+            });
         if !collapsed {
             let checkout = checkout_id.to_owned();
             let view = cx.weak_entity();
@@ -2308,13 +2307,13 @@ impl TerminalWindow {
     fn entry_row_element(
         &self,
         prepared: &PreparedTree<'_>,
-        row: (&muster_core::files::FileEntry, usize),
+        row: (&muster_core::files::FileEntry, usize, f32),
         selected_path: Option<&str>,
         owner: Rc<(Repo, Checkout)>,
         weak: gpui_kit::WeakEntity<TerminalWindow>,
         roles: Roles,
     ) -> AnyElement {
-        let (entry, depth) = row;
+        let (entry, depth, natural_width) = row;
         let checkout = &owner.1;
         let path = entry.path.clone();
         let directory = entry.directory;
@@ -2338,9 +2337,9 @@ impl TerminalWindow {
                 .flex()
                 .items_center()
                 .relative()
-                .min_w(px(prepared.widest))
+                .min_w(px(natural_width))
                 .h(px(ROW_HEIGHT))
-                .gap(px(TREE_GAP))
+                .gap(px(prepared.gap))
                 .pl(px(tree_inset(depth)))
                 .pr(px(INSET))
                 // The fold's slot, held at its width on a file so
@@ -2390,7 +2389,9 @@ impl TerminalWindow {
                 .when(!marker.is_empty(), |row| {
                     row.child(status_chip(&path, marker, roles))
                 })
-                .child(count_chips(&path, (added, removed), roles))
+                .when(added.unwrap_or(0) > 0 || removed.unwrap_or(0) > 0, |row| {
+                    row.child(count_chips(&path, (added, removed), roles))
+                })
                 .child(row_control(
                     format!("file-control:{path}"),
                     path.clone(),
@@ -2463,13 +2464,13 @@ impl TerminalWindow {
     fn tree_row_element(
         &self,
         prepared: &PreparedTree<'_>,
-        row: &TreeRow<'_>,
+        index: usize,
         selected: Option<&str>,
         owner: &Rc<(Repo, Checkout)>,
         weak: gpui_kit::WeakEntity<TerminalWindow>,
         roles: Roles,
     ) -> AnyElement {
-        match row {
+        match &prepared.rows[index] {
             TreeRow::Note {
                 path,
                 message,
@@ -2486,7 +2487,7 @@ impl TerminalWindow {
             ),
             TreeRow::Entry { entry, depth, .. } => self.entry_row_element(
                 prepared,
-                (entry, *depth),
+                (entry, *depth, prepared.row_widths[index]),
                 selected,
                 owner.clone(),
                 weak,
@@ -2518,16 +2519,11 @@ impl TerminalWindow {
             .flex_col()
             .overflow_scroll()
             .track_scroll(scroll)
-            .child(div().flex_none().h(px(above)))
+            // Even when the widest row is off screen the list must retain
+            // its entire horizontal extent. Only the spacer needs that width.
+            .child(div().flex_none().w(px(prepared.widest)).h(px(above)))
             .children(drawn.map(|index| {
-                self.tree_row_element(
-                    prepared,
-                    &prepared.rows[index],
-                    selected,
-                    owner,
-                    weak.clone(),
-                    roles,
-                )
+                self.tree_row_element(prepared, index, selected, owner, weak.clone(), roles)
             }))
             .child(div().flex_none().h(px(below)))
     }
@@ -2537,7 +2533,7 @@ impl TerminalWindow {
         list: gpui_kit::Stateful<gpui_kit::Div>,
         stacked: &[Ancestor],
         checkout_id: &str,
-        content_width: f32,
+        prepared: &PreparedTree<'_>,
         weak: gpui_kit::WeakEntity<TerminalWindow>,
         roles: Roles,
     ) -> gpui_kit::Div {
@@ -2547,7 +2543,8 @@ impl TerminalWindow {
                 sticky_row(
                     ancestor,
                     checkout_id,
-                    px(content_width),
+                    px(prepared.widest),
+                    prepared.gap,
                     weak.clone(),
                     roles,
                 )
@@ -2684,29 +2681,15 @@ impl TerminalWindow {
         &mut self,
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         let roles = Roles::of(cx);
-        let Some(id) = self.navigation.active_checkout.as_deref() else {
-            return div().into_any_element();
-        };
-        let Some(checkout) = self.navigation.checkout(id).cloned() else {
-            return div().into_any_element();
-        };
-        let Some(repo) = self
-            .navigation
-            .repos
-            .iter()
-            .find(|repo| repo.checkouts.iter().any(|c| c.id == id))
-            .cloned()
-        else {
-            return div().into_any_element();
-        };
+        let id = self.navigation.active_checkout.as_deref()?;
+        let (repo, checkout) = self.navigation.checkout_snapshot(id)?;
         if checkout.is_missing || self.navigation.archived.contains(id) {
-            return div().into_any_element();
+            return None;
         }
         let checkout_id = id.to_owned();
-        // The panel's width is its slot's, not the width a drag last ended on:
-        // the group rescales its slots when the window resizes, and a panel that
+        // The group rescales its slots when the window resizes. A panel that
         // kept the remembered width would leave the rest of the slot unpainted.
         let mut panel = div()
             .id("inspector-panel")
@@ -2731,9 +2714,11 @@ impl TerminalWindow {
             self.files_panel.inspector_tab == InspectorTab::Files || repo.kind != RepoKind::Git;
         panel = panel.child(self.files_tabs(&checkout_id, &repo, files_tab, layout, roles, cx));
         if !files_tab {
-            return panel
-                .child(self.changes_body(&checkout_id, &repo, roles, cx))
-                .into_any_element();
+            return Some(
+                panel
+                    .child(self.changes_body(&checkout_id, &repo, roles, cx))
+                    .into_any_element(),
+            );
         }
 
         if !self
@@ -2761,6 +2746,7 @@ impl TerminalWindow {
         {
             self.request_git_status(&checkout_id, cx);
         }
+        let panel_width = self.inspector_width(cx);
         let prepared = prepare_tree(
             &TreeSource {
                 checkout: &checkout_id,
@@ -2772,6 +2758,7 @@ impl TerminalWindow {
             },
             &mut self.files_panel.measured_widths,
             window,
+            panel_width,
         );
         let weak = cx.weak_entity();
         let scroll = self.frame.files_scroll.clone();
@@ -2792,8 +2779,7 @@ impl TerminalWindow {
         } else {
             Vec::new()
         };
-        // One snapshot per render, not a deep clone of every session and
-        // branch for each file's click handler.
+        // One shared checkout snapshot per render, not a clone per file.
         let owner = Rc::new((repo, checkout));
         let list = self.files_tree_list(&prepared, top_row, &owner, weak.clone(), &scroll, roles);
         let root = (checkout_id.clone(), String::new());
@@ -2805,7 +2791,7 @@ impl TerminalWindow {
             list,
             &stacked,
             &checkout_id,
-            prepared.widest,
+            &prepared,
             weak,
             roles,
         ));
@@ -2817,7 +2803,7 @@ impl TerminalWindow {
             roles,
             cx,
         ));
-        panel.child(body).into_any_element()
+        Some(panel.child(body).into_any_element())
     }
 }
 
@@ -2889,7 +2875,7 @@ mod tests {
             "README.md",
         ]
         .map(changed_file);
-        let rows = change_rows(&files);
+        let rows = change_rows(&files, false);
         let labels: Vec<_> = rows
             .iter()
             .map(|row| match *row {
@@ -2915,6 +2901,21 @@ mod tests {
                 ("README.md", None),
             ]
         );
+    }
+
+    #[test]
+    fn short_changes_lists_keep_each_path_in_git_order_without_heading_rows() {
+        let files = ["src/a.rs", "a.rs", "tests/a.rs", "b.rs"].map(changed_file);
+        let rows = change_rows(&files, true);
+        assert_eq!(rows.len(), files.len());
+        for (expected, row) in rows.into_iter().enumerate() {
+            let ChangeRow::File { index, context } = row else {
+                panic!("heading instead of file")
+            };
+            assert_eq!(index, expected);
+            let directory = change_path(&files[index].path).0;
+            assert_eq!(context.map(|start| &directory[start..]), Some(directory));
+        }
     }
 
     #[test]

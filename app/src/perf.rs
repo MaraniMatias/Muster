@@ -182,6 +182,43 @@ fn perf_terminal_redraw(cx: &mut TestAppContext) {
     }
 }
 
+/// A quiet backend is not a redraw loop. Run this probe on its own to
+/// measure host CPU/RSS without the other benchmarks sharing the process.
+#[test]
+#[ignore = "wall-clock idle observation; run separately with --ignored"]
+fn perf_quiet_terminal_workers() {
+    const SESSIONS: usize = 6;
+    let mut sessions = Vec::with_capacity(SESSIONS);
+    for _ in 0..SESSIONS {
+        let session = script_session("printf '\\033]2;perf-ready\\007'; exec /bin/cat", (100, 30));
+        wait_for_output(&session);
+        let wake = session.take_wake().expect("test owns the only observer");
+        sessions.push((session, wake));
+    }
+
+    // Exclude startup polls and the first title from the quiet interval.
+    std::thread::sleep(Duration::from_secs(1));
+    let counters = || {
+        sessions
+            .iter()
+            .map(|(session, _)| (session.output_chunks(), session.coalesced_wakes()))
+            .collect::<Vec<_>>()
+    };
+    for (_, wake) in &sessions {
+        wake.take();
+    }
+    let before = counters();
+    let start = Instant::now();
+    std::thread::sleep(Duration::from_secs(10));
+    let elapsed = start.elapsed();
+    let after = counters();
+    let woken = sessions.iter().filter(|(_, wake)| wake.take()).count();
+    eprintln!("quiet terminals={SESSIONS}, elapsed={elapsed:?}, pending wakes={woken}, before={before:?}, after={after:?}");
+    for (session, _) in sessions {
+        assert!(session.close().wait().expect("close completes").closed);
+    }
+}
+
 /// What an idle session costs, which is what a hidden window wakes up for.
 #[gpui_kit::test]
 #[ignore = "a measurement, not a test; run it with --ignored --nocapture"]
@@ -372,7 +409,7 @@ fn perf_files_tree_preparation(cx: &mut TestAppContext) {
             };
             // The first preparation measures every name in the tree, which is a
             // cost of the first frame and not of the frames after it.
-            let prepared = prepare_tree(&source, &mut widths, window);
+            let prepared = prepare_tree(&source, &mut widths, window, 280.);
             assert_eq!(
                 prepared.rows.len(),
                 fixture.rows,
@@ -385,7 +422,7 @@ fn perf_files_tree_preparation(cx: &mut TestAppContext) {
             );
             let mut widest = 0.;
             let prepared = measure("tree preparation (warm widths)", || {
-                widest = prepare_tree(&source, &mut widths, window).widest;
+                widest = prepare_tree(&source, &mut widths, window, 280.).widest;
             });
             assert!(widest > 0., "the tree is measured, not skipped");
             report(

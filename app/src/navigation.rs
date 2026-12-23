@@ -73,6 +73,15 @@ impl Navigation {
             .find(|item| item.id == id)
     }
 
+    /// Keep file reads, document saves and Git requests paired with
+    /// their owning repo, even if the active worktree changes later.
+    pub(crate) fn checkout_snapshot(&self, id: &str) -> Option<(Repo, Checkout)> {
+        self.repos.iter().find_map(|repo| {
+            let checkout = repo.checkouts.iter().find(|checkout| checkout.id == id)?;
+            Some((repo.clone(), checkout.clone()))
+        })
+    }
+
     pub fn session(&self, id: &str) -> Option<&Session> {
         self.repos
             .iter()

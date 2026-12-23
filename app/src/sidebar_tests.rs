@@ -1342,6 +1342,44 @@ fn a_change_set_is_a_diff_row(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn terminal_marker_inverts_the_drop_slot_and_rejects_stale_positions(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    fixture.view.update(cx, |app, _| {
+        let mut checkout = app.navigation.checkout(&fixture.checkout).unwrap().clone();
+        let mut third = checkout.sessions[0].clone();
+        third.id = "third".into();
+        checkout.sessions.push(third);
+        let mut drag = SidebarDrag {
+            kind: SidebarDragKind::Terminal {
+                session_id: checkout.sessions[1].id.clone(),
+                source_checkout: checkout.id.clone(),
+            },
+            origin: (0., 0.),
+            position: (0., 0.),
+            started: true,
+            target: None,
+        };
+        for (index, expected) in [(0, Some((0, 0))), (1, None), (2, Some((3, 2))), (3, None)] {
+            drag.target = Some(SidebarDropTarget::Terminal {
+                checkout_id: checkout.id.clone(),
+                index,
+            });
+            assert_eq!(drag.terminal_marker(&checkout), expected);
+        }
+        drag.target = Some(SidebarDropTarget::Terminal {
+            checkout_id: checkout.id.clone(),
+            index: 0,
+        });
+        drag.started = false;
+        assert!(drag.terminal_marker(&checkout).is_none());
+        drag.started = true;
+        checkout.sessions.remove(1);
+        assert!(drag.terminal_marker(&checkout).is_none());
+    });
+    dispose(&fixture, cx);
+}
+
+#[gpui_kit::test]
 fn insertion_row_does_not_change_a_stationary_drag_target(cx: &mut TestAppContext) {
     let fixture = open(cx);
     let first = &fixture.sessions[0];
@@ -1359,6 +1397,14 @@ fn insertion_row_does_not_change_a_stationary_drag_target(cx: &mut TestAppContex
         for _ in 0..3 {
             pointer_move(window, to, Some(MouseButton::Left), cx);
             window.render_frame(cx);
+            assert!(
+                window
+                    .find(format!("select-session-{first}"))
+                    .bounds()
+                    .top()
+                    > to.y,
+                "the insertion row must occupy the space above the first session"
+            );
             fixture.view.read_with(cx, |app, _| {
                 assert_eq!(
                     app.interaction
@@ -2111,7 +2157,7 @@ pub(super) fn pointer_move(
     window.render_frame(cx);
 }
 
-fn pointer_down(window: &mut Window, position: Point<Pixels>, cx: &mut App) {
+pub(super) fn pointer_down(window: &mut Window, position: Point<Pixels>, cx: &mut App) {
     window.dispatch_event(
         MouseDownEvent {
             button: MouseButton::Left,
@@ -2126,7 +2172,7 @@ fn pointer_down(window: &mut Window, position: Point<Pixels>, cx: &mut App) {
     window.render_frame(cx);
 }
 
-fn pointer_up(window: &mut Window, position: Point<Pixels>, cx: &mut App) {
+pub(super) fn pointer_up(window: &mut Window, position: Point<Pixels>, cx: &mut App) {
     window.dispatch_event(
         MouseUpEvent {
             button: MouseButton::Left,

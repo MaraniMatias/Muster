@@ -1160,10 +1160,21 @@ fn grammar_menu(
                 .id("document-grammar-list")
                 .flex()
                 .flex_col()
-                .max_h(px(240.))
+                .max_h(px(8. * GRAMMAR_ROW_PX))
                 .overflow_y_scroll()
                 .track_scroll(scroll)
                 .px_1()
+                .when(matched.is_empty(), |list| {
+                    list.child(
+                        div()
+                            .id("document-grammar-empty")
+                            .test_support()
+                            .p_2()
+                            .text_size(px(13.))
+                            .text_color(roles.text_muted)
+                            .child("No matching languages."),
+                    )
+                })
                 .children(rows)
                 .test_support(),
         )
@@ -1429,13 +1440,7 @@ impl TerminalWindow {
     /// document that could be read through one checkout and written through another
     /// would be a file nobody can reason about.
     pub(crate) fn document_source(&self, checkout: &str) -> Option<(Repo, Checkout)> {
-        let repo = self
-            .navigation
-            .repos
-            .iter()
-            .find(|repo| repo.checkouts.iter().any(|one| one.id == checkout))?
-            .clone();
-        Some((repo, self.navigation.checkout(checkout)?.clone()))
+        self.navigation.checkout_snapshot(checkout)
     }
 
     /// Keep one destination until Save / Discard / Cancel resolves. The
@@ -1564,110 +1569,71 @@ impl TerminalWindow {
                     return;
                 };
                 document.saving = false;
-                let mut transition = None;
-                let mut reconsider_transition = false;
-                let mut refresh_git_status = false;
-                let refusal;
-                match result {
-                    Ok(()) => {
-                        let current = document.state.read(cx).text().to_string();
-                        document.loaded = content.clone();
-                        document.durability_uncertain = false;
-                        document.dirty = current != content;
-                        let saved_cleanly = !document.dirty;
-                        refusal = document.dirty.then(|| {
-                            "The document changed while saving; the newer edits remain unsaved."
-                                .to_owned()
-                        });
-                        // The reading is a parse of the text as saved, and the
-                        // saved text is the only one it can be right about.
-                        // The drawing it replaced gave up its picture and the
-                        // one that replaces it takes its own.
-                        let replaced = document.replace_reading(&path, &content, cx);
-                        admit_reading_picture(
-                            &mut app.document_pane.document_assets,
-                            replaced.as_ref(),
-                            document.reading.as_ref(),
-                            cx,
-                        );
-                        // What was loaded is what the pane draws, so a document
-                        // reopened from here is the one that was saved.
-                        if let Some(preview) = app
-                            .document_pane
-                            .open_document
-                            .as_mut()
-                            .filter(|(id, preview)| *id == checkout_id && preview.path() == path)
-                            .and_then(|(_, preview)| preview.text_mut())
-                        {
-                            *preview = content;
-                        }
-                        // The file is not what it was: what the Changes view will
-                        // show about it has to be asked again.
-                        app.files_panel
-                            .git_diff
-                            .remove(&(checkout_id.clone(), path.clone()));
-                        app.files_panel
-                            .git_diff_request
-                            .remove(&(checkout_id.clone(), path.clone()));
-                        app.request_git_status(&checkout_id, cx);
-                        if saved_cleanly {
-                            transition = app.document_pane.pending_document_transition.take();
-                        } else {
-                            reconsider_transition =
-                                app.document_pane.pending_document_transition.is_some();
-                        }
-                        cx.notify();
-                    }
+                let durability_error = match result {
+                    Ok(()) => None,
                     Err(muster_core::files::WritePreviewError::PublishedButNotDurable(error)) => {
-                        // The rename is visible, but durability was not confirmed. Treat
-                        // those bytes as the new baseline so Retry cannot overwrite a
-                        // newer external edit using the stale pre-save expectation.
-                        document.loaded = content.clone();
-                        document.durability_uncertain = true;
-                        document.dirty = *document.state.read(cx).text() != content.as_str();
-                        let replaced = document.replace_reading(&path, &content, cx);
-                        admit_reading_picture(
-                            &mut app.document_pane.document_assets,
-                            replaced.as_ref(),
-                            document.reading.as_ref(),
-                            cx,
-                        );
-                        if let Some(preview) = app
-                            .document_pane
-                            .open_document
-                            .as_mut()
-                            .filter(|(id, preview)| *id == checkout_id && preview.path() == path)
-                            .and_then(|(_, preview)| preview.text_mut())
-                        {
-                            *preview = content.clone();
-                        }
-                        app.files_panel
-                            .git_diff
-                            .remove(&(checkout_id.clone(), path.clone()));
-                        app.files_panel
-                            .git_diff_request
-                            .remove(&(checkout_id.clone(), path.clone()));
-                        refresh_git_status = true;
-                        refusal = Some(format!(
-                            "Save is visible but may not survive a system failure: {error}"
-                        ));
-                        cx.notify();
+                        Some(error)
                     }
                     Err(muster_core::files::WritePreviewError::BeforePublication(error)) => {
-                        refusal = Some(error);
                         cx.notify();
+                        app.push_error(error, cx);
+                        return;
                     }
+                };
+
+                // Even if the directory sync failed, the rename is visible. Retry must
+                // compare against the published bytes, not the pre-save baseline.
+                document.loaded = content.clone();
+                document.durability_uncertain = durability_error.is_some();
+                document.dirty = *document.state.read(cx).text() != content.as_str();
+                let dirty = document.dirty;
+                let replaced = document.replace_reading(&path, &content, cx);
+                admit_reading_picture(
+                    &mut app.document_pane.document_assets,
+                    replaced.as_ref(),
+                    document.reading.as_ref(),
+                    cx,
+                );
+                if let Some(preview) = app
+                    .document_pane
+                    .open_document
+                    .as_mut()
+                    .filter(|(id, preview)| *id == checkout_id && preview.path() == path)
+                    .and_then(|(_, preview)| preview.text_mut())
+                {
+                    *preview = content;
                 }
-                if let Some(message) = refusal {
-                    app.push_error(message, cx);
-                }
-                if refresh_git_status {
+                let key = (checkout_id.clone(), path);
+                app.files_panel.git_diff.remove(&key);
+                app.files_panel.git_diff_request.remove(&key);
+
+                if let Some(error) = durability_error {
+                    cx.notify();
+                    app.push_error(
+                        format!("Save is visible but may not survive a system failure: {error}"),
+                        cx,
+                    );
                     app.request_git_status(&checkout_id, cx);
+                    return;
                 }
-                if let Some(transition) = transition {
-                    transition(app, window, cx);
-                } else if reconsider_transition {
-                    app.continue_document_transition(window, cx);
+                app.request_git_status(&checkout_id, cx);
+                if dirty {
+                    let reconsider_transition =
+                        app.document_pane.pending_document_transition.is_some();
+                    cx.notify();
+                    app.push_error(
+                        "The document changed while saving; the newer edits remain unsaved.",
+                        cx,
+                    );
+                    if reconsider_transition {
+                        app.continue_document_transition(window, cx);
+                    }
+                } else {
+                    let transition = app.document_pane.pending_document_transition.take();
+                    cx.notify();
+                    if let Some(transition) = transition {
+                        transition(app, window, cx);
+                    }
                 }
             });
         })
@@ -2524,7 +2490,11 @@ impl TerminalWindow {
             let query = window.use_keyed_state(
                 format!("document-grammar-query-{grammar_key}"),
                 cx,
-                InputState::new,
+                |window, cx| {
+                    let mut input = InputState::new(window, cx);
+                    input.set_placeholder("Search languages…", window, cx);
+                    input
+                },
             );
             let scroll = window.use_keyed_state(
                 format!("document-grammar-scroll-{grammar_key}"),
@@ -2696,6 +2666,7 @@ impl TerminalWindow {
                                         .min_w_0()
                                         .max_w(gpui_kit::relative(0.3))
                                         .truncate()
+                                        .text_ellipsis_start()
                                         .text_color(roles.text_muted)
                                         .child(directory.to_owned()),
                                 )
@@ -2707,6 +2678,7 @@ impl TerminalWindow {
                                     .test_support()
                                     .min_w_0()
                                     .truncate()
+                                    .text_ellipsis_middle()
                                     .text_color(roles.text)
                                     .child(name.to_owned()),
                             ),

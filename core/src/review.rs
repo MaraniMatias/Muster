@@ -246,48 +246,69 @@ pub fn check_review_note(note: &ReviewNote) -> Result<(), String> {
     Ok(())
 }
 
+/// A unified patch row. Context is displayed once but has two source numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReviewRow<'a> {
+    pub hunk: usize,
+    pub old: Option<usize>,
+    pub new: Option<usize>,
+    pub text: &'a str,
+}
+
+/// The same coordinates drive both pointer gestures and saved excerpts. The
+/// caller checks patch completeness with the diff parser before enabling input.
+pub fn review_rows(patch: &str) -> impl Iterator<Item = ReviewRow<'_>> {
+    let (mut old, mut new, mut hunk) = (0, 0, 0);
+    patch.lines().filter_map(move |line| {
+        if let Some(starts) = hunk_starts(line) {
+            (old, new) = starts;
+            hunk += 1;
+            return None;
+        }
+        if hunk == 0 {
+            return None;
+        }
+        let (mark, text) = line.split_at_checked(1)?;
+        let (before, after) = match mark {
+            "-" => (Some(old), None),
+            "+" => (None, Some(new)),
+            " " => (Some(old), Some(new)),
+            _ => return None,
+        };
+        old += usize::from(before.is_some());
+        new += usize::from(after.is_some());
+        Some(ReviewRow {
+            hunk,
+            old: before,
+            new: after,
+            text,
+        })
+    })
+}
+
 /// Lines from the unified patch, keyed by `(side, one-based source line)`.
 pub fn read_diff_lines(patch: &str) -> BTreeMap<(ReviewSide, usize), DiffLine> {
     let mut lines = BTreeMap::new();
-    let (mut old, mut new) = (0, 0);
-    let mut in_hunk = false;
-    for line in patch.lines() {
-        if let Some((old_start, new_start)) = hunk_starts(line) {
-            old = old_start;
-            new = new_start;
-            in_hunk = true;
-            continue;
-        }
-        if !in_hunk {
-            continue;
-        }
-        if let Some(text) = line.strip_prefix('+') {
-            lines.insert(
-                (ReviewSide::New, new),
-                DiffLine {
-                    text: text.into(),
-                    mark: '+',
-                },
-            );
-            new += 1;
-        } else if let Some(text) = line.strip_prefix('-') {
+    for row in review_rows(patch) {
+        if let Some(old) = row.old {
+            let mark = if row.new.is_some() { ' ' } else { '-' };
             lines.insert(
                 (ReviewSide::Old, old),
                 DiffLine {
-                    text: text.into(),
-                    mark: '-',
+                    text: row.text.into(),
+                    mark,
                 },
             );
-            old += 1;
-        } else if let Some(text) = line.strip_prefix(' ') {
-            let entry = DiffLine {
-                text: text.into(),
-                mark: ' ',
-            };
-            lines.insert((ReviewSide::Old, old), entry.clone());
-            lines.insert((ReviewSide::New, new), entry);
-            old += 1;
-            new += 1;
+        }
+        if let Some(new) = row.new {
+            let mark = if row.old.is_some() { ' ' } else { '+' };
+            lines.insert(
+                (ReviewSide::New, new),
+                DiffLine {
+                    text: row.text.into(),
+                    mark,
+                },
+            );
         }
     }
     lines
@@ -503,6 +524,32 @@ mod tests {
             Some("after")
         );
         assert!(review_range_code(&lines, ReviewSide::New, 3, 5).is_none());
+    }
+
+    #[test]
+    fn review_rows_keep_hunk_boundaries_and_both_context_numbers() {
+        let patch = "--- a/x\n+++ b/x\n@@ -3,2 +3,1 @@\n-gone\n λ\n\\ No newline at end of file\n@@ -5 +4,2 @@\n+new\n same";
+        let rows = review_rows(patch).collect::<Vec<_>>();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(
+            rows[1],
+            ReviewRow {
+                hunk: 1,
+                old: Some(4),
+                new: Some(3),
+                text: "λ"
+            }
+        );
+        assert_eq!(
+            rows[2],
+            ReviewRow {
+                hunk: 2,
+                old: None,
+                new: Some(4),
+                text: "new"
+            }
+        );
+        assert_eq!(read_diff_lines(patch)[&(ReviewSide::Old, 5)].text, "same");
     }
 
     #[test]

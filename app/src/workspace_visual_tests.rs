@@ -373,6 +373,75 @@ fn capture_frame(
         .unwrap();
 }
 
+fn start_gallery(cx: &mut HeadlessAppContext, directory: &std::path::Path) {
+    let mut view = None;
+    let handle: gpui_kit::AnyWindowHandle = cx
+        .open_window(size(px(900.), px(600.)), |window, cx| {
+            let app = cx.new(|cx| {
+                let mut app = TerminalWindow::empty(Arc::new(TerminalBackend::default()), true, cx);
+                app.frame.material = Material::Glass;
+                app
+            });
+            view = Some(app.clone());
+            cx.new(|cx| Root::new(app, window, cx).bg(rgb(0x216bff)))
+        })
+        .unwrap()
+        .into();
+    let view = view.unwrap();
+    capture_frame(cx, handle, directory, "start", "empty");
+    cx.update_window(handle, |_, window, cx| {
+        let empty = window.find("empty-state").bounds();
+        let sidebar = window.find("navigation-panel").bounds();
+        assert_eq!(empty.left(), sidebar.right());
+        assert_eq!(empty.right(), window.viewport_size().width);
+        assert!(window.try_find("inspector-panel").is_none());
+        assert_eq!(window.find("empty-action").label(), Some("Open directory"));
+        let shortcut = window.find("empty-shortcut").bounds();
+        let action = window.find("empty-action").bounds();
+        assert!(shortcut.top() >= action.bottom());
+        assert!(action.top() >= window.find("empty-heading").bounds().bottom());
+        assert!((empty.center().x - action.center().x).abs() <= px(1.));
+        assert!(window.find("sidebar-empty").bounds().size.width <= sidebar.size.width);
+        view.update(cx, |app, cx| {
+            app.interaction.opening = true;
+            cx.notify();
+        });
+    })
+    .unwrap();
+    capture_frame(cx, handle, directory, "start", "opening");
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(window.find("empty-action").disabled(), Some(true));
+        view.update(cx, |app, cx| {
+            app.interaction.opening = false;
+            app.open_directory_fallback(window, cx);
+        });
+    })
+    .unwrap();
+    capture_frame(cx, handle, directory, "start", "path");
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |app, cx| app.submit_open_directory(window, cx));
+    })
+    .unwrap();
+    capture_frame(cx, handle, directory, "start", "path-error");
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.find("open-directory-error").visible());
+        assert!(view
+            .read(cx)
+            .dialogs
+            .open_directory
+            .as_ref()
+            .unwrap()
+            .error
+            .is_some());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(view.read(cx).dialogs.open_directory.is_none());
+        window.remove_window();
+    })
+    .unwrap();
+    view.update(cx, |app, _| app.terminals_state.owner.stop());
+}
+
 /// In focus mode the picker owns typed text, even over a live foreground
 /// task. The two Test suite rows belong to different worktrees.
 fn session_gallery(
@@ -498,6 +567,33 @@ fn gallery(
     .unwrap();
     capture(cx, "commands");
     cx.update_window(handle, |_, window, cx| {
+        let row = window.find("command-result-0").bounds();
+        let last = window.find("command-result-8").bounds();
+        assert_eq!(row.size.height, px(crate::theme::compact::ROW_HEIGHT));
+        let last_action = window.find("command-result-9").bounds();
+        assert_eq!(last_action.size.height, row.size.height);
+        assert!(last.bottom() <= last_action.top());
+        assert!(last_action.bottom() <= window.find("commands-footer").bounds().top());
+        window.press("down", cx);
+    })
+    .unwrap();
+    // Capture the new highlight after the keyboard event has been dispatched.
+    capture(cx, "commands-next");
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(window.find("command-result-1").selected(), Some(true));
+        window.input("worktree", cx);
+    })
+    .unwrap();
+    capture(cx, "commands-filtered");
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(window.find("command-result-8").selected(), Some(true));
+        assert!(window.try_find("command-result-0").is_none());
+        window.input("zzz", cx);
+    })
+    .unwrap();
+    capture(cx, "commands-empty");
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.find("commands-empty").visible());
         window.press("escape", cx);
         view.update(cx, |app, cx| {
             assert!(app.dialogs.command_palette.is_none());
@@ -603,6 +699,17 @@ fn gallery(
         assert!(window.within("items").find(0usize).visible());
         window.press("escape", cx);
         window.render_frame(cx);
+        view.update(cx, |app, cx| {
+            app.start_rename("fixture-terminal", window, cx)
+        });
+    })
+    .unwrap();
+    capture(cx, "terminal-rename");
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.find("rename-session-fixture-terminal").visible());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(view.read(cx).interaction.editing.is_none());
         window.click("actions-atlas", cx);
     })
     .unwrap();
@@ -782,6 +889,13 @@ fn document_gallery(cx: &mut HeadlessAppContext, directory: &std::path::Path) {
                     assert!(window.find("document-basename").bounds().size.width > px(64.));
                     assert!(window.find("save-document").visible());
                     assert_eq!(window.find("document-toggle-reading").disabled(), Some(true));
+                    window.click("close-document", cx);
+                }).unwrap();
+                capture_frame(cx,handle,directory,&prefix,"save-prompt");
+                cx.update_window(handle, |_,window,cx| {
+                    window.press("escape",cx);
+                    window.render_frame(cx);
+                    assert!(view.read(cx).document_pane.document_view.as_ref().unwrap().is_dirty());
                     window.click("cancel-document", cx);
                 }).unwrap();
                 cx.run_until_parked();
@@ -807,15 +921,24 @@ fn document_gallery(cx: &mut HeadlessAppContext, directory: &std::path::Path) {
 /// Exercise delivery states without dispatching to the clipboard or an agent.
 fn review_gallery(cx: &mut HeadlessAppContext, directory: &std::path::Path) {
     use gpui_kit::component::diff::{DiffLineRange, DiffSide};
-    for width in [900, 1440] {
-        let prefix = format!("review-{width}");
+    for (material, name, backdrop, width) in [
+        (Material::Glass, "review", 0x216bff, 900),
+        (Material::Glass, "review", 0x216bff, 1440),
+        (Material::Glass, "review-black", 0x000000, 900),
+        (Material::Glass, "review-black", 0x000000, 1440),
+        (Material::Glass, "review-white", 0xffffff, 900),
+        (Material::Glass, "review-white", 0xffffff, 1440),
+        (Material::Graphite, "review-graphite", 0x216bff, 900),
+        (Material::Graphite, "review-graphite", 0x216bff, 1440),
+    ] {
+        let prefix = format!("{name}-{width}");
         let mut view = None;
         let handle = cx
             .open_window(
                 size(px(width as f32), px(if width == 900 { 600. } else { 884. })),
                 |window, cx| {
                     let app = cx.new(|cx| {
-                        let mut app = workspace(Material::Glass, width == 900, cx);
+                        let mut app = workspace(material, width == 900, cx);
                         show_patch(&mut app);
                         app.files_panel.inspector_tab = InspectorTab::Changes;
                         app.diff_pane.open_diff = Some(("checkout".into(), None));
@@ -830,7 +953,7 @@ fn review_gallery(cx: &mut HeadlessAppContext, directory: &std::path::Path) {
                         app
                     });
                     view = Some(app.clone());
-                    cx.new(|cx| Root::new(app, window, cx).bg(rgb(0x216bff)))
+                    cx.new(|cx| Root::new(app, window, cx).bg(rgb(backdrop)))
                 },
             )
             .unwrap()
@@ -857,6 +980,50 @@ fn review_gallery(cx: &mut HeadlessAppContext, directory: &std::path::Path) {
         })
         .unwrap();
         capture_frame(cx, handle, directory, &prefix, "saved");
+        if material == Material::Graphite {
+            cx.update_window(handle, |_, window, cx| window.click("origin-crumb", cx))
+                .unwrap();
+            capture_frame(cx, handle, directory, &prefix, "origin");
+            cx.update_window(handle, |_, window, cx| {
+                assert!(window.find("crumb-menu-row-0").visible());
+                window.press("escape", cx);
+                window.render_frame(cx);
+            })
+            .unwrap();
+        }
+        cx.update_window(handle, |_, window, cx| {
+            window.within(("new", 1usize)).hover("source", cx);
+        })
+        .unwrap();
+        capture_frame(cx, handle, directory, &prefix, "hover");
+        let first = cx
+            .update_window(handle, |_, window, cx| {
+                use super::sidebar_tests::{pointer_down, pointer_move};
+                let first = window.find(("review-new", 2usize)).bounds();
+                let last = window.find(("review-new", 3usize)).bounds();
+                pointer_down(window, first.center(), cx);
+                pointer_move(window, last.center(), Some(MouseButton::Left), cx);
+                window.render_frame(cx);
+                assert_eq!(
+                    window.find("review-range-preview").label(),
+                    Some("new lines 2–3")
+                );
+                assert_eq!(window.find(("review-new", 2usize)).bounds(), first);
+                assert!(view.read(cx).review.composer.is_none());
+                first
+            })
+            .unwrap();
+        capture_frame(cx, handle, directory, &prefix, "drag");
+        cx.update_window(handle, |_, window, cx| {
+            assert_eq!(window.find(("review-new", 2usize)).bounds(), first);
+            window.press("escape", cx);
+            super::sidebar_tests::pointer_up(window, first.center(), cx);
+            window.render_frame(cx);
+            assert!(window.try_find("review-range-preview").is_none());
+            window.click("review-next", cx);
+        })
+        .unwrap();
+        capture_frame(cx, handle, directory, &prefix, "current");
         cx.update_window(handle, |_, window, cx| {
             assert!(!window
                 .find("changes-copy-review")
@@ -875,6 +1042,12 @@ fn review_gallery(cx: &mut HeadlessAppContext, directory: &std::path::Path) {
             });
         })
         .unwrap();
+        capture_frame(cx, handle, directory, &prefix, "single");
+        cx.update_window(handle, |_, window, cx| {
+            window.click("review-start-up", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
         capture_frame(cx, handle, directory, &prefix, "draft");
         cx.update_window(handle, |_, window, cx| {
             assert_eq!(
@@ -887,10 +1060,81 @@ fn review_gallery(cx: &mut HeadlessAppContext, directory: &std::path::Path) {
             );
             assert!(window.find("review-draft-hint").visible());
             assert_eq!(window.find("review-next").disabled(), Some(true));
+            let range = window.find("review-composer-range");
+            assert_eq!(range.label(), Some("new lines 2–3"));
+            let card = window.find("review-composer-card").bounds();
+            let controls = window.find("review-range-controls").bounds();
+            assert!(controls.left() >= card.left() && controls.right() <= card.right());
+            let hint = window.find("review-composer-save-shortcut").bounds();
+            assert!(controls.right() <= hint.left() || controls.bottom() <= hint.top());
+            for name in [
+                "review-start-up",
+                "review-start-down",
+                "review-end-up",
+                "review-end-down",
+            ] {
+                let control = window.find(name).bounds();
+                assert!(control.left() >= card.left() && control.right() <= card.right());
+            }
+            assert!(window.try_find("review-range-start").is_none());
             window.click("cancel-review-note", cx);
             window.render_frame(cx);
             view.update(cx, |app, cx| {
                 assert!(app.review.composer.is_none());
+                assert_eq!(app.review.notes_for("checkout", None), 1);
+                let id = app.review.notes["checkout"][0].id.clone();
+                app.edit_review_note(&id, window, cx);
+            });
+        })
+        .unwrap();
+        capture_frame(cx, handle, directory, &prefix, "editing");
+        cx.update_window(handle, |_, window, cx| {
+            let draft = window.find("review-composer-card").bounds();
+            let id = view.read(cx).review.notes["checkout"][0].id.clone();
+            let saved = window.find(format!("review-card-{id}")).bounds();
+            assert_eq!(saved.left(), draft.left());
+            assert_eq!(saved.right(), draft.right());
+            assert!(saved.bottom() <= draft.top());
+            window.click("cancel-review-note", cx);
+            window.render_frame(cx);
+            view.update(cx, |app, cx| {
+                assert!(app.review.composer.is_none());
+                assert_eq!(app.review.notes_for("checkout", None), 1);
+                let id = app.review.notes["checkout"][0].id.clone();
+                app.request_delete_review_note("checkout", &id, cx);
+            });
+        })
+        .unwrap();
+        capture_frame(cx, handle, directory, &prefix, "delete");
+        cx.update_window(handle, |_, window, cx| {
+            assert_eq!(
+                window.find("review-delete-target").label(),
+                Some("src/navigation.rs · new lines 2–3")
+            );
+            window.click("cancel-delete-review-note", cx);
+            window.render_frame(cx);
+            view.update(cx, |app, cx| {
+                assert_eq!(app.review.notes_for("checkout", None), 1);
+                // No transport: render the choice for a synthetic snapshot,
+                // then use Cancel without starting a round.
+                app.review.opencode_choice = Some(crate::review::OpenCodeReview {
+                    checkout: app.navigation.checkout("checkout").unwrap().clone(),
+                    session_id: None,
+                    notes: app.review.notes["checkout"].clone(),
+                    markdown: "Example review".into(),
+                    title: "Example review".into(),
+                });
+                cx.notify();
+            });
+        })
+        .unwrap();
+        capture_frame(cx, handle, directory, &prefix, "send-choice");
+        cx.update_window(handle, |_, window, cx| {
+            assert!(window.find("queue-opencode-send").visible());
+            window.click("cancel-opencode-send", cx);
+            window.render_frame(cx);
+            view.update(cx, |app, cx| {
+                assert!(app.review.opencode_choice.is_none());
                 assert_eq!(app.review.notes_for("checkout", None), 1);
                 app.files_panel
                     .git_status
@@ -1120,6 +1364,7 @@ fn capture_workspace_surfaces() {
         load_fonts(cx);
         crate::theme::install_palette(cx, 14.);
     });
+    start_gallery(&mut cx, &output);
     document_gallery(&mut cx, &output);
     review_gallery(&mut cx, &output);
     file_gallery(&mut cx, &output);
@@ -1202,6 +1447,35 @@ fn capture_workspace_surfaces() {
                 // The tab label and its hit target must stay together even
                 // when the inspector moves from the right edge to the left.
                 cx.update_window(handle, |_, window, cx| {
+                    if state == "files" {
+                        let marker = window.find("item-state-src/navigation.rs (note)").bounds();
+                        let name = window.find("item-name-src/navigation.rs (note)").bounds();
+                        let glyph = window
+                            .find("item-review-icon-src/navigation.rs (note)")
+                            .bounds();
+                        assert!(name.right() <= marker.left() && marker.right() <= glyph.left());
+                        assert!(glyph.right() <= window.find("navigation-panel").bounds().right());
+                        let panel = window.find("inspector-panel").bounds();
+                        let row = window.find("file-control:src/navigation.rs").bounds();
+                        let counts = window.find("row-src/navigation.rs-del").bounds();
+                        assert!(counts.right() < panel.right() && counts.left() > row.left());
+                        assert!(
+                            window
+                                .find("file-name-src/workspace_configuration.rs")
+                                .bounds()
+                                .size
+                                .width
+                                > px(100.)
+                        );
+                    }
+                    if state == "stacked" && width == 900 {
+                        let file = window.find("change-control-src/navigation.rs").bounds();
+                        let toggle = window.find("changes-review-toggle").bounds();
+                        assert!(
+                            file.bottom() <= toggle.top()
+                                && toggle.bottom() <= window.viewport_size().height
+                        );
+                    }
                     let drag = window.find("titlebar-drag-space").bounds();
                     assert!(drag.size.width >= px(48.));
                     if width == 1440 {
@@ -1231,6 +1505,41 @@ fn capture_workspace_surfaces() {
                 .unwrap();
                 let panel = pixel(12, 310);
                 assert_eq!(pixel(width / 2, 15), panel, "title and sidebar disagree");
+                if state == "files" && name == "graphite" {
+                    cx.update_window(handle, |_, window, cx| window.click("document-grammar", cx))
+                        .unwrap();
+                    capture_frame(
+                        &mut cx,
+                        handle,
+                        &output,
+                        &format!("{width}-{name}"),
+                        "language",
+                    );
+                    cx.update_window(handle, |_, window, cx| {
+                        assert!(window.find("document-grammar-search").visible());
+                        assert_eq!(
+                            window.find("document-grammar-list").bounds().size.height,
+                            px(8. * 28.)
+                        );
+                        window.input("zzz-no-language", cx);
+                    })
+                    .unwrap();
+                    capture_frame(
+                        &mut cx,
+                        handle,
+                        &output,
+                        &format!("{width}-{name}"),
+                        "language-empty",
+                    );
+                    cx.update_window(handle, |_, window, cx| {
+                        assert!(window.find("document-grammar-empty").visible());
+                        assert!(window.try_find("document-grammar-auto").is_none());
+                        window.press("escape", cx);
+                        window.render_frame(cx);
+                        assert!(window.try_find("document-grammar-list").is_none());
+                    })
+                    .unwrap();
+                }
                 if matches!(state, "files" | "changes") {
                     assert_eq!(pixel(width - 20, 310), panel, "inspector tint");
                 }
@@ -1317,6 +1626,31 @@ fn capture_workspace_surfaces() {
                     })
                     .unwrap();
                 }
+                cx.update_window(handle, |_, window, cx| {
+                    window.click("settings-show-shortcuts", cx);
+                })
+                .unwrap();
+                capture_frame(&mut cx, handle, &output, &prefix, "shortcuts");
+                cx.update_window(handle, |_, window, cx| {
+                    window.scroll(
+                        "settings-shortcuts",
+                        gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-600.))),
+                        cx,
+                    );
+                })
+                .unwrap();
+                capture_frame(&mut cx, handle, &output, &prefix, "shortcuts-review");
+                cx.update_window(handle, |_, window, cx| {
+                    let shortcuts = window.find("settings-shortcuts");
+                    assert!(shortcuts.visible());
+                    let review = window.find("settings-shortcut-comment-start");
+                    assert!(review.visible());
+                    assert!(shortcuts.bounds().bottom() >= review.bounds().bottom());
+                    window.press("escape", cx);
+                    window.render_frame(cx);
+                    assert!(window.find("settings-apply").visible());
+                })
+                .unwrap();
                 view.update(&mut cx, |app, cx| {
                     app.dialogs.settings.as_mut().unwrap().error = Some("Settings were not saved. The directory is read-only. Check write access, then try again.".into());
                     cx.notify();

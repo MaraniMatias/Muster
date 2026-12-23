@@ -319,17 +319,27 @@ pub(crate) struct OpenItem {
     pub(crate) count: usize,
 }
 
+fn item_path(window: &Window, path: &str, room: f32) -> String {
+    let name = sidebar_name(window, path, room);
+    if sidebar_text_width(window, &name, ROW_TEXT_PX).as_f32() <= room {
+        name
+    } else {
+        path.rsplit('/').next().unwrap_or(path).to_owned()
+    }
+}
+
 impl OpenItem {
-    /// The name the row wears: the item, and what is waiting on it.
-    ///
-    /// One string, not a label with a badge beside it, so `notes.txt (note)` is
-    /// what a shortened name, a tooltip and a screen reader all say.
-    fn label(&self) -> String {
+    fn marker(&self) -> String {
         match (self.kind, self.count) {
-            (OpenKind::Document, _) => format!("{} (edited)", self.path),
-            (OpenKind::Diff, 1) => format!("{} (note)", self.path),
-            (OpenKind::Diff, count) => format!("{} ({count} notes)", self.path),
+            (OpenKind::Document, _) => "(edited)".into(),
+            (OpenKind::Diff, 1) => "(note)".into(),
+            (OpenKind::Diff, count) => format!("({count} notes)"),
         }
+    }
+
+    // Keep the accessible label independent of the available width.
+    fn label(&self) -> String {
+        format!("{} {}", self.path, self.marker())
     }
 
     /// The file whose icon the row wears, from the name it resolves.
@@ -584,6 +594,41 @@ struct SidebarRowState {
 }
 
 impl SidebarDrag {
+    /// Resolve the target once per checkout. The hit test counts slots
+    /// without the carried session, but the drawn list still contains it.
+    pub(crate) fn terminal_marker(&self, checkout: &Checkout) -> Option<(usize, usize)> {
+        if !self.started {
+            return None;
+        }
+        let SidebarDragKind::Terminal {
+            session_id,
+            source_checkout,
+        } = &self.kind
+        else {
+            return None;
+        };
+        let SidebarDropTarget::Terminal { checkout_id, index } = self.target.as_ref()? else {
+            return None;
+        };
+        if checkout_id != &checkout.id {
+            return None;
+        }
+        let mut row = *index;
+        if source_checkout == checkout_id {
+            let source = checkout
+                .sessions
+                .iter()
+                .position(|session| session.id == *session_id)?;
+            if source == *index {
+                return None;
+            }
+            if source < *index {
+                row = index.checked_add(1)?;
+            }
+        }
+        (row <= checkout.sessions.len()).then_some((row, *index))
+    }
+
     /// Whether the drag is carrying this terminal.
     pub(crate) fn carries_terminal(&self, id: &str) -> bool {
         matches!(&self.kind, SidebarDragKind::Terminal { session_id, .. } if session_id == id)
@@ -984,34 +1029,20 @@ impl TerminalWindow {
                     drag_rows.clone(),
                     state,
                 );
-                let folded_append_marker = folded
-                    && self.interaction.sidebar_drag.as_ref().is_some_and(|drag| {
-                        drag.started
-                            && drag.target.as_ref().is_some_and(|target| {
-                                matches!(target, SidebarDropTarget::Terminal { checkout_id, index }
-                                if checkout_id == &id
-                                    && *index
-                                        == self.interaction.sidebar_drop_slot(&self.navigation,
-                                            &checkout.id,
-                                            checkout.sessions.len(),
-                                        ))
-                            })
-                    });
+                let marker = drag.and_then(|drag| drag.terminal_marker(checkout));
+                let drop_marker = |row_index: usize, cx: &App| {
+                    let (_, index) = marker.filter(|(row, _)| *row == row_index)?;
+                    Some(sidebar_drop_marker(
+                        cx,
+                        id.clone(),
+                        index,
+                        drag_rows.clone(),
+                    ))
+                };
                 if folded || (checkout.is_missing && checkout.sessions.is_empty()) {
                     rows.push(row);
-                    if folded_append_marker
-                        && let Some(SidebarDropTarget::Terminal { checkout_id, index }) = self
-                            .interaction
-                            .sidebar_drag
-                            .as_ref()
-                            .and_then(|drag| drag.target.clone())
-                    {
-                        rows.push(sidebar_drop_marker(
-                            cx,
-                            checkout_id,
-                            index,
-                            drag_rows.clone(),
-                        ));
+                    if folded && let Some(marker) = drop_marker(checkout.sessions.len(), cx) {
+                        rows.push(marker);
                     }
                     continue;
                 }
@@ -1032,30 +1063,8 @@ impl TerminalWindow {
                         checkout_children.push(session_row);
                         continue;
                     }
-                    let marker_before =
-                        self.interaction.sidebar_drag.as_ref().is_some_and(|drag| {
-                            drag.started
-                            && !drag.carries_terminal(&session.id)
-                            && drag.target.as_ref().is_some_and(|target| {
-                                matches!(target, SidebarDropTarget::Terminal { checkout_id, index }
-                                    if checkout_id == &checkout.id
-                                        && *index
-                                            == self.interaction.sidebar_drop_slot(&self.navigation, &checkout.id, session_index))
-                            })
-                        });
-                    if marker_before
-                        && let Some(SidebarDropTarget::Terminal { checkout_id, index }) = self
-                            .interaction
-                            .sidebar_drag
-                            .as_ref()
-                            .and_then(|drag| drag.target.clone())
-                    {
-                        checkout_children.push(sidebar_drop_marker(
-                            cx,
-                            checkout_id,
-                            index,
-                            drag_rows.clone(),
-                        ));
+                    if let Some(marker) = drop_marker(session_index, cx) {
+                        checkout_children.push(marker);
                     }
                     checkout_children.push(session_row);
                 }
@@ -1102,31 +1111,8 @@ impl TerminalWindow {
                 {
                     checkout_children.push(Self::pending_row(cx, &id, &title));
                 }
-                let append_marker = self.interaction.sidebar_drag.as_ref().is_some_and(|drag| {
-                    drag.started
-                        && drag.target.as_ref().is_some_and(|target| {
-                            matches!(target, SidebarDropTarget::Terminal { checkout_id, index }
-                            if checkout_id == &checkout.id
-                                && *index
-                                    == self.interaction.sidebar_drop_slot(&self.navigation,
-                                        &checkout.id,
-                                        checkout.sessions.len(),
-                                    ))
-                        })
-                });
-                if append_marker
-                    && let Some(SidebarDropTarget::Terminal { checkout_id, index }) = self
-                        .interaction
-                        .sidebar_drag
-                        .as_ref()
-                        .and_then(|drag| drag.target.clone())
-                {
-                    checkout_children.push(sidebar_drop_marker(
-                        cx,
-                        checkout_id,
-                        index,
-                        drag_rows.clone(),
-                    ));
+                if let Some(marker) = drop_marker(checkout.sessions.len(), cx) {
+                    checkout_children.push(marker);
                 }
                 // The full row is clickable; the plus sits on the session glyph axis.
                 let new_terminal_row =
@@ -1149,14 +1135,17 @@ impl TerminalWindow {
             rows.push(
                 div()
                     .id("sidebar-empty")
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
                     .flex_1()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .p_6()
-                    .text_center()
+                    .px_2()
+                    .text_sm()
                     .text_color(roles.text_muted)
-                    .child("Your opened folders will appear here. Use Open directory below to add one.")
+                    .child("No open folders")
                     .into_any_element(),
             );
         }
@@ -2393,21 +2382,15 @@ impl TerminalWindow {
             } else {
                 path.clone()
             };
-            // The room the name has is what is left of the panel
-            // once the icon, the word, the close button and the
-            // row's own padding have taken theirs.
-            let name = if path.is_empty() {
-                String::new()
-            } else {
-                let room = (self.navigation.sidebar_width
-                    - CHILD_TEXT
-                    - INSET
-                    - CLOSE_SLOT
-                    - ROW_GAP
-                    - sidebar_text_width(window, word, ROW_TEXT_PX).as_f32())
-                .max(24.);
-                sidebar_name(window, &path, room)
-            };
+            // The leaf is more useful than an ellipsis followed by part
+            // of the leaf. The full path stays on the row control.
+            let room = self.navigation.sidebar_width
+                - CHILD_TEXT
+                - INSET
+                - CLOSE_SLOT
+                - ROW_GAP
+                - sidebar_text_width(window, word, STATE_TEXT).as_f32();
+            let name = item_path(window, &path, room);
             let description = match (pin.kind, pin.path.as_deref()) {
                 (ViewKind::Preview, Some(path)) => {
                     format!("Preview of {path} in {title}")
@@ -2470,17 +2453,22 @@ impl TerminalWindow {
                             })),
                     )
                     .child(icon)
-                    .child(div().flex_none().child(word))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(STATE_TEXT))
+                            .text_color(roles.text_muted)
+                            .child(word),
+                    )
                     .when(!name.is_empty(), |row| {
                         row.child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .pr(px(20.))
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .text_color(roles.text_muted)
+                                .truncate()
+                                .text_ellipsis_middle()
+                                .text_color(roles.text)
                                 .child(name),
                         )
                     })
@@ -2522,19 +2510,23 @@ impl TerminalWindow {
         let has_notes = item.kind == OpenKind::Diff;
         let note_icon_size = 14.;
         let note_icon_room = if has_notes { note_icon_size + 7. } else { 0. };
-        let name = sidebar_name(
+        let marker = item.marker();
+        let name = item_path(
             window,
-            &label,
-            self.navigation.sidebar_width - CHILD_TEXT - INSET - note_icon_room,
+            &item.path,
+            self.navigation.sidebar_width
+                - CHILD_TEXT
+                - INSET
+                - note_icon_room
+                - ROW_GAP
+                - sidebar_text_width(window, &marker, STATE_TEXT).as_f32(),
         );
-        // The whole name is what the row answers to on hover and to a
-        // screen reader, so a path the panel had to shorten is still
-        // the path it names.
+        // The tooltip and accessible name always include the complete path.
         let what = match item.kind {
             OpenKind::Document => "unsaved edits",
             OpenKind::Diff => "review notes",
         };
-        let description = format!("{what} in {title}: {}", item.label());
+        let description = format!("{what} in {title}: {label}");
         let selected = item.shown_by(self);
         let row_group = SharedString::from(format!("item-row-{label}"));
         div()
@@ -2588,12 +2580,26 @@ impl TerminalWindow {
             ))
             .child(
                 div()
+                    .id(format!("item-name-{label}"))
+                    .test_support()
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
+                    .truncate()
+                    .text_ellipsis_middle()
                     .child(name),
+            )
+            .child(
+                div()
+                    .id(format!("item-state-{label}"))
+                    .test_support()
+                    .flex_none()
+                    .text_size(px(STATE_TEXT))
+                    .text_color(if has_notes {
+                        roles.text_muted
+                    } else {
+                        roles.status.warning
+                    })
+                    .child(marker),
             )
             .when(has_notes, |row| {
                 row.child(

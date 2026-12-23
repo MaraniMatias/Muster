@@ -239,6 +239,14 @@ pub(super) fn open(
                 .filterable(false)
                 .items(items)
                 .on_select(move |index, _, _| selected.set(index.row))
+                .footer(|state, _, cx| {
+                    super::picker_footer(
+                        "quick-find-footer",
+                        "Open file",
+                        state.matched_count() > 0,
+                        cx,
+                    )
+                })
                 .empty(move |_, _, cx| {
                     div()
                         .id("quick-find-empty")

@@ -12,12 +12,10 @@ use std::sync::{
 };
 use std::time::Duration;
 
-#[cfg(test)]
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    button::{Button, ButtonVariant},
+    button::{Button, ButtonVariant, ButtonVariants},
     input::{InputEvent, InputState},
-    resizable::{h_resizable, resizable_panel, v_resizable, ResizableState},
     Disableable, TitleBar, WindowExt,
 };
 use gpui_kit::{
@@ -27,7 +25,9 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, TitlebarOptions,
     WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions,
 };
-use muster_core::navigation::{self, DiffTotals, GitReadBudget, PanelLayout};
+#[cfg(test)]
+use muster_core::navigation::PanelLayout;
+use muster_core::navigation::{self, DiffTotals, GitReadBudget};
 use muster_core::profile::Profile;
 use muster_core::settings::FollowWorktree;
 use muster_core::window::WindowGeometry;
@@ -53,10 +53,14 @@ use crate::sidebar::{
 };
 use crate::state_writer::StateWriter;
 use crate::terminal::{ShellState, TerminalSession, TerminalSessionConfig, TerminalView};
-use crate::theme::{compact::HEADER_HEIGHT, Roles};
+#[cfg(test)]
+use crate::theme::compact::HEADER_HEIGHT;
+use crate::theme::Roles;
 use crate::titlebar::Crumb;
 use crate::tooltip::Tooltips;
 use crate::worktree_dialog::{WorktreeDraft, WorktreeRemovalDraft};
+
+mod panels;
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(0);
 
@@ -266,6 +270,26 @@ pub(crate) fn sidebar_repo_path(
 }
 
 /// Visible hints and the keyboard reference use the same platform spelling.
+pub(crate) const NEW_WORKTREE_HINT: &str = if cfg!(target_os = "macos") {
+    "⌘⇧T"
+} else {
+    "Ctrl+Shift+T"
+};
+pub(crate) const TOGGLE_PANELS_HINT: &str = if cfg!(target_os = "macos") {
+    "⌘/"
+} else {
+    "Ctrl+/"
+};
+pub(crate) const FOCUS_TERMINAL_HINT: &str = if cfg!(target_os = "macos") {
+    "⌘⇧Escape"
+} else {
+    "Ctrl+Shift+Escape"
+};
+pub(crate) const NEW_TERMINAL_HINT: &str = if cfg!(target_os = "macos") {
+    "⌘N"
+} else {
+    "Ctrl+N"
+};
 #[cfg(target_os = "macos")]
 pub(crate) const COMMANDS_HINT: &str = "⌘⇧P";
 #[cfg(not(target_os = "macos"))]
@@ -709,16 +733,7 @@ pub(crate) struct Dialogs {
 }
 
 pub(crate) struct WindowFrame {
-    pub(crate) resize: Entity<ResizableState>,
-    /// The horizontal group of the one-column layout: the column that holds
-    /// the sidebar and the Files panel, and the body beside it.
-    ///
-    /// Its own state, apart from the two-panel layout's, so each layout keeps
-    /// the widths it was left at.
-    pub(crate) merged_resize: Entity<ResizableState>,
-    /// The vertical group inside that column: the sidebar above, the Files
-    /// panel below it.
-    pub(crate) column_resize: Entity<ResizableState>,
+    panels: panels::PanelGroups,
     workspace_focus: gpui_kit::FocusHandle,
     pub(crate) files_panel_focus: gpui_kit::FocusHandle,
     pub(crate) scroll: ScrollHandle,
@@ -1369,9 +1384,7 @@ impl TerminalWindow {
             membership_revision: 0,
             view_intent: 0,
             frame: WindowFrame {
-                resize: cx.new(|_| ResizableState::default()),
-                merged_resize: cx.new(|_| ResizableState::default()),
-                column_resize: cx.new(|_| ResizableState::default()),
+                panels: panels::PanelGroups::new(cx),
                 workspace_focus: cx.focus_handle(),
                 files_panel_focus: cx.focus_handle(),
                 scroll: ScrollHandle::new(),
@@ -1725,124 +1738,6 @@ impl TerminalWindow {
         self.terminals_state
             .owner
             .persist(self.navigation.persistent_state());
-    }
-
-    /// Move the Files and Changes panel between its own column and the sidebar's.
-    ///
-    /// One gesture, one state: the panel is either beside the body or under the
-    /// sidebar, and the workspace file keeps which one the window was left in.
-    pub(crate) fn toggle_panel_layout(&mut self, cx: &mut Context<Self>) {
-        self.navigation.panel_layout = match self.navigation.panel_layout {
-            PanelLayout::Side => PanelLayout::Below,
-            PanelLayout::Below => PanelLayout::Side,
-        };
-        // The layout that comes up is drawn at the sizes the navigation holds,
-        // not at the ones it was last drawn at.
-        self.reset_panel_sizes(cx);
-        self.persist();
-        cx.notify();
-    }
-
-    pub(crate) fn hide_files_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.navigation.files_panel_visible = false;
-        self.reset_panel_sizes(cx);
-        self.focus_after_panel_change(window, cx);
-        cx.notify();
-    }
-
-    pub(crate) fn all_panels_visible(&self) -> bool {
-        self.navigation.panels_visible && self.navigation.files_panel_visible
-    }
-
-    pub(crate) fn toggle_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let show = !self.all_panels_visible();
-        self.navigation.panels_visible = show;
-        if show && !self.navigation.files_panel_visible {
-            self.navigation.files_panel_visible = true;
-            self.reset_panel_sizes(cx);
-        }
-        self.focus_after_panel_change(window, cx);
-        cx.notify();
-    }
-
-    fn focus_after_panel_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.document_pane.open_document.is_none()
-            && self.document_pane.document_target.is_none()
-            && self.diff_pane.open_diff.is_none()
-        {
-            self.focus_terminal(window, cx);
-        }
-        // A focused control can disappear with the panel. Keep window shortcuts
-        // reachable without taking focus from a document or diff.
-        if window.focused(cx).is_none() || self.frame.files_panel_focus.contains_focused(window, cx)
-        {
-            self.frame.workspace_focus.focus(window, cx);
-        }
-    }
-
-    /// Draw the panels at the sizes the navigation holds.
-    ///
-    /// A resizable group remembers the size it measured, so a size that
-    /// arrives after the group was drawn is ignored: the one the workspace
-    /// file holds arrives once the window has opened, and the group would
-    /// keep the width it was first drawn at. A fresh group takes the size the
-    /// navigation holds instead, which is the size the file keeps.
-    fn reset_panel_sizes(&mut self, cx: &mut Context<Self>) {
-        self.frame.resize = cx.new(|_| ResizableState::default());
-        self.frame.merged_resize = cx.new(|_| ResizableState::default());
-        self.frame.column_resize = cx.new(|_| ResizableState::default());
-    }
-
-    /// Keep the widths the panels are drawn at in the navigation, and so in the
-    /// workspace file.
-    ///
-    /// A resizable group rescales its slots when the window is resized, so the
-    /// width a panel is drawn at is not the width the file keeps unless it is
-    /// read back: the group's own resize callback answers a drag, and nothing
-    /// answers a window that was resized.
-    ///
-    /// What is read back is the width the panel is drawn at, and that is the
-    /// panel's own limit when the group's size is past it: a group rescales its
-    /// slots without regard for the limits the panels declare, so the size it
-    /// holds can be one the panel may not take.
-    fn record_panel_widths(&mut self, cx: &mut Context<Self>) {
-        if self.frame.injected || !self.navigation.panels_visible {
-            return;
-        }
-        let (sidebar, panel) = match self.navigation.panel_layout {
-            PanelLayout::Side => {
-                let sizes = self.frame.resize.read(cx).sizes();
-                (sizes.first().copied(), sizes.get(2).copied())
-            }
-            PanelLayout::Below => {
-                let sizes = self.frame.merged_resize.read(cx).sizes();
-                (sizes.first().copied(), None)
-            }
-        };
-        let mut changed = false;
-        if let Some(width) = sidebar {
-            // A group rescales its slots without regard for the panels' own
-            // limits, so the size it holds can be one the panel may not take:
-            // the panel is drawn at the limit, and the limit is what the file
-            // keeps. A size the panel may not take is not a size it was drawn
-            // at, and keeping the old one loses the width the window is drawn
-            // at.
-            let width = width.as_f32().clamp(240., 500.);
-            if width != self.navigation.sidebar_width {
-                self.navigation.sidebar_width = width;
-                changed = true;
-            }
-        }
-        if let Some(width) = panel {
-            let width = width.as_f32().clamp(200., 480.);
-            if width != self.navigation.panel_width {
-                self.navigation.panel_width = width;
-                changed = true;
-            }
-        }
-        if changed {
-            self.persist();
-        }
     }
 
     pub(crate) fn request_terminal(
@@ -4330,16 +4225,31 @@ impl Render for TerminalWindow {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap_3()
-                .child(if self.interaction.opening {
-                    "Opening workspace…"
-                } else if available {
-                    "No terminal is open in this directory."
-                } else {
-                    "Open a directory to get started."
-                })
+                .px_4()
+                .gap_2()
+                .text_center()
+                .child(
+                    div()
+                        .id("empty-heading")
+                        .test_support()
+                        .text_size(px(16.))
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .child(if self.interaction.opening {
+                            "Opening workspace…"
+                        } else if available {
+                            "No terminal is open in this directory."
+                        } else {
+                            "Open a directory to get started."
+                        }),
+                )
                 .child(
                     Button::new("empty-action")
+                        .primary()
+                        .icon(if available {
+                            IconName::Terminal
+                        } else {
+                            IconName::Folder
+                        })
                         .label(if available {
                             "New terminal"
                         } else {
@@ -4356,6 +4266,21 @@ impl Render for TerminalWindow {
                             }
                         })),
                 )
+                .when(!self.interaction.opening, |empty| {
+                    let shortcut = if available {
+                        NEW_TERMINAL_HINT
+                    } else {
+                        OPEN_DIRECTORY_HINT
+                    };
+                    empty.child(
+                        div()
+                            .id("empty-shortcut")
+                            .test_support()
+                            .text_sm()
+                            .text_color(roles.text_muted)
+                            .child(shortcut),
+                    )
+                })
                 .into_any_element()
         };
         let body = div()
@@ -4365,158 +4290,7 @@ impl Render for TerminalWindow {
             .bg(work_surface)
             .child(body)
             .into_any_element();
-        let content = if !self.frame.injected && self.navigation.panels_visible {
-            let sidebar = self.sidebar(window, cx);
-            let inspector = self
-                .navigation
-                .files_panel_visible
-                .then(|| self.files_inspector(window, cx));
-            // The panels take the room the title bar leaves, and not the whole
-            // window: a group sized to the window is a group that hangs a
-            // title bar's height below the window's edge, and a panel whose
-            // tree is taller than its own box then holds that height against
-            // the group and pushes the sidebar's own footer off the screen.
-            match self.navigation.panel_layout {
-                // Two panels: the sidebar on the left, the Files panel on the
-                // right, and the body between them.
-                PanelLayout::Side => div()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .child(
-                        h_resizable("workspace-panels")
-                            .with_state(&self.frame.resize)
-                            .child(
-                                resizable_panel()
-                                    .flex_none()
-                                    .size(px(self.navigation.sidebar_width))
-                                    .size_range(px(240.)..px(500.))
-                                    .child(sidebar),
-                            )
-                            .child(resizable_panel().child(body))
-                            .when_some(inspector, |group, inspector| {
-                                group.child(
-                                    resizable_panel()
-                                        .flex_none()
-                                        .size(px(self.navigation.panel_width))
-                                        .size_range(px(200.)..px(480.))
-                                        .child(inspector),
-                                )
-                            })
-                            .on_resize(cx.listener(
-                                |app, state: &Entity<ResizableState>, _, cx| {
-                                    let sizes = state.read(cx).sizes();
-                                    if let Some(width) = sizes.first() {
-                                        app.navigation.sidebar_width =
-                                            width.as_f32().clamp(240., 500.);
-                                    }
-                                    if let Some(width) = sizes.get(2) {
-                                        app.navigation.panel_width =
-                                            width.as_f32().clamp(200., 480.);
-                                    }
-                                    app.persist();
-                                    cx.notify();
-                                },
-                            )),
-                    )
-                    .into_any_element(),
-                // One panel: the sidebar above, the Files panel under it, and
-                // the body beside the column they share.
-                PanelLayout::Below => {
-                    // The column's height is the window's height less the title
-                    // bar's, and the split is a share of it.
-                    let column = window.viewport_size().height - px(HEADER_HEIGHT);
-                    // Reserve the sibling's minimum before the first layout.
-                    // The group rescales both bases on resize, so the larger
-                    // slot must also be allowed to shrink as the other hits 120.
-                    let minimum = px(120.);
-                    let top = (column * self.navigation.column_sidebar_share)
-                        .clamp(minimum, (column - minimum).max(minimum));
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .child(
-                            h_resizable("workspace-panels-below")
-                                .with_state(&self.frame.merged_resize)
-                                .child(
-                                    resizable_panel()
-                                        .flex_none()
-                                        .size(px(self.navigation.sidebar_width))
-                                        .size_range(px(240.)..px(500.))
-                                        .child(match inspector {
-                                            None => sidebar,
-                                            Some(inspector) => v_resizable("workspace-column")
-                                                .with_state(&self.frame.column_resize)
-                                                .child(
-                                                    resizable_panel()
-                                                        .size(top)
-                                                        .size_range(minimum..px(2000.))
-                                                        .child(sidebar),
-                                                )
-                                                .child(
-                                                    resizable_panel()
-                                                        .size((column - top).max(minimum))
-                                                        .size_range(minimum..px(2000.))
-                                                        .child(inspector),
-                                                )
-                                                // The split is the sidebar's share of the
-                                                // column, so it is what the file keeps:
-                                                // a height would not divide the way it
-                                                // was drawn in a window of another size.
-                                                .on_resize(cx.listener(
-                                                    |app, state: &Entity<ResizableState>, _, cx| {
-                                                        let sizes = state.read(cx).sizes();
-                                                        if let (Some(top), Some(bottom)) =
-                                                            (sizes.first(), sizes.get(1))
-                                                        {
-                                                            let total =
-                                                                top.as_f32() + bottom.as_f32();
-                                                            if total > 0. {
-                                                                app.navigation
-                                                                    .column_sidebar_share =
-                                                                    (top.as_f32() / total)
-                                                                        .clamp(0.1, 0.9);
-                                                                app.persist();
-                                                            }
-                                                        }
-                                                    },
-                                                ))
-                                                .into_any_element(),
-                                        }),
-                                )
-                                .child(resizable_panel().child(body))
-                                .on_resize(cx.listener(
-                                    |app, state: &Entity<ResizableState>, _, cx| {
-                                        let sizes = state.read(cx).sizes();
-                                        if let Some(width) = sizes.first() {
-                                            app.navigation.sidebar_width =
-                                                width.as_f32().clamp(240., 500.);
-                                            app.persist();
-                                        }
-                                        cx.notify();
-                                    },
-                                )),
-                        )
-                        .into_any_element()
-                }
-            }
-        } else {
-            body
-        };
-        // The panels' group rescales its slots when the window is resized, and
-        // the widths the window goes on to draw at are then not the widths the
-        // file keeps: the group's own resize callback answers a drag, and
-        // nothing answers a window. The reading is taken after the frame,
-        // because the group lays its slots out after the frame is built.
-        let viewport = window.viewport_size();
-        if viewport != self.frame.viewport {
-            self.frame.viewport = viewport;
-            let entity = cx.entity();
-            window.defer(cx, move |_, cx| {
-                entity.update(cx, |app, cx| app.record_panel_widths(cx));
-            });
-        }
+        let content = self.workspace_panels(body, window, cx);
         let dialog = self
             .dialogs
             .worktree
@@ -4564,7 +4338,19 @@ impl Render for TerminalWindow {
             .child(content)
             .child(self.frame.tooltips.clone())
             .when_some(self.toast_element(cx), |root, toasts| root.child(toasts))
-            .when_some(dialog, |root, dialog| root.child(dialog))
+            .when_some(dialog, |root, dialog| {
+                // Inline dialogs are not on Root's dialog stack. Use the same
+                // scrim as the toolkit so controls beneath them recede.
+                root.child(
+                    div()
+                        .id("workspace-dialog-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .bg(gpui_kit::component::Theme::global(cx).overlay)
+                        .occlude(),
+                )
+                .child(dialog)
+            })
     }
 }
 /// A click that arrives while the window is not active brings the keyboard
