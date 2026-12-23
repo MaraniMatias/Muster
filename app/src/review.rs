@@ -600,7 +600,7 @@ impl TerminalWindow {
         };
         let Span { side, start, end } = span;
         let input = cx.new(|cx| {
-            let mut input = TextareaState::new(window, cx).auto_grow(1, 6);
+            let mut input = TextareaState::new(window, cx).auto_grow(3, 6);
             input.set_placeholder("What should change here?", window, cx);
             input
         });
@@ -656,7 +656,7 @@ impl TerminalWindow {
             return;
         };
         let input = cx.new(|cx| {
-            let mut input = TextareaState::new(window, cx).auto_grow(1, 6);
+            let mut input = TextareaState::new(window, cx).auto_grow(3, 6);
             input.set_placeholder("What should change here?", window, cx);
             input.set_value(note.content.clone(), window, cx);
             input

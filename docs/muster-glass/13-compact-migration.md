@@ -6,7 +6,7 @@
 
 ## Current work and queued requests
 
-- **Next · [P07d · Inline note editor](14-diff-ux.md#p07d--inline-note-editor)** proposed, not implemented. Paused for budget on 2026-12-20. Resume with a narrow/wide visual proposal only. Review it with the user before changing code or draft behavior.
+- **[P07d · Inline note editor](14-diff-ux.md#p07d--inline-note-editor)** P07d.1 approved; P07d.2 and P07d.3 implemented locally. Next: agree on discard and resume rules before P07d.4. Escape still cancels a draft. Native macOS acceptance remains open.
 - **[P11b · Cross-screen review](#p11b--cross-screen-review)** implemented and compared. [Workspace](evidence/p11b-workspace.jpg) · [Dialogs](evidence/p11b-dialogs.jpg). After P07d, finish isolated macOS validation and address findings before P12.
 - **[P07c · Diff polish and performance](#p07c--diff-polish-and-performance)** implemented and [visually compared](evidence/p07c-diff-polish.jpg) after [P07b](14-diff-ux.md).
 - **P11 · Terminal lifecycle:** automated pass complete. See [results and remaining manual checks](#terminal-lifecycle-and-recovery).

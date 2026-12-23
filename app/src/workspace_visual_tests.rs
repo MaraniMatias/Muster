@@ -1044,7 +1044,11 @@ fn review_gallery(cx: &mut HeadlessAppContext, directory: &std::path::Path) {
         .unwrap();
         capture_frame(cx, handle, directory, &prefix, "single");
         cx.update_window(handle, |_, window, cx| {
+            window.click("review-composer-range", cx);
+            window.render_frame(cx);
             window.click("review-start-up", cx);
+            window.render_frame(cx);
+            window.press("escape", cx);
             window.render_frame(cx);
         })
         .unwrap();
@@ -1058,7 +1062,7 @@ fn review_gallery(cx: &mut HeadlessAppContext, directory: &std::path::Path) {
                 window.find("save-review-note").bounds().right()
                     <= window.find("inspector-panel").bounds().left()
             );
-            assert!(window.find("review-draft-hint").visible());
+            assert!(window.try_find("review-draft-hint").is_none());
             assert_eq!(window.find("review-next").disabled(), Some(true));
             let range = window.find("review-composer-range");
             assert_eq!(range.label(), Some("new lines 2–3"));
@@ -1068,10 +1072,9 @@ fn review_gallery(cx: &mut HeadlessAppContext, directory: &std::path::Path) {
             let hint = window.find("review-composer-save-shortcut").bounds();
             assert!(controls.right() <= hint.left() || controls.bottom() <= hint.top());
             for name in [
-                "review-start-up",
-                "review-start-down",
-                "review-end-up",
-                "review-end-down",
+                "review-insert-suggestion",
+                "cancel-review-note",
+                "save-review-note",
             ] {
                 let control = window.find(name).bounds();
                 assert!(control.left() >= card.left() && control.right() <= card.right());
@@ -1091,10 +1094,9 @@ fn review_gallery(cx: &mut HeadlessAppContext, directory: &std::path::Path) {
         cx.update_window(handle, |_, window, cx| {
             let draft = window.find("review-composer-card").bounds();
             let id = view.read(cx).review.notes["checkout"][0].id.clone();
-            let saved = window.find(format!("review-card-{id}")).bounds();
-            assert_eq!(saved.left(), draft.left());
-            assert_eq!(saved.right(), draft.right());
-            assert!(saved.bottom() <= draft.top());
+            assert!(window.try_find(format!("review-card-{id}")).is_none());
+            assert!(draft.size.width <= px(680.));
+            assert!(window.find("review-draft-hint").visible());
             window.click("cancel-review-note", cx);
             window.render_frame(cx);
             view.update(cx, |app, cx| {

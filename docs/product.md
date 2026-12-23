@@ -898,9 +898,11 @@ The comment highlight is a decoration, never the clipboard selection.
 With the diff focused, use Shift+Up/Down to select lines and Option+Return
 (Alt+Enter) to explicitly start a comment.
 
-The composer shows the side, range, multiline field, Save note and Cancel.
-Drag its endpoint handles in the + column or use the button pairs before
-and after the range label. In the field, Ctrl+Alt+Up/Down moves the start;
+The editor starts at three lines, grows to six and caps its width at 680 px.
+Editing replaces the saved card in the diff until Save or Cancel. Review output
+still uses the saved version. Drag the endpoints in the + column or open the
+range label to adjust First line and Last line. Escape closes the range
+popover before it can cancel the draft. In the field, Ctrl+Alt+Up/Down moves the start;
 add Shift to move the end. Plain Return inserts a newline. The platform
 modifier+Return saves before the field can insert a newline.
 
@@ -965,7 +967,7 @@ an in-flight restore and starts a fresh read; an old callback cannot restore not
 or clear the new read's loading state.
 
 **Suggest changes is a helper for writing the comment.** The diff header's
-button fills an empty composer from the code captured by the note's own line
+button and the inline Suggestion button fill an empty editor from the note's line
 range. Existing text is never overwritten, and the usual comment export is
 unchanged. This range highlight is not mouse text selection or clipboard
 copying; those interactions are separate work.

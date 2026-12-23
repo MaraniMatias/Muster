@@ -20,6 +20,7 @@ use gpui_kit::component::Theme;
 use gpui_kit::component::{
     input::Textarea,
     menu::{DropdownMenu, PopupMenuItem},
+    popover::Popover,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -755,6 +756,9 @@ fn review_composer_card(
     let Some(input) = composer.input else {
         return div().into_any_element();
     };
+    let range_view = annotation_weak.clone();
+    let suggest = annotation_weak.clone();
+    let (suggest_disabled, suggest_help) = composer.suggest;
     let save = annotation_weak.clone();
     let cancel = annotation_weak.clone();
     let (start, end) = composer.lines;
@@ -764,10 +768,8 @@ fn review_composer_card(
         "Original lines unavailable · Text edits only"
     } else if composer.stale {
         CHANGED
-    } else if composer.editing {
-        "Review uses the saved version"
     } else {
-        "Not included until saved"
+        "Review uses the saved version"
     };
     let save_shortcut_hint = if cfg!(target_os = "macos") {
         "Cmd+Return to save"
@@ -782,20 +784,8 @@ fn review_composer_card(
         .text_xs()
         .text_color(roles.text_muted)
         .min_w_0()
-        // Match the saved card's horizontal inset while sharing the
-        // annotation wrapper's vertical space with the editor.
+        .max_w(px(680.))
         .mx(px(-4.))
-        .my(px(-10.))
-        .rounded(px(crate::theme::compact::CONTROL_RADIUS))
-        .border_1()
-        .border_color(if composer.stale {
-            roles.status.warning
-        } else {
-            roles.accent
-        })
-        .bg(roles.surface)
-        .px_2()
-        .py_1()
         .on_key_down(move |event, _, cx| {
             if event.keystroke.key.eq_ignore_ascii_case("escape") {
                 let _ = cancel_escape.update(cx, |app, cx| app.cancel_review_note(cx));
@@ -805,55 +795,57 @@ fn review_composer_card(
         .child(
             div()
                 .flex()
-                .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(review_card_heading(
-                    IconName::Pencil,
-                    if composer.editing {
-                        "Editing note"
-                    } else {
-                        "Draft note"
-                    },
-                    if composer.stale {
-                        roles.status.warning
-                    } else {
-                        roles.accent
-                    },
-                ))
+                .child(
+                    div()
+                        .text_color(roles.text)
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .child(if composer.editing {
+                            "Editing note"
+                        } else {
+                            "Draft"
+                        }),
+                )
                 .child(
                     div()
                         .id("review-range-controls")
                         .test_support()
-                        .flex()
-                        .min_w_0()
-                        .items_center()
-                        .rounded(px(crate::theme::compact::CONTROL_RADIUS))
-                        .bg(roles.surface_inset)
-                        .gap_1()
-                        .child(edge_controls(
-                            Edge::Start,
-                            composer.steps[0],
-                            annotation_weak,
-                        ))
+                        .relative()
+                        .keep_text_selection("review-range-controls")
                         .child(
-                            div()
-                                .id("review-composer-range")
-                                .test_support()
-                                .px_1()
-                                .text_color(roles.text)
-                                .aria_label(range.clone())
-                                .child(range),
-                        )
-                        .child(edge_controls(Edge::End, composer.steps[1], annotation_weak)),
-                )
-                .child(
-                    div()
-                        .id("review-composer-save-shortcut")
-                        .test_support()
-                        .ml_auto()
-                        .aria_label(save_shortcut_hint)
-                        .child(save_shortcut_hint),
+                            Popover::new("review-range-menu")
+                                .w(px(164.))
+                                .trigger(
+                                    Button::new("review-composer-range")
+                                        .ghost()
+                                        .xsmall()
+                                        .dropdown_caret(true)
+                                        .label(range.clone())
+                                        .accessibility_label(range)
+                                        .resting_tooltip("Adjust the first or last line"),
+                                )
+                                .content(move |_, _, _| {
+                                    div().flex().flex_col().gap_1().children(
+                                        [
+                                            ("First line", Edge::Start, composer.steps[0]),
+                                            ("Last line", Edge::End, composer.steps[1]),
+                                        ]
+                                        .into_iter()
+                                        .map(
+                                            |(label, edge, steps)| {
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .text_sm()
+                                                    .child(label)
+                                                    .child(edge_controls(edge, steps, &range_view))
+                                            },
+                                        ),
+                                    )
+                                }),
+                        ),
                 ),
         )
         .child(
@@ -875,23 +867,26 @@ fn review_composer_card(
                 .flex()
                 .items_center()
                 .flex_wrap()
-                .text_size(px(crate::theme::compact::ROW_TEXT_PX))
                 .gap_1()
                 .mt_1()
                 .child(
-                    div()
-                        .id("review-draft-hint")
-                        .test_support()
-                        .min_w_0()
-                        .when(composer.stale, |hint| hint.text_color(roles.status.warning))
-                        .aria_label(draft_hint)
-                        .child(draft_hint),
+                    Button::new("review-insert-suggestion")
+                        .ghost()
+                        .small()
+                        .label("Suggestion")
+                        .accessibility_label("Insert highlighted code")
+                        .disabled(suggest_disabled)
+                        .resting_tooltip(suggest_help)
+                        .on_click(move |_, window, cx| {
+                            let _ = suggest
+                                .update(cx, |app, cx| app.suggest_review_changes(window, cx));
+                        }),
                 )
-                // Keep the actions together, in tab order, even when the hint needs its own row.
                 .child(
                     div()
                         .flex()
                         .flex_none()
+                        .items_center()
                         .ml_auto()
                         .gap_1()
                         .child(
@@ -905,10 +900,21 @@ fn review_composer_card(
                                 }),
                         )
                         .child(
+                            div()
+                                .id("review-composer-save-shortcut")
+                                .test_support()
+                                .aria_label(save_shortcut_hint)
+                                .child(if cfg!(target_os = "macos") {
+                                    "⌘↵"
+                                } else {
+                                    "Ctrl+Enter"
+                                }),
+                        )
+                        .child(
                             Button::new("save-review-note")
                                 .primary()
                                 .small()
-                                .label("Save note")
+                                .label("Save")
                                 .disabled(!composer_can_save)
                                 .resting_tooltip(if composer_can_save {
                                     save_shortcut_hint
@@ -923,6 +929,16 @@ fn review_composer_card(
                         ),
                 ),
         )
+        .when(composer.editing || composer.stale, |card| {
+            card.child(
+                div()
+                    .id("review-draft-hint")
+                    .test_support()
+                    .when(composer.stale, |hint| hint.text_color(roles.status.warning))
+                    .aria_label(draft_hint)
+                    .child(draft_hint),
+            )
+        })
         .into_any_element()
 }
 
@@ -1129,6 +1145,7 @@ fn diff_notice_row(
 type ComposerInputRef<'a> = Option<&'a Entity<gpui_kit::component::input::TextareaState>>;
 struct ComposerInputs<'a> {
     input: ComposerInputRef<'a>,
+    suggest: (bool, &'static str),
     steps: [[Result<(), &'static str>; 2]; 2],
     stale: bool,
     lines: (usize, usize),
@@ -2308,6 +2325,12 @@ impl TerminalWindow {
             if outcome == AnchorOutcome::Changed {
                 note.outdated = true;
             }
+            // Keep the saved version in review output, but show only its editor in the diff.
+            if self.review.composer.as_ref().is_some_and(|draft| {
+                draft.checkout_id == checkout && draft.editing_id.as_ref() == Some(&note.id)
+            }) {
+                continue;
+            }
             let annotation_id = format!("review-note-{}", note.id);
             if matches!(outcome, AnchorOutcome::Missing | AnchorOutcome::Unknown) {
                 // A line annotation has no row to attach to when an anchor has disappeared.
@@ -2831,6 +2854,7 @@ impl TerminalWindow {
                     mono,
                     ComposerInputs {
                         input: composer_input.as_ref(),
+                        suggest: (suggest_disabled, suggest_help),
                         steps,
                         stale,
                         lines: composer_lines,

@@ -1,19 +1,19 @@
-# Diff comments · P07b, P07c and proposed P07d
+# Diff comments · P07b, P07c and P07d
 
 ## P07d · Inline note editor
 
-**Proposal only · 2026-12-20.** No code changes. [Action plan](13-compact-migration.md#current-work-and-queued-requests). The user finds writing notes awkward even though the controls work. This review compared the 900 × 600 and 1440 × 884 captures with an independent design proposal. It was not a live desktop test.
+**P07d.1–3 complete locally.** [Action plan](13-compact-migration.md#current-work-and-queued-requests). Headless macOS captures passed at both sizes, including in-place editing. Manual interaction remains unverified. P07d.4 is a proposal only.
 
 **Keep:** click or drag in the + lane, immediate focus below the range, draggable endpoints, independent source selection and copy, keyboard access, and separate Save and Send actions. Preserve old/new coordinates, hunk and byte limits, stale-anchor protection and delivery rules.
 
-**Why change it:** four arrows compete with the range label. The input starts at one line while two blue borders, instructions and actions take most of the space. Editing duplicates the saved text above the editor. Suggest changes is in the toolbar, away from the writing area. On wide screens the buttons sit far from the text.
+**Before P07d:** four arrows compete with the range label. The input starts at one line while two blue borders, instructions and actions take most of the space. Editing duplicates the saved text above the editor. Suggest changes is in the toolbar, away from the writing area. On wide screens the buttons sit far from the text.
 
 ### Resume in small steps
 
-1. **Visual proposal only.** Compare [the current editor](evidence/p07c-diff-polish.jpg) with one alternative at both sizes. Show new, editing and collapsed states. Use the same code and range. Stop for feedback. No build, production edits or persistence work needed for this step.
-2. **After approval, simplify the editor.** Try three visible lines growing to six, one focus border, full width in the narrow pane and a roughly 680 px maximum on wide screens. Keep a compact side/range label. Put precise endpoint controls behind it, retaining keyboard shortcuts and direct dragging. Group Suggestion, Cancel and Save with the input. Keep the shortcut beside Save. Do not overwrite typed text with a suggestion.
-3. **Edit in place.** Replace the saved card visually while editing, not in storage. Cancel restores the original. Save updates the same note and excerpt. Keep the distinction between unsaved edits and the version included in a review.
-4. **Decide draft behavior separately.** Today Escape cancels the gesture first, then discards the draft. Proposed: Escape during a drag still restores the previous range; otherwise collapse a nonempty draft to its first line. Reopen with click or keyboard, retaining text, caret and range. Agree on explicit discard, switching files, a second draft, stale patches and closing the window first. Cross-restart autosave is not approved. Do not change stored shapes in the visual pass.
+1. **P07d.1 · Approved mockups.** [900 × 600](evidence/p07d-notes-900.png) · [1440 × 884](evidence/p07d-notes-1440.png). The collapsed state is not implemented.
+2. **P07d.2 · Implemented.** Three lines growing to six, one focus border and a 680 px cap. The range opens First line and Last line controls. Direct dragging and keyboard shortcuts remain available. Suggestion fills only an empty editor. Cancel, the shortcut and Save sit beside it.
+3. **P07d.3 · Implemented.** Only the edited note's saved card is hidden. Review output uses the saved version until Save. Cancel restores the original card. Tests compare the top edges of the editor and saved note, not their different vertical centers.
+4. **P07d.4 · Decide draft behavior separately.** Today Escape cancels the gesture first, then discards the draft. Proposed: Escape during a drag still restores the previous range; otherwise collapse a nonempty draft to its first line. Reopen with click or keyboard, retaining text, caret and range. Agree on explicit discard, switching files, a second draft, stale patches and closing the window first. Cross-restart autosave is not approved. Do not change stored shapes in the visual pass.
 
 Suggested layout, not final copy:
 

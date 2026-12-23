@@ -8139,7 +8139,12 @@ async fn a_review_note_with_a_missing_line_stays_visible_on_its_file(cx: &mut Te
         window.click("edit-review-orphan-note", cx);
         window.render_frame(cx);
         assert!(window.find("review-composer-card").visible());
+        window.click("review-composer-range", cx);
+        window.render_frame(cx);
         assert_eq!(window.find("review-start-up").disabled(), Some(true));
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("review-start-up").is_none());
         let draft = fixture.view.read(cx).review.composer.as_ref().unwrap();
         draft.input.clone().update(cx, |input, cx| {
             input.set_value("Keep the excerpt", window, cx)
@@ -8263,7 +8268,8 @@ async fn review_suggestion_and_export_finish_the_note_and_its_range(cx: &mut Tes
             app.step_review_edge(crate::review::range::Edge::Start, -1, cx);
         });
         window.render_frame(cx);
-        window.click("suggest-review-changes", cx);
+        assert!(window.find("review-insert-suggestion").visible());
+        window.click("review-insert-suggestion", cx);
         let input = fixture
             .view
             .read(cx)
@@ -8276,6 +8282,11 @@ async fn review_suggestion_and_export_finish_the_note_and_its_range(cx: &mut Tes
         assert_eq!(input.read(cx).value().as_str(), "two\nthree");
         input.update(cx, |input, cx| input.set_value("two\nTHREE", window, cx));
         window.render_frame(cx);
+        assert_eq!(
+            window.find("review-insert-suggestion").disabled(),
+            Some(true)
+        );
+        window.click("review-insert-suggestion", cx);
         window.click("suggest-review-changes", cx);
         assert_eq!(
             input.read(cx).value().as_str(),
@@ -9554,7 +9565,11 @@ async fn comment_lane_both_directions_resize_cancel_and_save(cx: &mut TestAppCon
             .view
             .update(cx, |app, cx| app.edit_review_note(&note.id, window, cx));
         window.render_frame(cx);
+        window.click("review-composer-range", cx);
+        window.render_frame(cx);
         window.click("review-start-down", cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
         window.render_frame(cx);
         window.click("cancel-review-note", cx);
         window.render_frame(cx);
@@ -9730,7 +9745,7 @@ async fn comment_lane_keyboard_selection_requires_explicit_add(cx: &mut TestAppC
         let draft = fixture.view.read(cx).review.composer.as_ref().unwrap();
         assert_eq!(draft.line_start, 1);
         let end = draft.line_end;
-        assert_eq!(window.find("review-start-up").disabled(), Some(true));
+        assert!(window.try_find("review-start-up").is_none());
         window.press("ctrl-alt-shift-down", cx);
         window.render_frame(cx);
         window.press("ctrl-alt-down", cx);
@@ -9978,7 +9993,11 @@ async fn diff_code_can_be_selected_and_copied_while_a_note_is_marked(cx: &mut Te
         window.click(("review-new", 1usize), cx);
         window.render_frame(cx);
         assert_eq!(state.read(cx).selected_text(cx), selected);
+        window.click("review-composer-range", cx);
+        window.render_frame(cx);
         window.click("review-start-down", cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
         window.render_frame(cx);
         assert_eq!(state.read(cx).selected_text(cx), selected);
         gpui_kit::base::TextSelection::clear(window, cx);
@@ -10080,8 +10099,8 @@ async fn review_composer_shows_platform_save_shortcut(cx: &mut TestAppContext) {
         let card = window.find("review-composer-card").bounds();
         let patch = window.find("review-toolbar").bounds();
         for id in [
-            "review-start-up",
-            "review-end-down",
+            "review-composer-range",
+            "review-insert-suggestion",
             "cancel-review-note",
             "save-review-note",
         ] {
@@ -10089,7 +10108,14 @@ async fn review_composer_shows_platform_save_shortcut(cx: &mut TestAppContext) {
             assert!(control.left() >= patch.left() && control.right() <= patch.right());
             assert!(control.top() >= card.top() && control.bottom() <= card.bottom());
         }
-        assert!(window.find("review-draft-hint").visible());
+        assert!(window.try_find("review-draft-hint").is_none());
+        assert!(
+            window
+                .find("review-composer-save-shortcut")
+                .bounds()
+                .right()
+                <= window.find("save-review-note").bounds().left()
+        );
         assert_eq!(
             window.find("review-composer-save-shortcut").label(),
             Some(expected_hint),
@@ -10133,12 +10159,16 @@ async fn review_composer_keeps_text_while_widening_and_escape_cancels(cx: &mut T
     assert!(draw_until(&fixture, cx, "save-review-note"));
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
-        // The composer is one row of the diff: the field, the range row and
-        // the footer, with Legacy's padding inside the box and none of it
-        // around it. A card that grows past this has picked up margin again.
+        // Three lines fit at rest without expanding to the six-line maximum.
         let card = window.find("review-composer-card").bounds();
-        assert!(card.size.height <= px(124.), "{card:?}");
+        assert!(
+            (px(110.)..=px(144.)).contains(&card.size.height),
+            "{card:?}"
+        );
+        assert!(card.size.width <= px(680.));
         assert!(window.find("save-review-note").bounds().size.height <= px(24.));
+        window.click("review-composer-range", cx);
+        window.render_frame(cx);
         for id in [
             "review-start-up",
             "review-start-down",
@@ -10151,6 +10181,9 @@ async fn review_composer_keeps_text_while_widening_and_escape_cancels(cx: &mut T
                 "{button:?}"
             );
         }
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("review-start-up").is_none());
         fixture.view.read_with(cx, |app, cx| {
             let state = &app.diff_pane.diff_view.as_ref().unwrap().state;
             assert!(state.read(cx).selected_lines().is_none());
@@ -10469,6 +10502,8 @@ async fn a_saved_note_can_be_copied_edited_and_deleted_from_its_header(cx: &mut 
         window.click(edit, cx);
         window.render_frame(cx);
         assert!(window.try_find("review-composer-card").is_some());
+        assert!(window.try_find(card.clone()).is_none());
+        assert!(window.find("review-draft-hint").visible());
     })
     .unwrap();
     fixture.view.read_with(cx, |app, cx| {
@@ -10552,17 +10587,21 @@ async fn review_endpoint_controls_move_both_ends_without_touching_text(cx: &mut 
         window.render_frame(cx);
     })
     .unwrap();
-    assert!(draw_until(&fixture, cx, "review-start-up"));
+    assert!(draw_until(&fixture, cx, "review-composer-range"));
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("review-range-start").is_none());
-        let range = window.find("review-composer-range").bounds();
+        assert!(window.try_find("review-start-up").is_none());
+        window.click("review-composer-range", cx);
+        window.render_frame(cx);
         assert_eq!(
             window.find("review-start-up").label(),
             Some("Move comment start up")
         );
-        assert!(window.find("review-start-down").bounds().right() <= range.left());
-        assert!(window.find("review-end-up").bounds().left() >= range.right());
+        let first = window.find("review-start-down").bounds();
+        let last = window.find("review-end-down").bounds();
+        assert_eq!(first.left(), last.left());
+        assert!(first.bottom() <= last.top());
         let card = window.find("review-composer-card").bounds();
         let save = window.find("save-review-note").bounds();
         let cancel = window.find("cancel-review-note").bounds();
@@ -10630,7 +10669,7 @@ async fn a_note_can_cover_lines_the_change_removed(cx: &mut TestAppContext) {
         window.render_frame(cx);
     })
     .unwrap();
-    assert!(draw_until(&fixture, cx, "review-start-up"));
+    assert!(draw_until(&fixture, cx, "review-composer-range"));
     let clicked_anchor_y = cx
         .update_window(fixture.handle, |_, window, cx| {
             let input = fixture
@@ -10646,13 +10685,17 @@ async fn a_note_can_cover_lines_the_change_removed(cx: &mut TestAppContext) {
                 input.set_value("this line goes away", window, cx)
             });
             window.render_frame(cx);
-            let clicked_anchor_y = window.find("review-composer-card").bounds().center().y;
+            // The three-line editor and saved card have different heights.
+            // Their top edges must stay anchored to the same source row.
+            let clicked_anchor_y = window.find("review-composer-card").bounds().top();
             // The removed line above it is a start this note may be widened to, and
             // widening says the removed side rather than the added one.
+            window.click("review-composer-range", cx);
+            window.render_frame(cx);
             window.click("review-start-up", cx);
             window.render_frame(cx);
             assert!(
-                (window.find("review-composer-card").bounds().center().y - clicked_anchor_y).abs()
+                (window.find("review-composer-card").bounds().top() - clicked_anchor_y).abs()
                     <= px(2.),
                 "changing the range start must not move the composer off the clicked -3 line"
             );
@@ -10687,11 +10730,7 @@ async fn a_note_can_cover_lines_the_change_removed(cx: &mut TestAppContext) {
             let note_id = fixture.view.read_with(cx, |app, _| {
                 app.review.notes[&fixture.checkout][0].id.clone()
             });
-            window
-                .find(format!("review-card-{note_id}"))
-                .bounds()
-                .center()
-                .y
+            window.find(format!("review-card-{note_id}")).bounds().top()
         })
         .unwrap();
     assert!(
@@ -10758,7 +10797,7 @@ async fn a_note_on_an_added_line_may_start_on_a_removed_one_above_it(cx: &mut Te
         window.render_frame(cx);
     })
     .unwrap();
-    assert!(draw_until(&fixture, cx, "review-start-up"));
+    assert!(draw_until(&fixture, cx, "review-composer-range"));
     cx.update_window(fixture.handle, |_, window, cx| {
         let input = fixture
             .view
