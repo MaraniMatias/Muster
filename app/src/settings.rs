@@ -277,6 +277,7 @@ pub(crate) struct SettingsDraft {
     /// was not showing. A path is also the only seam the panel's tests need: they hand it a
     /// temporary one rather than reaching a person's own settings.
     pub(crate) path: PathBuf,
+    baseline: Option<settings::SettingsBaseline>,
     /// Everything a control reported. The four sizes are not here; see the module note.
     pub(crate) draft: AppSettings,
     /// Where an exported review is written.
@@ -795,9 +796,9 @@ impl TerminalWindow {
         {
             return;
         }
-        let (saved, failure) = match settings::load(&path) {
-            Ok(saved) => (saved, self.dialogs.settings_error.take()),
-            Err(error) => (AppSettings::default(), Some(error)),
+        let (saved, baseline, failure) = match settings::load_for_edit(&path) {
+            Ok((saved, baseline)) => (saved, Some(baseline), self.dialogs.settings_error.take()),
+            Err(error) => (AppSettings::default(), None, Some(error)),
         };
         let ui_font_size = number_field(saved.ui.font_size, window, cx);
         let terminal_font_size = number_field(saved.terminal.font_size, window, cx);
@@ -943,6 +944,7 @@ impl TerminalWindow {
 
         self.dialogs.settings = Some(SettingsDraft {
             path,
+            baseline,
             draft: saved,
             review_storage,
             ui_font_size,
@@ -1099,6 +1101,7 @@ impl TerminalWindow {
         }
         let next = draft.resolve(cx);
         let path = draft.path.clone();
+        let baseline = draft.baseline.clone();
         let storage = draft.review_storage;
         let draft_id = draft.draft_id;
         #[cfg(test)]
@@ -1118,7 +1121,15 @@ impl TerminalWindow {
                     let _guard = SETTINGS_SAVE_LOCK
                         .lock()
                         .unwrap_or_else(|poison| poison.into_inner());
-                    settings::save(&path, &next_to_save)
+                    // A draft built from fallback defaults has no trusted baseline.
+                    // Keep the parse error until repaired, then require a fresh draft.
+                    let Some(baseline) = baseline else {
+                        settings::load(&path)?;
+                        return Err(
+                            "Cancel and reopen Settings to load the repaired file.".to_owned()
+                        );
+                    };
+                    settings::save_if_unchanged(&path, &next_to_save, &baseline)
                 })
                 .await;
 

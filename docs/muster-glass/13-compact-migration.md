@@ -724,6 +724,10 @@ Mounted tests on `5e73dd4` reproduced a pending result selecting its old worktre
 
 On macOS arm64, Rust 1.100.1, the [Release probe](../../core/src/files/quick_find.rs) filtered a synthetic 100,000-path catalog. A slash cannot match a basename, so the search can stop at the 101st path match. For `src/`, the median fell from 4.756 ms to 2.687 µs. A last-path query was effectively unchanged (1.025 vs 1.031 ms), as was a miss (1.974 vs 1.978 ms). Six 100-query means per build, ABBA × 3. This measures filtering only, not directory scanning, rendering or input latency.
 
+### Preferences conflict follow-up
+
+On macOS arm64, Rust 1.100.1, mounted tests reproduced two lost updates on `288039e`: applying after an external edit and applying a fallback draft over a repaired file. Settings now checks the original bytes before writing and again before rename. On conflict it keeps the draft and live appearance intact; cancel and reopen to use the latest file. Temporary-file tests cover missing, empty, removed and externally modified settings, including an unknown field that does not affect the parsed values. No new settings keys or migrations.
+
 ## Technical debt and order of work
 
 | Priority | Evidence | Next change and regression check |

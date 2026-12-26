@@ -337,10 +337,31 @@ pub fn settings_path() -> Result<PathBuf, String> {
 /// document that does not parse are each an error naming the path: a settings file is edited by
 /// hand, so a mistake in it is something to report rather than to paper over with defaults.
 pub fn load(path: &Path) -> Result<AppSettings, String> {
+    load_for_edit(path).map(|(settings, _)| settings)
+}
+
+/// Preserve the exact file the panel read, including unknown fields, whitespace
+/// and the distinction between a missing file and an empty one.
+#[derive(Clone)]
+pub struct SettingsBaseline(Option<std::sync::Arc<[u8]>>);
+
+pub fn load_for_edit(path: &Path) -> Result<(AppSettings, SettingsBaseline), String> {
+    let Some(bytes) = read_bytes(path)? else {
+        return Ok((AppSettings::default(), SettingsBaseline(None)));
+    };
+    let settings = if bytes.iter().all(u8::is_ascii_whitespace) {
+        AppSettings::default()
+    } else {
+        serde_json::from_slice::<AppSettings>(&bytes)
+            .map_err(|error| format!("invalid settings {}: {error}", path.display()))?
+            .clamped()
+    };
+    Ok((settings, SettingsBaseline(Some(bytes.into()))))
+}
+
+fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
     match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(AppSettings::default())
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return Err(format!(
                 "could not inspect settings {}: {error}",
@@ -375,14 +396,7 @@ pub fn load(path: &Path) -> Result<AppSettings, String> {
     if bytes.len() as u64 > STATE_CAP {
         return Err("settings exceed the 64 KiB limit".into());
     }
-    // Empty is a person who opened the file, deleted everything and saved: nothing is set yet,
-    // which is what the defaults say. Not a file that is broken.
-    if bytes.iter().all(u8::is_ascii_whitespace) {
-        return Ok(AppSettings::default());
-    }
-    let settings: AppSettings = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("invalid settings {}: {error}", path.display()))?;
-    Ok(settings.clamped())
+    Ok(Some(bytes))
 }
 
 /// Clamp, then write privately in the same directory, sync, and replace atomically.
@@ -391,7 +405,27 @@ pub fn load(path: &Path) -> Result<AppSettings, String> {
 /// preferences somebody had, and replacing a typo they could have found with the defaults they
 /// never asked for loses the rest of the file too. Callers serialize their own writes.
 pub fn save(path: &Path, settings: &AppSettings) -> Result<(), String> {
-    load(path)?;
+    let (_, baseline) = load_for_edit(path)?;
+    save_if_unchanged(path, settings, &baseline)
+}
+
+/// Check before writing and again before publishing. This narrows the race
+/// with manual edits but is not an atomic compare-and-swap.
+pub fn save_if_unchanged(
+    path: &Path,
+    settings: &AppSettings,
+    baseline: &SettingsBaseline,
+) -> Result<(), String> {
+    let check = || {
+        if read_bytes(path)?.as_deref() != baseline.0.as_deref() {
+            return Err(format!(
+                "{} changed. Cancel and reopen Settings to load the latest file.",
+                path.display()
+            ));
+        }
+        Ok(())
+    };
+    check()?;
     let bytes = serde_json::to_vec_pretty(&settings.clamped())
         .map_err(|error| format!("could not encode settings: {error}"))?;
     if bytes.len() as u64 > STATE_CAP {
@@ -428,20 +462,21 @@ pub fn save(path: &Path, settings: &AppSettings) -> Result<(), String> {
     let mut file = options
         .open(&temp)
         .map_err(|error| format!("could not create the settings temporary file: {error}"))?;
+    let write_error =
+        |error: std::io::Error| format!("could not save settings {}: {error}", path.display());
     let written = (|| {
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        fs::rename(&temp, path)?;
-        File::open(parent)?.sync_all()
+        file.write_all(&bytes).map_err(write_error)?;
+        file.sync_all().map_err(write_error)?;
+        check()?;
+        fs::rename(&temp, path).map_err(write_error)
     })();
-    if let Err(error) = written {
+    if written.is_err() {
         let _ = fs::remove_file(&temp);
-        return Err(format!(
-            "could not save settings {}: {error}",
-            path.display()
-        ));
     }
-    Ok(())
+    written?;
+    File::open(parent)
+        .and_then(|directory| directory.sync_all())
+        .map_err(write_error)
 }
 
 fn bounded(value: f64, limits: SizeLimits, default: f64) -> f64 {
@@ -642,6 +677,31 @@ mod tests {
             load(&path).unwrap_err().contains("wedge"),
             "the error names what it was not"
         );
+    }
+
+    #[test]
+    fn stale_settings_cannot_create_or_replace_an_external_edit() {
+        let home = tempfile::tempdir().unwrap();
+        let path = path_in(&home);
+        let (_, missing) = load_for_edit(&path).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "").unwrap();
+        assert!(save_if_unchanged(&path, &AppSettings::default(), &missing).is_err());
+        let (defaults, empty) = load_for_edit(&path).unwrap();
+        assert_eq!(defaults, AppSettings::default());
+        fs::remove_file(&path).unwrap();
+        assert!(save_if_unchanged(&path, &defaults, &empty).is_err());
+        assert!(!path.exists());
+
+        save_if_unchanged(&path, &defaults, &missing).unwrap();
+        let (current, original) = load_for_edit(&path).unwrap();
+        let external = r#"{"futureOption":true}"#;
+        fs::write(&path, external).unwrap();
+        assert_eq!(load(&path).unwrap(), current);
+        assert!(save_if_unchanged(&path, &current, &original)
+            .unwrap_err()
+            .contains("changed"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), external);
     }
 
     /// A person's only copy of their preferences is the file, so an Apply is not allowed to

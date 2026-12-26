@@ -1154,7 +1154,7 @@ These are not native macOS notifications.
 so a preference added there is a row and a closure rather than a branch in a
 template.
 
-Three things about it are decisions rather than arrangement:
+Four rules govern how the panel applies changes:
 
 - **It is a draft, and nothing reaches the file until Apply.** That is what makes
   Cancel possible, and it is why a size somebody is still typing is never a size
@@ -1167,7 +1167,12 @@ Three things about it are decisions rather than arrangement:
   can fix it, so the fields show the defaults with the failure beside them — and
   Apply refuses, because that file is the only copy of somebody's preferences.
   Editing the draft or resetting it does not clear a file error. Apply
-  retries the write and reports any new failure in the same alert.
+  rechecks the file. After a repair, cancel and reopen Settings to load it.
+- **Apply checks the file before replacing it.** A changed, deleted or newly
+  created file stops Apply and leaves the draft open. Cancel and reopen to
+  load the current file. The check compares the exact bytes, including
+  unknown keys and whitespace. A missing or whitespace-only file opens
+  with defaults. The check before rename is not a filesystem lock.
 
 **The preferences are in four sections, and the panel is a card with a sidebar.**
 The section heading stays in place as fields scroll. A bounded error area

@@ -314,6 +314,75 @@ fn apply_writes_the_draft_and_the_next_open_reads_it_back(cx: &mut TestAppContex
     dispose(&panel.fixture, cx);
 }
 
+#[gpui_kit::test]
+fn apply_does_not_overwrite_preferences_edited_outside_the_panel(cx: &mut TestAppContext) {
+    let panel = open_panel(cx);
+    let original = r#"{"terminal":{"fontSize":16}}"#;
+    let external = r#"{"terminal":{"fontSize":21},"future":{"keep":true}}"#;
+    std::fs::write(panel.path(), original).unwrap();
+    panel.reopen(cx);
+    edit(cx, &panel, |settings| {
+        settings.appearance.mode = PanelAppearance::Graphite
+    });
+    std::fs::write(panel.path(), external).unwrap();
+    apply(cx, &panel);
+    assert_eq!(std::fs::read_to_string(panel.path()).unwrap(), external);
+    cx.update_window(panel.fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        let app = panel.fixture.view.read(cx);
+        let draft = app.dialogs.settings.as_ref().unwrap();
+        assert_eq!(draft.draft.appearance.mode, PanelAppearance::Graphite);
+        assert_eq!(app.frame.appearance.mode, PanelAppearance::Automatic);
+        assert!(window
+            .find("settings-error")
+            .label()
+            .unwrap()
+            .contains("changed"));
+        window.click("settings-cancel", cx);
+    })
+    .unwrap();
+    panel.reopen(cx);
+    assert_eq!(
+        terminal_size_field(&panel, cx).read_with(cx, |field, _| field.value().to_string()),
+        "21"
+    );
+    dispose(&panel.fixture, cx);
+}
+
+#[gpui_kit::test]
+fn repairing_a_broken_file_cannot_publish_the_default_draft_over_it(cx: &mut TestAppContext) {
+    let panel = open_panel(cx);
+    std::fs::write(panel.path(), "{").unwrap();
+    panel.reopen(cx);
+    let repaired = r#"{"editor":{"fontSize":19}}"#;
+    std::fs::write(panel.path(), repaired).unwrap();
+    apply(cx, &panel);
+    assert_eq!(std::fs::read_to_string(panel.path()).unwrap(), repaired);
+    cx.update_window(panel.fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window
+            .find("settings-error")
+            .label()
+            .unwrap()
+            .contains("reopen Settings"));
+        window.click("settings-cancel", cx);
+    })
+    .unwrap();
+    panel.reopen(cx);
+    assert_eq!(
+        panel.fixture.view.read_with(cx, |app, _| app
+            .dialogs
+            .settings
+            .as_ref()
+            .unwrap()
+            .draft
+            .editor
+            .font_size),
+        19.
+    );
+    dispose(&panel.fixture, cx);
+}
+
 /// Somebody edited the file by hand and got it wrong. The panel still opens — on the defaults
 /// it draws, with the failure on screen — because whoever can fix it is who opened it. Apply
 /// then refuses, rather than replacing a typo they could have found.
