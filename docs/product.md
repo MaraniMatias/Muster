@@ -407,6 +407,11 @@ from the file. Two tests pin it: `the_filesystem_root_is_not_a_workdir` in
 `core/src/navigation/tests.rs` and
 `the_filesystem_root_is_not_restored_as_a_workdir` in `app/src/app_tests.rs`.
 
+**Startup selection.** A saved checkout wins if it is available. Otherwise
+Muster selects the launch directory if usable, then Home if available.
+Launching from an archived worktree does not unarchive it. A missing
+saved root keeps its place without becoming the shell's working directory.
+
 **The home workdir is where the panel starts.** It does not move, and nothing
 is put above it, so the workdir directly below it cannot move up either. That
 is the same rule Legacy drew as *Home is always the first workdir*, and it is

@@ -4369,10 +4369,20 @@ struct RestoredNavigation {
     errors: Vec<String>,
 }
 fn restore_navigation(cwd: &Path) -> RestoredNavigation {
+    restore_navigation_from(
+        cwd,
+        std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+        navigation::state_path(),
+    )
+}
+
+fn restore_navigation_from(
+    cwd: &Path,
+    home: Option<&Path>,
+    state_path: Result<PathBuf, String>,
+) -> RestoredNavigation {
     let mut errors = Vec::new();
-    let state_path = navigation::state_path()
-        .map_err(|error| errors.push(error))
-        .ok();
+    let state_path = state_path.map_err(|error| errors.push(error)).ok();
     let (state, workspace_error) = match state_path.as_deref() {
         Some(path) => match navigation::load(path) {
             Ok(state) => (state, None),
@@ -4386,8 +4396,8 @@ fn restore_navigation(cwd: &Path) -> RestoredNavigation {
     let mut nav = Navigation::new();
     let active_checkout_id = state.active_checkout_id.clone();
     nav.restore(&state);
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        match Repo::plain(&home, "startup") {
+    if let Some(home) = home {
+        match Repo::plain(home, "startup") {
             Ok(mut repo) => {
                 repo.name = "Home".into();
                 nav.home = Some(repo.checkouts[0].id.clone());
@@ -4406,19 +4416,19 @@ fn restore_navigation(cwd: &Path) -> RestoredNavigation {
     } else {
         Some(navigation::open_directory(cwd))
     };
-    let mut launched = false;
     match launch {
-        Some(Ok(opened)) => {
-            nav.merge(opened, true);
-            launched = true;
-        }
+        Some(Ok(opened)) => nav.merge(opened, true),
         Some(Err(error)) => errors.push(error),
         None => (),
     }
-    if !launched && let Some(home) = nav.home.clone() {
+    nav.restore_active_checkout(active_checkout_id.as_deref());
+    // Discovery can succeed without selecting anything, e.g. when launched
+    // from an archived worktree. Never unarchive it just to start a shell.
+    if nav.active_checkout.is_none()
+        && let Some(home) = nav.home.clone()
+    {
         nav.select_checkout(&home);
     }
-    nav.restore_active_checkout(active_checkout_id.as_deref());
     RestoredNavigation {
         navigation: nav,
         state_path,

@@ -1471,6 +1471,102 @@ fn no_argument_at_all_leaves_the_directory_undecided() {
     );
 }
 
+#[gpui_kit::test]
+fn restart_from_an_archived_worktree_falls_back_to_home(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    let (archived, path) = sidebar_tests::add_worktree(&fixture, cx);
+    let profile = tempfile::tempdir().unwrap();
+    let file = profile.path().join("native-workspace.json");
+    let mut state = fixture
+        .view
+        .read_with(cx, |app, _| app.navigation.persistent_state());
+    state.archived_checkout_ids = vec![archived.clone()];
+    state.active_checkout_id = None;
+    navigation::save(&file, &state).unwrap();
+    let restored = restore_navigation_from(&path, Some(profile.path()), Ok(file.clone()));
+    assert!(restored.workspace_error.is_none() && restored.errors.is_empty());
+    let nav = restored.navigation;
+    assert!(nav.archived.contains(&archived));
+    assert_eq!(
+        nav.active_checkout.as_ref(),
+        Some(nav.home.as_ref().unwrap())
+    );
+
+    state.active_checkout_id = Some(fixture.checkout.clone());
+    navigation::save(&file, &state).unwrap();
+    let restored = restore_navigation_from(&path, Some(profile.path()), Ok(file));
+    assert_eq!(
+        restored.navigation.active_checkout,
+        state.active_checkout_id
+    );
+    assert!(restored.navigation.archived.contains(&archived));
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+fn restart_round_trip_restores_saved_worktree_and_panel_order(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    let (linked, _) = sidebar_tests::add_worktree(&fixture, cx);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let file = home.path().join("native-workspace.json");
+    let mut nav = Navigation::new();
+    for directory in [
+        home.path(),
+        work.path(),
+        fixture.root.as_path(),
+        launch.path(),
+    ] {
+        nav.merge(navigation::open_directory(directory).unwrap(), true);
+    }
+    let writer = StateWriter::new(file.clone()).unwrap();
+    writer.send(nav.persistent_state());
+    assert!(nav.select_checkout(&linked));
+    nav.panel_layout = PanelLayout::Below;
+    nav.sidebar_width = 317.;
+    nav.panel_width = 251.;
+    nav.column_sidebar_share = 0.42;
+    let expected = nav.persistent_state();
+    writer.send(expected.clone());
+    drop(writer);
+    let restored = restore_navigation_from(launch.path(), Some(home.path()), Ok(file));
+    assert!(restored.workspace_error.is_none() && restored.errors.is_empty());
+    assert_eq!(restored.navigation.persistent_state(), expected);
+    assert_eq!(restored.navigation.active_checkout.as_ref(), Some(&linked));
+    assert!(restored.navigation.active_session.is_none());
+    close(&fixture, cx);
+}
+
+#[test]
+fn restart_keeps_an_unavailable_root_without_selecting_it() {
+    let home = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let file = home.path().join("native-workspace.json");
+    let missing = home.path().canonicalize().unwrap().join("offline");
+    let root = missing.to_str().unwrap();
+    let state = navigation::NavigationState {
+        roots: vec![root.to_owned()],
+        active_checkout_id: Some(muster_core::workspace::checkout_id_for_path(root)),
+        ..Default::default()
+    };
+    navigation::save(&file, &state).unwrap();
+    let restored = restore_navigation_from(launch.path(), Some(home.path()), Ok(file));
+    assert!(restored.workspace_error.is_none());
+    assert!(!restored.errors.is_empty());
+    let nav = restored.navigation;
+    assert!(
+        nav.checkout(state.active_checkout_id.as_ref().unwrap())
+            .unwrap()
+            .is_missing
+    );
+    assert_eq!(
+        nav.active_checkout.as_ref(),
+        Some(&nav.repos[2].checkouts[0].id)
+    );
+    assert_eq!(nav.persistent_state().roots[1], root);
+}
+
 #[test]
 fn the_filesystem_root_is_not_restored_as_a_workdir() {
     let root = std::env::current_dir()

@@ -698,6 +698,12 @@ Mounted tests reproduced three failures on `d56bbd3`: the terminal focus shortcu
 
 Headless checks on macOS arm64 cover keyboard traversal to an edited row, accessible labels for the row and close action, the save modifiers, Escape and focus restoration in a document and diff, and resuming the same note. VoiceOver, physical keyboard traversal and system shortcut conflicts still need the native macOS pass before Linux.
 
+### Workspace restoration follow-up
+
+On macOS arm64, Rust 1.100.1, a regression test on `d667a5c` reproduced an empty selection when Git recognized an archived launch directory but the saved checkout was unavailable. Home now takes over if neither selection succeeds. A valid persisted worktree still wins. No stored shape changed.
+
+Temporary-profile tests cover the last queued write at shutdown, panel sizes and layout, root order, a missing directory, an archived launch and a real linked worktree. They run the startup loader without reviving shell processes. A native quit and relaunch with real display geometry remains part of the macOS checks before Linux.
+
 ## Technical debt and order of work
 
 | Priority | Evidence | Next change and regression check |
