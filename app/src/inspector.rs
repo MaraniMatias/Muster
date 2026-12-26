@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable;
 use gpui_kit::prelude::FluentBuilder;
@@ -18,7 +19,8 @@ use muster_core::workspace::{Checkout, Repo, RepoKind};
 
 use crate::{
     app::{
-        measured_width, ButtonA11y, InspectorTab, TerminalWindow, ViewKind, ViewPin, WidthCache,
+        measured_width, ButtonA11y, InspectorTab, TerminalWindow, ViewKind, ViewOpen, ViewPin,
+        WidthCache,
     },
     command_palette::PaletteAction,
     document::{raster_image_from_bytes, DocumentPreview},
@@ -218,15 +220,57 @@ fn row_control(
         .into_any_element()
 }
 
-/// Whether a click asked for the row to be opened somewhere else instead of acted on.
-///
-/// Meta is accepted beside ctrl because this app runs on both, and on macOS the
-/// muscle memory for "open it in its own window" is cmd rather than ctrl. The
-/// toolkit's own `Modifiers::secondary_key` is the same question with the
-/// platform's answer baked in, and this is where the answer is asked.
-pub(crate) fn opens_elsewhere(event: &gpui_kit::ClickEvent) -> bool {
-    let modifiers = event.modifiers();
-    modifiers.control || modifiers.platform
+/// Bind to the checkout that drew the row, not whichever one is active
+/// when the menu command eventually runs. Copying a name needs no disk IO.
+pub(crate) fn path_menu(
+    checkout: &str,
+    path: &str,
+    available: bool,
+    view: &gpui_kit::WeakEntity<TerminalWindow>,
+) -> impl Fn(PopupMenu, &mut gpui_kit::Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
+    let checkout = checkout.to_owned();
+    let path = path.to_owned();
+    let view = view.clone();
+    move |mut menu, _, _| {
+        for (label, absolute) in [("Copy relative path", false), ("Copy absolute path", true)] {
+            let (view, id, path) = (view.clone(), checkout.clone(), path.clone());
+            menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                let _ = view.update(cx, |app, cx| {
+                    if app.navigation.active_checkout.as_ref() != Some(&id) {
+                        return;
+                    }
+                    let value = if absolute {
+                        let Some(value) = app.document_copy_path(&id, &path) else {
+                            return;
+                        };
+                        value
+                    } else {
+                        path.clone()
+                    };
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(value));
+                    app.push_info("Path copied to clipboard", cx);
+                });
+            }));
+        }
+        let (view, id, path) = (view.clone(), checkout.clone(), path.clone());
+        menu.separator().item(
+            PopupMenuItem::new("Open externally")
+                .icon(IconName::SquareArrowOutUpRight)
+                .disabled(!available)
+                .on_click(move |_, window, cx| {
+                    let _ = view.update(cx, |app, cx| {
+                        if available
+                            && app.navigation.active_checkout.as_ref() == Some(&id)
+                            && !app.navigation.archived.contains(&id)
+                            && let Some((repo, checkout)) = app.document_source(&id)
+                            && !checkout.is_missing
+                        {
+                            app.open_externally(repo, checkout, path.clone(), window, cx);
+                        }
+                    });
+                }),
+        )
+    }
 }
 
 /// The fold of a stacked folder: a transparent control over the same 16px slot
@@ -463,6 +507,7 @@ fn change_file_row(
     roles: Roles,
 ) -> AnyElement {
     let path = file.path.clone();
+    let menu = path_menu(checkout, &path, crate::diff::on_disk(&file.status), view);
     let (directory, name) = change_path(&path);
     let label = change_label(file);
     let id = checkout.to_owned();
@@ -560,7 +605,7 @@ fn change_file_row(
                 Some(label),
                 selected,
                 None,
-                move |_, window, cx| {
+                move |event, window, cx| {
                     let _ = weak.update(cx, |app, cx| {
                         // The status may have refreshed since this row was painted.
                         if app.navigation.active_checkout.as_ref() == Some(&id)
@@ -568,7 +613,14 @@ fn change_file_row(
                                 status.files.iter().any(|file| file.path == path)
                             })
                         {
-                            app.request_open_changes(&id, Some(path.clone()), window, cx);
+                            app.request_diff_destination(
+                                &id,
+                                Some(path.clone()),
+                                None,
+                                ViewOpen::from_click(event),
+                                window,
+                                cx,
+                            );
                         }
                     });
                 },
@@ -576,6 +628,7 @@ fn change_file_row(
         roles,
         selected,
     )
+    .context_menu(menu)
     .into_any_element()
 }
 
@@ -776,6 +829,7 @@ fn sticky_row(
     let depth = ancestor.depth;
     let index = ancestor.index;
     let indent = px(tree_inset(depth));
+    let menu = path_menu(checkout, &path, true, &weak);
     let reveal = weak.clone();
     let fold_checkout = checkout.to_owned();
     row_chrome(
@@ -845,6 +899,7 @@ fn sticky_row(
         roles,
         false,
     )
+    .context_menu(menu)
     .into_any_element()
 }
 
@@ -1177,9 +1232,46 @@ impl TerminalWindow {
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) {
+        self.request_document_with(repo, checkout, path, ViewOpen::Keep, window, cx);
+    }
+
+    pub(crate) fn request_document_with(
+        &mut self,
+        repo: Repo,
+        checkout: Checkout,
+        path: String,
+        mode: ViewOpen,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A second click may arrive while the first read is still pending.
+        // Promote in place instead of resetting the editor or prompting to save.
+        if self
+            .document_pane
+            .document_target
+            .as_ref()
+            .is_some_and(|(id, p)| id == &checkout.id && p == &path)
+            && !self
+                .document_pane
+                .document_errors
+                .contains_key(&(checkout.id.clone(), path.clone()))
+        {
+            if mode == ViewOpen::Keep {
+                self.navigation
+                    .keep_view(&checkout.id, ViewKind::Preview, &path);
+                cx.notify();
+            }
+            return;
+        }
         self.request_document_transition(
             Box::new(move |app, window, cx| {
-                app.request_document_now(repo, checkout, path, window, cx);
+                if app.navigation.active_checkout.as_ref() != Some(&checkout.id) {
+                    if !app.navigation.select_checkout(&checkout.id) {
+                        return;
+                    }
+                    app.persist();
+                }
+                app.request_document_now(repo, checkout, path, mode, window, cx);
             }),
             window,
             cx,
@@ -1191,6 +1283,7 @@ impl TerminalWindow {
         repo: Repo,
         checkout: Checkout,
         path: String,
+        mode: ViewOpen,
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) {
@@ -1198,13 +1291,14 @@ impl TerminalWindow {
         let token = self.document_pane.document_request;
         let checkout_id = checkout.id.clone();
         self.document_pane.document_target = Some((checkout_id.clone(), path.clone()));
-        // The pane is on a file from here on, and the row that says so is
-        // named after it.
-        self.view_pin = Some(ViewPin {
-            checkout_id: checkout_id.clone(),
-            kind: ViewKind::Preview,
-            path: Some(path.clone()),
-        });
+        self.register_view(
+            ViewPin {
+                checkout_id: checkout_id.clone(),
+                kind: ViewKind::Preview,
+                path: Some(path.clone()),
+            },
+            mode,
+        );
         window.blur(cx);
         self.diff_pane.open_diff = None;
         self.frame.focus_pending = false;
@@ -1212,6 +1306,14 @@ impl TerminalWindow {
             .document_errors
             .remove(&(checkout_id.clone(), path.clone()));
         let key = (checkout_id.clone(), path.clone());
+        if let Some(draft) = self.document_pane.drafts.get(&key) {
+            self.files_panel
+                .selected_file
+                .insert(checkout_id.clone(), path.clone());
+            self.document_pane.open_document = Some((checkout_id, draft.preview.clone()));
+            cx.notify();
+            return;
+        }
         self.files_panel.file_loading.insert(key.clone());
         let worker = cx
             .background_executor()
@@ -1888,8 +1990,12 @@ impl TerminalWindow {
         if note.outdated {
             location.push_str(" · Outdated");
         }
+        if note.content.is_suggestion() {
+            location.push_str(" · Suggestion");
+        }
         let snippet: String = note
             .content
+            .as_str()
             .lines()
             .next()
             .unwrap_or_default()
@@ -1952,15 +2058,7 @@ impl TerminalWindow {
                         if !app.inspector_review_available(&checkout) {
                             return;
                         }
-                        let path = app
-                            .review
-                            .notes
-                            .get(&checkout)
-                            .and_then(|notes| notes.iter().find(|note| note.id == id))
-                            .map(|note| note.path.clone());
-                        if let Some(path) = path {
-                            app.request_open_changes(&checkout, Some(path), window, cx);
-                        }
+                        app.request_note(&checkout, &id, window, cx);
                     });
                 },
             ))
@@ -2301,6 +2399,7 @@ impl TerminalWindow {
             );
         }
         body.children(self.changes_review_notes(checkout_id, roles, cx))
+            .children(self.external_notices(checkout_id, roles, cx))
             .into_any_element()
     }
 
@@ -2316,6 +2415,7 @@ impl TerminalWindow {
         let (entry, depth, natural_width) = row;
         let checkout = &owner.1;
         let path = entry.path.clone();
+        let menu = path_menu(&checkout.id, &path, true, &weak);
         let directory = entry.directory;
         let key = (checkout.id.clone(), path.clone());
         let open = self.files_panel.expanded_files.contains(&key);
@@ -2404,23 +2504,6 @@ impl TerminalWindow {
                             if app.navigation.active_checkout.as_ref() != Some(&checkout.id) {
                                 return;
                             }
-                            // Ctrl on Linux and Windows, cmd on
-                            // macOS: the modifier that means "open
-                            // this somewhere else". It is the row's
-                            // only other answer, and it never is both
-                            // at once — a row that opened somewhere
-                            // else and also changed this view would
-                            // be answering a gesture nobody asked.
-                            if opens_elsewhere(event) {
-                                app.open_externally(
-                                    repo.clone(),
-                                    checkout.clone(),
-                                    path.clone(),
-                                    window,
-                                    cx,
-                                );
-                                return;
-                            }
                             if directory {
                                 if empty {
                                     return;
@@ -2443,10 +2526,11 @@ impl TerminalWindow {
                                     app.forget_subtree(&key);
                                 }
                             } else {
-                                app.request_document(
+                                app.request_document_with(
                                     repo.clone(),
                                     checkout.clone(),
                                     path.clone(),
+                                    ViewOpen::from_click(event),
                                     window,
                                     cx,
                                 );
@@ -2458,6 +2542,7 @@ impl TerminalWindow {
             roles,
             selected,
         )
+        .context_menu(menu)
         .into_any_element()
     }
 
@@ -2640,10 +2725,17 @@ impl TerminalWindow {
         {
             children.push(div().px_3().child("No files").into_any_element());
         }
-        // What the opener said about a file of *this* checkout that would not
-        // open. It is drawn under the tree for the same reason the root's own
-        // failure is: a row that stayed where it was looks exactly like one that
-        // opened something, so the refusal is stated where the gesture was made.
+        children.extend(self.external_notices(checkout_id, roles, cx));
+        children
+    }
+
+    fn external_notices(
+        &self,
+        checkout_id: &str,
+        roles: Roles,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut children = Vec::new();
         for ((notice_checkout, path), error) in &self.files_panel.external_notices {
             if notice_checkout.as_str() != checkout_id {
                 continue;

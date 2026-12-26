@@ -51,7 +51,7 @@ fn workspace(material: Material, narrow: bool, cx: &mut Context<TerminalWindow>)
     app.files_panel
         .selected_file
         .insert(id.clone(), file.into());
-    app.view_pin = Some(ViewPin {
+    app.navigation.pin_view(ViewPin {
         checkout_id: id.clone(),
         kind: ViewKind::Preview,
         path: Some(file.into()),
@@ -130,7 +130,7 @@ fn show_patch(app: &mut TerminalWindow) {
     let path = "src/navigation.rs".to_string();
     let patch = "diff --git a/src/navigation.rs b/src/navigation.rs\n--- a/src/navigation.rs\n+++ b/src/navigation.rs\n@@ -1,3 +1,3 @@\n fn offset(row: usize) -> usize {\n-    row - 1\n+    row.saturating_sub(1)\n }\n";
     app.document_pane.open_document = None;
-    app.view_pin = None;
+    app.navigation.views.clear();
     app.files_panel.git_diff.insert(
         (id.clone(), path.clone()),
         navigation::FileDiff {
@@ -770,7 +770,7 @@ fn gallery(
             app.document_pane.open_document = Some(("checkout".into(), DocumentPreview::Text(FilePreview {
                 path: path.into(), text: text.into(),
             })));
-            app.view_pin = Some(ViewPin {checkout_id: "checkout".into(), kind: ViewKind::Preview, path: Some(path.into())});
+            app.navigation.pin_view(ViewPin {checkout_id: "checkout".into(), kind: ViewKind::Preview, path: Some(path.into())});
             cx.notify();
         });
         capture(cx, state);
@@ -844,7 +844,7 @@ fn document_gallery(cx: &mut HeadlessAppContext, directory: &std::path::Path) {
                     DocumentPreview::Text(FilePreview {path: path.into(), text: source.into()})
                 };
                 app.document_pane.open_document = Some(("checkout".into(), preview));
-                app.view_pin = Some(ViewPin { checkout_id: "checkout".into(), kind: ViewKind::Preview, path: Some(path.into()) });
+                app.navigation.pin_view(ViewPin { checkout_id: "checkout".into(), kind: ViewKind::Preview, path: Some(path.into()) });
                 cx.notify();
             });
             capture_frame(cx, handle, directory, &prefix, state);
@@ -1048,8 +1048,74 @@ fn review_gallery(cx: &mut HeadlessAppContext, directory: &std::path::Path) {
             window.render_frame(cx);
             window.click("review-start-up", cx);
             window.render_frame(cx);
+            assert_eq!(
+                window.find("review-first-line").label(),
+                Some("First line  2")
+            );
+            assert_eq!(
+                window.find("review-last-line").label(),
+                Some("Last line  3")
+            );
+            let start = window.find("review-first-line").bounds();
+            let end = window.find("review-end-down").bounds();
+            assert!(start.right() <= window.find("review-start-up").bounds().left());
+            assert!(
+                start.left() >= px(0.)
+                    && end.right() <= window.viewport_size().width
+                    && end.bottom() <= window.viewport_size().height
+            );
+        })
+        .unwrap();
+        capture_frame(cx, handle, directory, &prefix, "range-menu");
+        cx.update_window(handle, |_, window, cx| {
             window.press("escape", cx);
             window.render_frame(cx);
+            let input = view
+                .read(cx)
+                .review
+                .composer
+                .as_ref()
+                .unwrap()
+                .input
+                .clone();
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+            window.render_frame(cx);
+            window.click("review-insert-suggestion", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("save-review-note").disabled(), Some(true));
+            input.update(cx, |input, cx| {
+                input.set_value("    row.checked_sub(1).unwrap_or_default()\n}", window, cx)
+            });
+        })
+        .unwrap();
+        capture_frame(cx, handle, directory, &prefix, "suggestion");
+        cx.update_window(handle, |_, window, cx| {
+            let bounds = window.find("review-composer-card").bounds();
+            for name in [
+                "review-use-comment",
+                "save-review-note",
+                "review-draft-hint",
+            ] {
+                let item = window.find(name).bounds();
+                assert!(
+                    item.left() >= bounds.left()
+                        && item.right() <= bounds.right()
+                        && item.bottom() <= bounds.bottom(),
+                    "{name} {item:?}"
+                );
+            }
+            window.click("review-use-comment", cx);
+            let input = view
+                .read(cx)
+                .review
+                .composer
+                .as_ref()
+                .unwrap()
+                .input
+                .clone();
+            input.update(cx, |input, cx| {
+                input.set_value("Add a test for the first row.", window, cx)
+            });
         })
         .unwrap();
         capture_frame(cx, handle, directory, &prefix, "draft");
@@ -1080,6 +1146,18 @@ fn review_gallery(cx: &mut HeadlessAppContext, directory: &std::path::Path) {
                 assert!(control.left() >= card.left() && control.right() <= card.right());
             }
             assert!(window.try_find("review-range-start").is_none());
+            window.click("collapse-review-note", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        capture_frame(cx, handle, directory, &prefix, "collapsed");
+        cx.update_window(handle, |_, window, cx| {
+            let row = window.find("resume-review-note");
+            assert!(row.visible());
+            assert!(row.bounds().right() <= window.find("inspector-panel").bounds().left());
+            assert!(window.try_find("review-composer-card").is_none());
+            window.click("resume-review-note", cx);
+            window.render_frame(cx);
             window.click("cancel-review-note", cx);
             window.render_frame(cx);
             view.update(cx, |app, cx| {
@@ -1154,6 +1232,52 @@ fn review_gallery(cx: &mut HeadlessAppContext, directory: &std::path::Path) {
             assert!(window.try_find("review-additions").is_none());
             assert_eq!(window.find("review-primary-action").disabled(), Some(true));
             assert_eq!(window.find("changes-copy-review").disabled(), Some(true));
+        })
+        .unwrap();
+        if name == "review" {
+            view.update(cx, |app, cx| {
+                app.review.exporting = false;
+                let diff = app
+                    .files_panel
+                    .git_diff
+                    .get_mut(&("checkout".into(), "src/navigation.rs".into()))
+                    .unwrap();
+                let tail = (4..=80)
+                    .map(|n| format!("// Source line {n}\n"))
+                    .collect::<String>();
+                diff.revision = "context".into();
+                diff.hunks.push(navigation::DiffHunk {
+                    start_line: 1,
+                    end_line: 3,
+                });
+                diff.syntax_sources = Some(["row - 1", "row.saturating_sub(1)"].map(|expr| {
+                    format!("fn offset(row: usize) -> usize {{\n    {expr}\n}}\n{tail}").into()
+                }));
+                cx.notify();
+            });
+            capture_frame(cx, handle, directory, &prefix, "context");
+            cx.update_window(handle, |_, window, cx| {
+                let frame = window.find("review-toolbar").bounds();
+                for id in ["diff-expand-context", "diff-collapse-context"] {
+                    let control = window.find(id).bounds();
+                    assert!(
+                        control.left() >= frame.left()
+                            && control.right() <= frame.right()
+                            && control.bottom() <= frame.bottom(),
+                        "{id}: {control:?}"
+                    );
+                }
+                window.click("diff-expand-context", cx);
+            })
+            .unwrap();
+            capture_frame(cx, handle, directory, &prefix, "full-context");
+            cx.update_window(handle, |_, window, cx| {
+                assert_eq!(window.find("diff-expand-context").disabled(), Some(true));
+                window.click("diff-collapse-context", cx);
+            })
+            .unwrap();
+        }
+        cx.update_window(handle, |_, window, _| {
             window.remove_window();
         })
         .unwrap();
@@ -1449,6 +1573,44 @@ fn capture_workspace_surfaces() {
                 // The tab label and its hit target must stay together even
                 // when the inspector moves from the right edge to the left.
                 cx.update_window(handle, |_, window, cx| {
+                    if matches!(state, "files" | "editor-solid" | "patch") {
+                        let toolbar = window
+                            .find(if state == "patch" {
+                                "review-toolbar"
+                            } else {
+                                "document-header"
+                            })
+                            .bounds();
+                        let surface = if state == "patch" {
+                            window.find("review-patch").bounds()
+                        } else {
+                            let editor = &view
+                                .read(cx)
+                                .document_pane
+                                .document_view
+                                .as_ref()
+                                .unwrap()
+                                .state;
+                            let input = window.find(("input", editor.entity_id())).bounds();
+                            assert_eq!(
+                                input.bottom(),
+                                window.find("document-actions").bounds().top()
+                            );
+                            input
+                        };
+                        assert_eq!(surface.left(), toolbar.left());
+                        assert_eq!(surface.right(), toolbar.right());
+                        assert_eq!(surface.top(), toolbar.bottom());
+                        let corner = pixel(
+                            toolbar.left().as_f32() as u32 + 1,
+                            toolbar.top().as_f32() as u32 + 1,
+                        );
+                        assert_eq!(
+                            corner,
+                            pixel(width / 2, height - 96),
+                            "{width} {name} {state}: toolbar tint"
+                        );
+                    }
                     if state == "files" {
                         let marker = window.find("item-state-src/navigation.rs (note)").bounds();
                         let name = window.find("item-name-src/navigation.rs (note)").bounds();
@@ -1507,6 +1669,41 @@ fn capture_workspace_surfaces() {
                 .unwrap();
                 let panel = pixel(12, 310);
                 assert_eq!(pixel(width / 2, 15), panel, "title and sidebar disagree");
+                if name == "graphite" && matches!(state, "files" | "changes") {
+                    let row = if state == "files" {
+                        "file-control:src/navigation.rs"
+                    } else {
+                        "change-control-src/navigation.rs"
+                    };
+                    cx.update_window(handle, |_, window, cx| window.right_click(row, cx))
+                        .unwrap();
+                    capture_frame(
+                        &mut cx,
+                        handle,
+                        &output,
+                        &format!("{width}-{name}"),
+                        &format!("{state}-path-menu"),
+                    );
+                    cx.update_window(handle, |_, window, cx| {
+                        window.render_frame(cx);
+                        for index in [0usize, 1, 3] {
+                            let item = window.within("items").find(index);
+                            let bounds = item.bounds();
+                            assert!(
+                                item.visible()
+                                    && bounds.left() >= px(0.)
+                                    && bounds.right() <= window.viewport_size().width
+                                    && bounds.top() >= px(0.)
+                                    && bounds.bottom() <= window.viewport_size().height,
+                                "{state}: {bounds:?}"
+                            );
+                        }
+                        window.press("escape", cx);
+                        window.render_frame(cx);
+                    })
+                    .unwrap();
+                    cx.run_until_parked();
+                }
                 if state == "files" && name == "graphite" {
                     cx.update_window(handle, |_, window, cx| window.click("document-grammar", cx))
                         .unwrap();

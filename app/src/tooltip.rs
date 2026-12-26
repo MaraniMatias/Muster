@@ -137,7 +137,7 @@ impl Tooltips {
     }
 
     /// Nothing stays up: the pointer left the window, or pressed a button.
-    fn hide(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn hide(&mut self, cx: &mut Context<Self>) {
         self.resting = None;
         #[cfg(test)]
         {

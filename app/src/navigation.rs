@@ -9,6 +9,15 @@ use muster_core::navigation::{NavigationState, OpenedDirectory, PanelLayout};
 use muster_core::review::ReviewStorage;
 use muster_core::workspace::{Checkout, Repo, RepoKind, Session};
 
+use crate::app::{ViewKind, ViewPin};
+
+/// Ordering and lifetime belong to the row, not to the destination's identity.
+pub(crate) struct ViewSlot {
+    before: usize,
+    pub(crate) pin: ViewPin,
+    temporary: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Navigation {
     pub repos: Vec<Repo>,
@@ -20,6 +29,10 @@ pub(crate) struct Navigation {
     pub folded_checkouts: HashSet<String>,
     pub selected_by_checkout: HashMap<String, String>,
     pub pending: HashMap<String, String>,
+    /// Terminal slots (including pending launches) before each window-local view.
+    /// Sessions keep their own drag order; focusing a view never moves it.
+    pub(crate) views: Vec<ViewSlot>,
+    pending_slots: HashMap<String, usize>,
     pub revision: u64,
     pub sidebar_width: f32,
     /// The Files and Changes panel's own width, while the panel is a column of
@@ -201,16 +214,150 @@ impl Navigation {
         }
         let terminal = start()?;
         let id = session.id.clone();
-        checkout.sessions.push(session);
+        let at = self
+            .pending_slots
+            .get(&id)
+            .map_or(checkout.sessions.len(), |slot| {
+                let earlier = self
+                    .pending_slots
+                    .iter()
+                    .filter(|(key, index)| {
+                        **index < *slot && self.pending.get(*key) == Some(&checkout.id)
+                    })
+                    .count();
+                slot.saturating_sub(earlier).min(checkout.sessions.len())
+            });
+        checkout.sessions.insert(at, session);
         if Some(self.revision) == requested_revision {
             self.select_session(&id);
         }
         Ok(Some(terminal))
     }
 
+    pub(crate) fn reserve_terminal(&mut self, id: &str, checkout: &str) {
+        self.pending_slots
+            .insert(id.to_owned(), self.slot_count(checkout));
+        self.pending.insert(id.to_owned(), checkout.to_owned());
+    }
+
+    pub(crate) fn finish_terminal_request(&mut self, id: &str) {
+        let Some(owner) = self.pending.remove(id) else {
+            return;
+        };
+        if let Some(slot) = self.pending_slots.remove(id)
+            && self.session(id).is_none()
+        {
+            self.remove_slot(&owner, slot);
+        }
+    }
+
+    fn remove_slot(&mut self, checkout: &str, index: usize) {
+        for view in &mut self.views {
+            if view.pin.checkout_id == checkout && view.before > index {
+                view.before -= 1;
+            }
+        }
+        for (id, slot) in &mut self.pending_slots {
+            if self.pending.get(id).is_some_and(|owner| owner == checkout) && *slot > index {
+                *slot -= 1;
+            }
+        }
+    }
+
+    pub(crate) fn slot_count(&self, checkout: &str) -> usize {
+        self.checkout(checkout).map_or(0, |c| c.sessions.len())
+            + self
+                .pending
+                .values()
+                .filter(|id| id.as_str() == checkout)
+                .count()
+    }
+
+    pub(crate) fn pending_slot(&self, checkout: &str, slot: usize) -> bool {
+        self.pending_slots.iter().any(|(id, index)| {
+            *index == slot && self.pending.get(id).is_some_and(|owner| owner == checkout)
+        })
+    }
+
+    fn session_slot(&self, checkout: &str, index: usize) -> usize {
+        (0..=index + self.pending_slots.len())
+            .filter(|&slot| !self.pending_slot(checkout, slot))
+            .nth(index)
+            .expect("at most one slot per pending terminal")
+    }
+
+    pub(crate) fn pin_view(&mut self, pin: ViewPin) {
+        if let Some(slot) = self.views.iter_mut().find(|slot| slot.pin == pin) {
+            slot.temporary = false;
+            return;
+        }
+        self.views.push(ViewSlot {
+            before: self.slot_count(&pin.checkout_id),
+            pin,
+            temporary: false,
+        });
+    }
+
+    /// Reuse the physical slot even if new terminals have opened since.
+    /// A visit never demotes a permanent row or overwrites a different preview
+    /// when the destination already has its own row.
+    pub(crate) fn preview_view(&mut self, pin: ViewPin) -> Option<ViewPin> {
+        if self.views.iter().any(|slot| slot.pin == pin) {
+            return None;
+        }
+        if let Some(slot) = self.views.iter_mut().find(|slot| {
+            slot.temporary && slot.pin.checkout_id == pin.checkout_id && slot.pin.kind == pin.kind
+        }) {
+            return Some(std::mem::replace(&mut slot.pin, pin));
+        }
+        self.views.push(ViewSlot {
+            before: self.slot_count(&pin.checkout_id),
+            pin,
+            temporary: true,
+        });
+        None
+    }
+
+    pub(crate) fn is_preview(&self, pin: &ViewPin) -> bool {
+        self.views
+            .iter()
+            .any(|slot| slot.temporary && slot.pin == *pin)
+    }
+
+    pub(crate) fn keep_view(&mut self, checkout: &str, kind: ViewKind, path: &str) {
+        if let Some(slot) = self.views.iter_mut().find(|slot| {
+            slot.temporary
+                && slot.pin.kind == kind
+                && slot.pin.checkout_id == checkout
+                && slot.pin.path.as_deref() == Some(path)
+        }) {
+            slot.temporary = false;
+        }
+    }
+
+    pub(crate) fn views_in<'a>(
+        &'a self,
+        checkout: &'a str,
+    ) -> impl Iterator<Item = (usize, &'a crate::app::ViewPin)> {
+        self.views
+            .iter()
+            .filter(move |slot| slot.pin.checkout_id == checkout)
+            .map(|slot| (slot.before, &slot.pin))
+    }
+
     pub fn remove_session(&mut self, id: &str) {
-        for checkout in self.repos.iter_mut().flat_map(|repo| &mut repo.checkouts) {
-            checkout.sessions.retain(|session| session.id != id);
+        if let Some((checkout, index)) = self
+            .repos
+            .iter_mut()
+            .flat_map(|r| &mut r.checkouts)
+            .find_map(|c| {
+                let index = c.sessions.iter().position(|session| session.id == id)?;
+                c.sessions.remove(index);
+                Some((c.id.clone(), index))
+            })
+        {
+            let slot = self.session_slot(&checkout, index);
+            self.remove_slot(&checkout, slot);
         }
         self.selected_by_checkout
             .retain(|_, selected| selected != id);
@@ -272,12 +419,29 @@ impl Navigation {
         }
         self.remove_session(id);
         session.checkout_id = target.into();
+        let index = index.min(
+            self.checkout(target)
+                .expect("validated destination")
+                .sessions
+                .len(),
+        );
+        let slot = self.session_slot(target, index);
         let destination = self
             .repos
             .iter_mut()
             .flat_map(|repo| &mut repo.checkouts)
             .find(|checkout| checkout.id == target)
             .expect("validated destination");
+        for view in &mut self.views {
+            if view.pin.checkout_id == target && view.before > slot {
+                view.before += 1;
+            }
+        }
+        for (id, before) in &mut self.pending_slots {
+            if *before >= slot && self.pending.get(id).is_some_and(|owner| owner == target) {
+                *before += 1;
+            }
+        }
         destination
             .sessions
             .insert(index.min(destination.sessions.len()), session);
@@ -891,6 +1055,79 @@ mod tests {
         nav.pending.clear();
         assert!(nav.forget_removed_worktree(&primary).is_err());
         assert!(nav.checkout(&checkout.id).is_some());
+    }
+
+    #[test]
+    fn preview_slots_are_scoped_to_kind_and_checkout_and_preserve_order() {
+        let (_dir, mut nav, id) = fixture();
+        let pin = |checkout: &str, kind, path: &str| ViewPin {
+            checkout_id: checkout.into(),
+            kind,
+            path: Some(path.into()),
+        };
+        let a = pin(&id, ViewKind::Preview, "a");
+        let b = pin(&id, ViewKind::Preview, "b");
+        let diff = pin(&id, ViewKind::Diff, "a");
+        let other = pin("other", ViewKind::Preview, "a");
+        assert!(nav.preview_view(a.clone()).is_none());
+        nav.add_session(session("shell", &id), None);
+        assert!(nav.preview_view(diff.clone()).is_none());
+        assert!(nav.preview_view(other.clone()).is_none());
+        assert!(nav.preview_view(b.clone()).is_some_and(|old| old == a));
+        assert_eq!(
+            nav.views_in(&id).map(|(n, _)| n).collect::<Vec<_>>(),
+            [0, 1]
+        );
+        nav.pin_view(b.clone());
+        assert!(nav.preview_view(a.clone()).is_none());
+        assert!(nav.preview_view(b.clone()).is_none());
+        assert!(!nav.is_preview(&b));
+        for pin in [a, diff, other] {
+            assert!(nav.is_preview(&pin));
+        }
+        assert_eq!(nav.views_in(&id).count(), 3);
+    }
+
+    #[test]
+    fn view_order_tracks_terminal_requests_not_completion_or_selection() {
+        let (_dir, mut nav, id) = fixture();
+        let pin = |kind| ViewPin {
+            checkout_id: id.clone(),
+            kind,
+            path: Some("same.rs".into()),
+        };
+        nav.add_session(session("one", &id), None);
+        nav.pin_view(pin(ViewKind::Diff));
+        nav.reserve_terminal("two", &id);
+        nav.pin_view(pin(ViewKind::Preview));
+        nav.reserve_terminal("three", &id);
+        nav.add_session(session("three", &id), None);
+        nav.finish_terminal_request("three");
+        nav.add_session(session("two", &id), None);
+        nav.finish_terminal_request("two");
+        nav.select_session("one");
+        nav.pin_view(pin(ViewKind::Diff));
+        assert_eq!(
+            nav.checkout(&id)
+                .unwrap()
+                .sessions
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect::<Vec<_>>(),
+            ["one", "two", "three"]
+        );
+        let slots = |nav: &Navigation| nav.views_in(&id).map(|(n, _)| n).collect::<Vec<_>>();
+        assert_eq!(slots(&nav), [1, 2]);
+        nav.remove_session("one");
+        assert_eq!(slots(&nav), [0, 1]);
+        nav.reserve_terminal("failed", &id);
+        nav.pin_view(ViewPin {
+            checkout_id: id.clone(),
+            kind: ViewKind::Diff,
+            path: None,
+        });
+        nav.finish_terminal_request("failed");
+        assert_eq!(slots(&nav), [0, 1, 2]);
     }
 
     #[test]

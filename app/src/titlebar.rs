@@ -427,6 +427,8 @@ pub(crate) enum Crumb {
 pub(crate) enum CrumbTarget {
     /// A session or a checkout, which the sidebar names.
     Navigation(String),
+    View(crate::app::ViewPin),
+    Note(crate::sidebar::OpenItem),
     /// An origin a change set can be measured from.
     Origin(DiffOrigin),
 }
@@ -447,32 +449,82 @@ pub(crate) struct CrumbRow {
 }
 
 impl TerminalWindow {
-    /// Searchable choices of live sessions in the active checkout.
+    /// Use the same view slots and note grouping as the active workdir.
     fn session_rows(&self, checkout_id: &str) -> Rc<Vec<CrumbRow>> {
-        Rc::new(
-            self.navigation
-                .checkout(checkout_id)
-                .into_iter()
-                .flat_map(|checkout| &checkout.sessions)
-                .filter(|session| self.terminals_state.terminals.contains_key(&session.id))
-                .map(|session| CrumbRow {
+        let mut rows = Vec::new();
+        let Some(checkout) = self.navigation.checkout(checkout_id) else {
+            return Rc::new(rows);
+        };
+        let mut views = self.navigation.views_in(checkout_id).peekable();
+        let items = self.items_in(checkout_id);
+        let visible = self.shows_pinned_view();
+        let mut sessions = checkout.sessions.iter();
+        for index in 0..=self.navigation.slot_count(checkout_id) {
+            while let Some((_, pin)) = views.next_if(|(before, _)| *before <= index) {
+                let path = pin.path.as_deref().unwrap_or("All changes");
+                let document = pin.kind == crate::app::ViewKind::Preview;
+                let edited = document
+                    && items.iter().any(|item| {
+                        item.kind == crate::sidebar::OpenKind::Document && item.path == path
+                    });
+                let label = if edited {
+                    format!("{path} (edited)")
+                } else if document {
+                    path.to_owned()
+                } else {
+                    format!("Diff · {path}")
+                };
+                rows.push(CrumbRow {
+                    checked: self.shows_view(pin)
+                        && (document || self.diff_pane.note_target.is_none()),
+                    icon: if document {
+                        IconName::File
+                    } else {
+                        IconName::GitCompare
+                    },
+                    hint: None,
+                    tooltip: Some(label.clone()),
+                    keywords: Vec::new(),
+                    disabled: false,
+                    label,
+                    target: CrumbTarget::View(pin.clone()),
+                });
+            }
+            if !self.navigation.pending_slot(checkout_id, index)
+                && let Some(session) = sessions.next()
+                && self.terminals_state.terminals.contains_key(&session.id)
+            {
+                rows.push(CrumbRow {
                     label: self.session_label(session),
+                    icon: IconName::SquareTerminal,
                     hint: None,
                     tooltip: None,
-                    icon: IconName::SquareTerminal,
                     keywords: vec![session.name.clone()],
-                    checked: self.navigation.active_session.as_deref() == Some(session.id.as_str()),
                     disabled: self.interaction.closing_sessions.contains(&session.id),
+                    checked: !visible
+                        && self.navigation.active_session.as_ref() == Some(&session.id),
                     target: CrumbTarget::Navigation(session.id.clone()),
-                })
-                .collect(),
-        )
+                });
+            }
+        }
+        for note in items
+            .into_iter()
+            .filter(|item| item.kind == crate::sidebar::OpenKind::Diff)
+        {
+            rows.push(CrumbRow {
+                checked: note.shown_by(self),
+                icon: IconName::MessageSquare,
+                hint: None,
+                tooltip: Some(note.label()),
+                keywords: vec!["notes".into()],
+                disabled: false,
+                label: note.label(),
+                target: CrumbTarget::Note(note),
+            });
+        }
+        Rc::new(rows)
     }
 
-    /// What a crumb menu does with the row it was opened on.
-    ///
-    /// The one path every crumb selection takes, so the header, the sidebar and
-    /// the terminal cannot answer the same choice three different ways.
     fn select_crumb_row(
         &mut self,
         target: CrumbTarget,
@@ -480,18 +532,22 @@ impl TerminalWindow {
         cx: &mut Context<Self>,
     ) {
         match target {
-            // A session or a checkout is a navigation, so it asks about a draft first.
             CrumbTarget::Navigation(id) => self.select_crumb_target(&id, window, cx),
-            // An origin is not a move: it asks for the change set to be read again.
             CrumbTarget::Origin(origin) => {
                 self.close_crumb_menu(cx);
                 self.set_diff_origin(origin, cx);
             }
+            CrumbTarget::View(pin) => {
+                self.close_crumb_menu(cx);
+                self.open_pinned_view(&pin, window, cx);
+            }
+            CrumbTarget::Note(note) => {
+                self.close_crumb_menu(cx);
+                self.request_open_item(note, window, cx);
+            }
         }
     }
 
-    /// The name of the open crumb goes back to nothing, so no menu is left
-    /// standing over what was chosen.
     fn close_crumb_menu(&mut self, cx: &mut Context<Self>) {
         self.interaction.open_crumb = None;
         cx.notify();
@@ -1130,8 +1186,8 @@ impl TerminalWindow {
                     crumb_menu(
                         &state,
                         rows.clone(),
-                        "Search terminals…",
-                        "Terminals",
+                        "Search terminals, files and notes…",
+                        "Open items",
                         if document {
                             None
                         } else {

@@ -1045,13 +1045,13 @@ fn a_note_is_a_row_that_says_how_many(cx: &mut TestAppContext) {
 async fn clicking_a_review_item_switches_to_its_worktree(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
     let (worktree, path) = add_worktree(&fixture, cx);
-    std::fs::write(path.join("notes.txt"), "review this\n").unwrap();
+    std::fs::write(path.join("notes.txt"), "review this\n".repeat(500)).unwrap();
     let note = muster_core::review::ReviewNote {
         id: "review-note".into(),
         checkout_id: worktree.clone(),
         path: "notes.txt".into(),
         side: muster_core::review::ReviewSide::New,
-        line_start: 1,
+        line_start: 350,
         line_end: None,
         content: "look at this".into(),
         code: "review this".into(),
@@ -1098,6 +1098,29 @@ async fn clicking_a_review_item_switches_to_its_worktree(cx: &mut TestAppContext
     })
     .await;
     cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.find("review-card-review-note").visible());
+        assert!(
+            window.find("select-view-diff:notes.txt").bounds().top()
+                < window.find("select-item-notes.txt (note)").bounds().top()
+        );
+        window.press("home", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("review-card-review-note").is_none());
+        window.click("item-crumb", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("crumb-menu-row-1", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
         window.render_frame(cx);
         assert!(window.find("review-card-review-note").visible());
         assert_eq!(
@@ -1154,13 +1177,9 @@ async fn a_file_on_screen_is_a_row_and_the_terminal_is_not(cx: &mut TestAppConte
     dispose(&fixture, cx);
 }
 
-/// Reading through files leaves one row, and it is the one on screen.
-///
-/// The row is the pane's, not the file's: ten files read in a row are one
-/// thing being looked at, and ten rows would be ten claims about work that
-/// nobody is doing.
+/// Opening different files keeps independent slots; selecting one must not reorder them.
 #[gpui_kit::test]
-async fn reading_through_files_leaves_one_row(cx: &mut TestAppContext) {
+async fn reading_through_files_preserves_their_opening_order(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
     let checkout = fixture.checkout.clone();
     for path in ["one.txt", "two.txt", "three.txt"] {
@@ -1186,10 +1205,14 @@ async fn reading_through_files_leaves_one_row(cx: &mut TestAppContext) {
     }
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
+        let one = window.find("select-view-one.txt");
+        let two = window.find("select-view-two.txt");
+        let three = window.find("select-view-three.txt");
         assert!(
-            window.try_find("select-view-one.txt").is_none(),
-            "the row follows the file on screen rather than growing one row per file"
+            one.bounds().top() < two.bounds().top() && two.bounds().top() < three.bounds().top()
         );
+        assert_eq!(one.selected(), Some(false));
+        assert_eq!(three.selected(), Some(true));
         assert_eq!(
             window.find("select-view-three.txt").label(),
             Some("Preview of three.txt in main"),
@@ -6808,12 +6831,12 @@ fn pick_session(fixture: &Fixture, index: usize, stale: bool, cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-async fn session_picker_rechecks_the_target_before_discarding_edits(cx: &mut TestAppContext) {
+async fn session_picker_preserves_edits_until_explicit_discard(cx: &mut TestAppContext) {
     switch_from_draft(cx, "Discard").await;
 }
 
 #[gpui_kit::test]
-async fn session_picker_saves_edits_before_switching(cx: &mut TestAppContext) {
+async fn session_picker_preserves_edits_until_explicit_save(cx: &mut TestAppContext) {
     switch_from_draft(cx, "Save").await;
 }
 
@@ -6857,47 +6880,57 @@ async fn switch_from_draft(cx: &mut TestAppContext, choice: &str) {
         window.input("unsaved", cx);
     })
     .unwrap();
-    for (closing, answer) in [(false, "Cancel"), (true, "Discard"), (false, choice)] {
-        pick_session(&fixture, index, false, cx);
-        assert!(confirmation_open(fixture.handle, cx));
-        if closing {
-            fixture.view.update(cx, |app, _| {
-                app.interaction.closing_sessions.insert(target.clone());
-            });
-        }
-        answer_confirmation(fixture.handle, answer, cx);
-        cx.run_until_parked();
-        if answer == "Save" {
-            cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
-                fixture.view.read(cx).navigation.active_session.as_ref() == Some(target)
-            })
-            .await;
-        }
+    // A destination which closes before the decision completes cannot
+    // take the draft with it.
+    fixture.view.update(cx, |app, _| {
+        app.document_pane.document_view.as_mut().unwrap().saving = true;
+    });
+    pick_session(&fixture, index, false, cx);
+    assert!(!confirmation_open(fixture.handle, cx));
+    cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
-            let switched = !closing && answer != "Cancel";
-            assert_eq!(
-                app.navigation.active_session.as_ref(),
-                Some(if switched { target } else { &initial })
+            app.interaction.closing_sessions.insert(target.clone());
+            app.document_pane.document_view.as_mut().unwrap().saving = false;
+            app.continue_document_transition(window, cx);
+            assert_eq!(app.navigation.active_session.as_ref(), Some(&initial));
+            let editor = app.document_pane.document_view.as_ref().unwrap();
+            assert!(
+                editor.is_dirty() && editor.state.read(cx).text().to_string().contains("unsaved")
             );
-            let document = app.document_pane.document_view.as_ref();
-            if switched {
-                assert!(document.is_none());
-            } else {
-                let editor = document.expect("no valid destination: preserve the source editor");
-                assert!(
-                    editor.is_dirty()
-                        && editor.state.read(cx).text().to_string().contains("unsaved")
-                );
-            }
-            assert!(app.document_pane.pending_document_transition.is_none());
             app.interaction.closing_sessions.remove(target);
         });
-        let disk = std::fs::read_to_string(&path).unwrap();
-        if answer == "Save" {
-            assert!(disk.contains("unsaved"));
-        } else {
-            assert_eq!(disk, "// original\n");
-        }
+    })
+    .unwrap();
+    pick_session(&fixture, index, false, cx);
+    assert!(!confirmation_open(fixture.handle, cx));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "// original\n");
+    for answer in ["Cancel", choice] {
+        cx.update_window(fixture.handle, |_, window, cx| {
+            window.render_frame(cx);
+            let app = fixture.view.read(cx);
+            assert_eq!(app.navigation.active_session.as_ref(), Some(target));
+            assert!(app.document_pane.document_view.is_none());
+            assert!(app.document_pane.pending_document_transition.is_none());
+            assert!(app
+                .document_pane
+                .drafts
+                .contains_key(&(fixture.checkout.clone(), "draft.rs".into())));
+            window.click("close-view-draft.rs", cx);
+        })
+        .unwrap();
+        assert!(confirmation_open(fixture.handle, cx));
+        answer_confirmation(fixture.handle, answer, cx);
+        cx.run_until_parked();
+    }
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture.view.read(cx).document_pane.drafts.is_empty()
+    })
+    .await;
+    let disk = std::fs::read_to_string(&path).unwrap();
+    if choice == "Save" {
+        assert!(disk.contains("unsaved"));
+    } else {
+        assert_eq!(disk, "// original\n");
     }
     dispose(&fixture, cx);
 }

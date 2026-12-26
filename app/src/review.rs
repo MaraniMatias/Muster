@@ -268,7 +268,7 @@ impl ReviewState {
     }
 
     /// Counts and Markdown output use the same saved versions, never draft text.
-    fn included_notes(&self, checkout: &str) -> impl Iterator<Item = &ReviewNote> {
+    pub(crate) fn included_notes(&self, checkout: &str) -> impl Iterator<Item = &ReviewNote> {
         self.notes
             .get(checkout)
             .into_iter()
@@ -342,9 +342,11 @@ pub(crate) struct ReviewComposer {
     pub(crate) source: Option<Rc<Source>>,
     pub(crate) side: ReviewSide,
     pub(crate) line_start: usize,
+    pub(crate) suggestion: bool,
     pub(crate) line_end: usize,
     pub(crate) code: String,
     pub(crate) editing_id: Option<String>,
+    pub(crate) collapsed: bool,
     pub(crate) input: Entity<TextareaState>,
     _save_keys: gpui_kit::Subscription,
     _subscription: gpui_kit::Subscription,
@@ -365,35 +367,50 @@ impl ReviewComposer {
             .is_some_and(|source| source.current(app) && source.has_range(self.span()))
     }
 
-    // An old note with a missing anchor still allows edits to its prose.
-    pub(crate) fn can_save(&self, app: &TerminalWindow) -> bool {
-        if app.navigation.active_checkout.as_ref() != Some(&self.checkout_id)
-            || !app
+    fn in_open_diff(&self, app: &TerminalWindow) -> bool {
+        app.navigation.active_checkout.as_ref() == Some(&self.checkout_id)
+            && app
                 .diff_pane
                 .open_diff
                 .as_ref()
                 .is_some_and(|(checkout, path)| {
                     checkout == &self.checkout_id && path.as_ref().is_none_or(|p| p == &self.path)
                 })
-        {
-            return false;
+    }
+
+    fn original_at_anchor<'a>(&self, review: &'a ReviewState) -> Option<&'a ReviewNote> {
+        let id = self.editing_id.as_ref()?;
+        review.notes.get(&self.checkout_id)?.iter().find(|note| {
+            &note.id == id
+                && note.path == self.path
+                && note.side == self.side
+                && note.line_start == self.line_start
+                && note.line_end.unwrap_or(note.line_start) == self.line_end
+                && note.code == self.code
+        })
+    }
+
+    // Moving just an endpoint or clearing a saved note is still unsaved work.
+    pub(crate) fn has_changes(&self, review: &ReviewState, cx: &gpui_kit::App) -> bool {
+        let text = self.input.read(cx).value();
+        if self.editing_id.is_none() {
+            return !text.is_empty();
         }
-        self.current(app)
-            || self.editing_id.as_ref().is_some_and(|id| {
-                app.review
-                    .notes
-                    .get(&self.checkout_id)
-                    .into_iter()
-                    .flatten()
-                    .any(|note| {
-                        &note.id == id
-                            && note.path == self.path
-                            && note.side == self.side
-                            && note.line_start == self.line_start
-                            && note.line_end.unwrap_or(note.line_start) == self.line_end
-                            && note.code == self.code
-                    })
-            })
+        self.original_at_anchor(review).is_none_or(|note| {
+            note.content.as_str() != text.as_str()
+                || note.content.is_suggestion() != self.suggestion
+        })
+    }
+
+    pub(crate) fn replacement_unchanged(&self, cx: &gpui_kit::App) -> bool {
+        self.suggestion && self.input.read(cx).value().as_str() == self.code
+    }
+
+    // An old note with a missing anchor still allows edits to its prose.
+    pub(crate) fn can_save(&self, app: &TerminalWindow) -> bool {
+        !self.collapsed
+            && self.in_open_diff(app)
+            && (self.current(app) || self.original_at_anchor(&app.review).is_some())
     }
 }
 
@@ -420,7 +437,7 @@ fn review_save_keys(
         {
             let edge = if mods.shift { Edge::End } else { Edge::Start };
             let delta = if event.keystroke.key == "up" { -1 } else { 1 };
-            let _ = weak.update(cx, |app, cx| app.step_review_edge(edge, delta, cx));
+            let _ = weak.update(cx, |app, cx| app.step_review_edge(edge, delta, window, cx));
             cx.stop_propagation();
             return;
         }
@@ -514,24 +531,53 @@ impl TerminalWindow {
         self.complete_review_notes(checkout, &completed, cx);
     }
 
-    /// Insert the note's captured range as editable comment text. This is not
-    /// clipboard selection and never changes the captured source or export format.
+    /// Start a replacement only from an empty comment. Keep the original
+    /// excerpt separate for drift detection and the review's source block.
     pub(crate) fn suggest_review_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(composer) = self
             .review
             .composer
             .as_ref()
-            .filter(|composer| composer.current(self))
+            .filter(|composer| !composer.collapsed && composer.current(self))
         else {
             return;
         };
-        if !composer.input.read(cx).value().is_empty() {
+        if composer.suggestion || !composer.input.read(cx).value().is_empty() {
             return;
         }
         let input = composer.input.clone();
         let code = composer.code.clone();
-        input.update(cx, |input, cx| input.set_value(code, window, cx));
+        self.review
+            .composer
+            .as_mut()
+            .expect("open composer")
+            .suggestion = true;
+        input.update(cx, |input, cx| {
+            input.set_placeholder("Enter replacement code", window, cx);
+            input.set_value(code, window, cx);
+        });
         input.read(cx).focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn comment_instead(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self
+            .review
+            .composer
+            .as_mut()
+            .filter(|draft| draft.suggestion && !draft.collapsed)
+        else {
+            return;
+        };
+        let clear_seed = draft.replacement_unchanged(cx);
+        draft.suggestion = false;
+        draft.input.update(cx, |input, cx| {
+            input.set_placeholder("What should change here?", window, cx);
+            if clear_seed {
+                input.set_value("", window, cx);
+            }
+        });
+        draft.input.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
@@ -554,6 +600,13 @@ impl TerminalWindow {
             end: range.start().max(range.end()),
         };
         if let Some(draft) = self.review.composer.as_ref() {
+            if draft.collapsed {
+                self.push_info(
+                    "Resume the draft before adjusting its range or starting another note.",
+                    cx,
+                );
+                return;
+            }
             // Use the same edge as the pointer lane, retaining the input and caret.
             if draft.path == range.path().as_str()
                 && span.start == span.end
@@ -564,10 +617,10 @@ impl TerminalWindow {
                     range.side(),
                     span.start,
                 );
-                let next = source.locate(&target).and_then(|i| {
-                    source.resize(draft.span(), source.edge_at(draft.span(), &target), i)
-                });
-                self.adjust_review_range(next, cx);
+                let next = source
+                    .locate(&target)
+                    .and_then(|i| source.click(draft.span(), i));
+                self.adjust_review_range(next, window, cx);
             } else {
                 self.push_info(
                     "Save or cancel the open draft before starting another note.",
@@ -599,6 +652,8 @@ impl TerminalWindow {
             }
         };
         let Span { side, start, end } = span;
+        self.navigation
+            .keep_view(&source.checkout, crate::app::ViewKind::Diff, &source.path);
         let input = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx).auto_grow(3, 6);
             input.set_placeholder("What should change here?", window, cx);
@@ -617,6 +672,8 @@ impl TerminalWindow {
             line_end: end,
             code,
             editing_id: None,
+            suggestion: false,
+            collapsed: false,
             input,
             _save_keys: save_keys,
             _subscription: subscription,
@@ -632,7 +689,7 @@ impl TerminalWindow {
     ) {
         if let Some(draft) = &self.review.composer {
             if draft.editing_id.as_deref() == Some(id) {
-                draft.input.read(cx).focus_handle(cx).focus(window, cx);
+                self.resume_review_note(window, cx);
             } else {
                 self.push_info(
                     "Save or cancel the open draft before editing another note.",
@@ -655,10 +712,20 @@ impl TerminalWindow {
         else {
             return;
         };
+        self.navigation
+            .keep_view(&note.checkout_id, crate::app::ViewKind::Diff, &note.path);
         let input = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx).auto_grow(3, 6);
-            input.set_placeholder("What should change here?", window, cx);
-            input.set_value(note.content.clone(), window, cx);
+            input.set_placeholder(
+                if note.content.is_suggestion() {
+                    "Enter replacement code"
+                } else {
+                    "What should change here?"
+                },
+                window,
+                cx,
+            );
+            input.set_value(note.content.as_str().to_owned(), window, cx);
             input
         });
         input.read(cx).focus_handle(cx).focus(window, cx);
@@ -675,6 +742,8 @@ impl TerminalWindow {
             line_end,
             code: note.code,
             editing_id: Some(note.id),
+            suggestion: note.content.is_suggestion(),
+            collapsed: false,
             input,
             source,
             _save_keys: save_keys,
@@ -707,7 +776,13 @@ impl TerminalWindow {
         ))
     }
 
-    pub(crate) fn step_review_edge(&mut self, edge: Edge, delta: isize, cx: &mut Context<Self>) {
+    pub(crate) fn step_review_edge(
+        &mut self,
+        edge: Edge,
+        delta: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(draft) = self.review.composer.as_ref() else {
             return;
         };
@@ -716,12 +791,13 @@ impl TerminalWindow {
             .as_ref()
             .ok_or(CHANGED)
             .and_then(|source| source.step(draft.span(), edge, delta));
-        self.adjust_review_range(next, cx);
+        self.adjust_review_range(next, window, cx);
     }
 
     pub(crate) fn adjust_review_range(
         &mut self,
         next: Result<Span, &'static str>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(draft) = self.review.composer.as_ref() else {
@@ -738,6 +814,12 @@ impl TerminalWindow {
         match result {
             Ok((span, code)) => {
                 let draft = self.review.composer.as_mut().expect("draft was checked");
+                // A seed follows its anchor only until the user starts writing.
+                if draft.replacement_unchanged(cx) {
+                    draft
+                        .input
+                        .update(cx, |input, cx| input.set_value(code.clone(), window, cx));
+                }
                 draft.side = span.side;
                 draft.line_start = span.start;
                 draft.line_end = span.end;
@@ -760,6 +842,17 @@ impl TerminalWindow {
             self.push_error("A review note cannot be longer than 8 KiB.", cx);
             return;
         }
+        if composer.replacement_unchanged(cx) {
+            self.push_info("Edit the proposed code before saving a suggestion.", cx);
+            return;
+        }
+        let content = if composer.suggestion {
+            review::ReviewContent::Suggestion {
+                replacement: content,
+            }
+        } else {
+            review::ReviewContent::Comment(content)
+        };
         if composer.code.len() > MAX_NOTE_CODE_BYTES {
             self.push_error("A review note cannot anchor more than 8 KiB of code.", cx);
             return;
@@ -826,6 +919,52 @@ impl TerminalWindow {
         // diff until another note takes the mark over or that note is deleted.
         self.review.marked = applied;
         cx.notify();
+    }
+
+    pub(crate) fn collapse_review_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.review.composer.as_ref() else {
+            return;
+        };
+        if draft.has_changes(&self.review, cx) {
+            self.review
+                .composer
+                .as_mut()
+                .expect("draft was checked")
+                .collapsed = true;
+        } else {
+            self.review.composer = None;
+        }
+        if let Some(view) = &self.diff_pane.diff_view {
+            view.state.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn resume_review_note(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(draft) = self.review.composer.as_ref() else {
+            return false;
+        };
+        if !draft.in_open_diff(self)
+            || !self.diff_pane.diff_view.as_ref().is_some_and(|view| {
+                view.ready.contains(&draft.path)
+                    && !view.state.read(cx).is_file_collapsed(&draft.path)
+            })
+        {
+            self.push_info(
+                format!("Open the diff for {} to resume the draft.", draft.path),
+                cx,
+            );
+            return false;
+        }
+        let draft = self.review.composer.as_mut().expect("draft was checked");
+        draft.collapsed = false;
+        draft.input.read(cx).focus_handle(cx).focus(window, cx);
+        cx.notify();
+        true
     }
 
     pub(crate) fn cancel_review_note(&mut self, cx: &mut Context<Self>) {

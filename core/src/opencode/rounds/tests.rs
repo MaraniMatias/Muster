@@ -63,7 +63,7 @@ fn heavy_round(checkout_id: &str, id: &str, status: RoundStatus) -> ReviewRound 
         side: ReviewSide::New,
         line_start: 10,
         line_end: None,
-        content: "c".repeat(MAX_NOTE_CONTENT_BYTES),
+        content: crate::review::ReviewContent::Comment("c".repeat(MAX_NOTE_CONTENT_BYTES)),
         code: "x".repeat(MAX_NOTE_CODE_BYTES),
         code_hash: review_anchor_hash("anchor"),
         outdated: false,
@@ -935,6 +935,34 @@ fn a_state_directory_that_is_a_link_or_a_public_place_is_refused() {
 }
 
 #[test]
+fn a_replacement_reaches_the_agent_as_distinct_code_and_survives_round_storage() {
+    let fixture = Fixture::start();
+    let mut review = note(&fixture.checkout.id, "suggestion-1");
+    review.content = crate::review::ReviewContent::Suggestion {
+        replacement: "    let x = 2;".into(),
+    };
+    let notes = [review];
+    let markdown =
+        crate::review::build_review_markdown(&notes, &crate::review::ReviewContext::default());
+    let round = fixture
+        .store
+        .send_round(&fixture.client, fixture.request(&notes, &markdown))
+        .unwrap();
+    assert_eq!(fixture.service.prompts(), vec![round.prompt.clone()]);
+    assert_eq!(
+        round.prompt,
+        crate::review::build_round_prompt(&markdown, &round.marker).trim()
+    );
+    assert!(round.prompt.contains("```{10}\nlet x = 1;\n```"));
+    assert!(round.prompt.contains("```suggestion\n    let x = 2;\n```"));
+    let reopened = RoundStore::open_in(&fixture.home.path().join(".muster")).unwrap();
+    assert_eq!(
+        reopened.round(&fixture.checkout.id, &round.id).unwrap(),
+        Some(round)
+    );
+}
+
+#[test]
 fn a_round_is_on_disk_with_its_marker_and_its_exact_prompt_before_the_request_goes_out() {
     let fixture = Fixture::start();
 
@@ -1415,7 +1443,11 @@ fn a_note_that_could_not_be_delivered_is_refused_before_it_is_claimed() {
     let notes = fixture.notes();
     let undeliverable: [fn(&mut ReviewNote); 5] = [
         |note| note.content = "   ".into(),
-        |note| note.content = "x".repeat(crate::review::MAX_NOTE_CONTENT_BYTES + 1),
+        |note| {
+            note.content = crate::review::ReviewContent::Comment(
+                "x".repeat(crate::review::MAX_NOTE_CONTENT_BYTES + 1),
+            )
+        },
         |note| note.code = "x".repeat(crate::review::MAX_NOTE_CODE_BYTES + 1),
         |note| note.path = "../../outside.rs".into(),
         // An id is one line of the store's claim, so one with a line break in it is a
@@ -1938,7 +1970,7 @@ fn what_a_forgotten_review_keeps_does_not_grow_with_the_review_it_sent() {
         let mut state = RoundFile::default();
         for index in 0..64 {
             let mut review = note(&fixture.checkout.id, &format!("note-{index}"));
-            review.content = "c".repeat(content);
+            review.content = crate::review::ReviewContent::Comment("c".repeat(content));
             review.code = "x".repeat(code);
             let mut round = heavy_round(
                 &fixture.checkout.id,

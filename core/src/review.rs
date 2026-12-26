@@ -100,8 +100,35 @@ pub struct DiffLine {
     pub mark: char,
 }
 
-/// A note as it is persisted: the exported shape, so a review that has been sent can
-/// still be shown and exported again without re-reading the diff.
+/// Comments are plain strings. Only an explicit replacement carries code intent;
+/// never infer it from a comment's punctuation, fences or similarity to the source.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum ReviewContent {
+    Comment(String),
+    Suggestion { replacement: String },
+}
+
+impl ReviewContent {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Comment(text) => text,
+            Self::Suggestion { replacement } => replacement,
+        }
+    }
+
+    pub fn is_suggestion(&self) -> bool {
+        matches!(self, Self::Suggestion { .. })
+    }
+}
+
+impl From<&str> for ReviewContent {
+    fn from(text: &str) -> Self {
+        Self::Comment(text.to_owned())
+    }
+}
+
+/// A note carries the captured source so history can be exported without rereading a diff.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewNote {
@@ -111,7 +138,7 @@ pub struct ReviewNote {
     pub side: ReviewSide,
     pub line_start: usize,
     pub line_end: Option<usize>,
-    pub content: String,
+    pub content: ReviewContent,
     /// Captured from the diff when the note was created; exports never re-read it.
     pub code: String,
     pub code_hash: String,
@@ -165,6 +192,10 @@ pub fn review_note_snapshot(note: &ReviewNote) -> String {
         .map(|line| line.to_string())
         .unwrap_or_default();
     let mut snapshot = String::new();
+    // A suggestion cannot settle a comment with identical text, or vice versa.
+    if note.content.is_suggestion() {
+        snapshot.push_str("suggestion:");
+    }
     for field in [
         note.id.as_str(),
         note.checkout_id.as_str(),
@@ -231,10 +262,13 @@ pub fn check_review_note(note: &ReviewNote) -> Result<(), String> {
     {
         return Err("a review note must name a file inside the checkout".into());
     }
-    if note.content.trim().is_empty() {
+    if note.content.as_str().trim().is_empty() {
         return Err("a review note cannot be empty".into());
     }
-    if note.content.len() > MAX_NOTE_CONTENT_BYTES {
+    if note.content.is_suggestion() && note.content.as_str() == note.code {
+        return Err("a suggestion must change the selected code".into());
+    }
+    if note.content.as_str().len() > MAX_NOTE_CONTENT_BYTES {
         return Err("a review note cannot be longer than 8 KiB".into());
     }
     if note.code.len() > MAX_NOTE_CODE_BYTES {
@@ -429,8 +463,20 @@ fn build_note_block(note: &ReviewNote, language: fn(&str) -> &'static str) -> St
         let fence = code_fence(&note.code);
         format!("{fence}{language}{{{lines}}}\n{}\n{fence}\n", note.code)
     };
+    if let ReviewContent::Suggestion { replacement } = &note.content {
+        let fence = code_fence(replacement);
+        let side = note.side.as_str();
+        let target = match note.line_end.filter(|end| *end != note.line_start) {
+            Some(end) => format!("{side} lines {}–{end}", note.line_start),
+            None => format!("{side} line {}", note.line_start),
+        };
+        return format!(
+            "{code}\n**Suggested replacement for {target}:**\n\n{fence}suggestion\n{replacement}\n{fence}"
+        );
+    }
     let quote = note
         .content
+        .as_str()
         .trim()
         .lines()
         .map(|line| format!("> {}", line.trim_end()))
@@ -714,12 +760,12 @@ mod tests {
         // the note it stands for, which is what lets a round that has given its notes
         // up still be judged by them.
         let base = ReviewNote {
-            content: "c".repeat(MAX_NOTE_CONTENT_BYTES),
+            content: ReviewContent::Comment("c".repeat(MAX_NOTE_CONTENT_BYTES)),
             code: "x".repeat(MAX_NOTE_CODE_BYTES),
             ..note
         };
         let shorter = ReviewNote {
-            content: "c".repeat(MAX_NOTE_CONTENT_BYTES - 1),
+            content: ReviewContent::Comment("c".repeat(MAX_NOTE_CONTENT_BYTES - 1)),
             ..base.clone()
         };
         assert!(
@@ -752,7 +798,9 @@ mod tests {
             |note: &mut ReviewNote| note.path = "/etc/hosts".into(),
             |note: &mut ReviewNote| note.path = "src/../src/main.rs".into(),
             |note: &mut ReviewNote| note.content = " ".into(),
-            |note: &mut ReviewNote| note.content = "x".repeat(MAX_NOTE_CONTENT_BYTES + 1),
+            |note: &mut ReviewNote| {
+                note.content = ReviewContent::Comment("x".repeat(MAX_NOTE_CONTENT_BYTES + 1))
+            },
             |note: &mut ReviewNote| note.code = "x".repeat(MAX_NOTE_CODE_BYTES + 1),
             |note: &mut ReviewNote| note.line_start = 0,
             |note: &mut ReviewNote| note.line_end = Some(9),
@@ -889,6 +937,42 @@ function handleUser(user) {
         );
         let document = build_review_markdown(&[note], &context);
         assert!(document.ends_with(&format!("{section}\n")));
+    }
+
+    #[test]
+    fn suggestions_preserve_code_and_have_a_distinct_delivery_identity() {
+        let replacement = "    let x = 2;  \n\n    // ```";
+        let mut note = ReviewNote {
+            id: "n".into(),
+            checkout_id: "work".into(),
+            path: "lib.rs".into(),
+            side: ReviewSide::New,
+            line_start: 7,
+            line_end: Some(8),
+            code: "    let x = 1;\n    // original".into(),
+            code_hash: "hash".into(),
+            content: replacement.into(),
+            outdated: false,
+        };
+        let comment = review_note_key(&note);
+        assert_eq!(serde_json::to_value(&note).unwrap()["content"], replacement);
+        assert!(!build_note_markdown(&note, |_| "rs").contains("Suggested replacement"));
+        note.content = ReviewContent::Suggestion {
+            replacement: replacement.to_owned(),
+        };
+        assert_ne!(review_note_key(&note), comment);
+        let json = serde_json::to_value(&note).unwrap();
+        assert_eq!(json["content"]["replacement"], replacement);
+        assert_eq!(serde_json::from_value::<ReviewNote>(json).unwrap(), note);
+        let block = build_note_markdown(&note, |_| "rs");
+        assert!(block.contains("```rs{7,8}\n    let x = 1;\n    // original\n```"));
+        assert!(block.ends_with(&format!(
+            "**Suggested replacement for new lines 7–8:**\n\n````suggestion\n{replacement}\n````"
+        )));
+        note.content = ReviewContent::Suggestion {
+            replacement: note.code.clone(),
+        };
+        assert!(check_review_note(&note).is_err());
     }
 
     #[test]

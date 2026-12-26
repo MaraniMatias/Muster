@@ -18,6 +18,7 @@ use std::{cell::RefCell, rc::Rc};
 pub(super) struct MarkerRows {
     removed: Rc<[usize]>,
     modified: Rc<[usize]>,
+    pub(super) has_context: bool,
 }
 
 impl MarkerRows {
@@ -33,7 +34,12 @@ impl MarkerRows {
         Self {
             removed: removed.into(),
             modified: modified.into(),
+            has_context: false,
         }
+    }
+
+    pub(super) fn contains(&self, side: DiffSide, line: usize) -> bool {
+        self.numbers(side).binary_search(&line).is_ok()
     }
 
     fn numbers(&self, side: DiffSide) -> &[usize] {
@@ -130,6 +136,7 @@ impl Geometry {
             return None;
         }
         let hit = self.hit(point)?;
+        drag.at(hit).ok()?;
         let source = &drag.source;
         let row = source.locate(hit).ok()?;
         let step = if down { 1 } else { -1 };
@@ -167,6 +174,9 @@ impl Drag {
         match self.gesture {
             Gesture::Add => self.source.between(self.from, to),
             Gesture::Resize(span, edge) => {
+                if to == self.from {
+                    return self.source.click(span, to);
+                }
                 let edge = edge.unwrap_or(if to < self.from {
                     Edge::Start
                 } else {
@@ -187,7 +197,8 @@ impl Drag {
             && match self.gesture {
                 Gesture::Add => app.review.composer.is_none(),
                 Gesture::Resize(span, _) => app.review.composer.as_ref().is_some_and(|draft| {
-                    draft.span() == span
+                    !draft.collapsed
+                        && draft.span() == span
                         && draft
                             .source
                             .as_ref()
@@ -204,7 +215,16 @@ impl TerminalWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (source, gesture) = if let Some(draft) = self.review.composer.as_ref() {
+        // The lane captures the press before normal tooltip dismissal.
+        self.frame.tooltips.update(cx, |tips, cx| tips.hide(cx));
+        let (source, from, gesture) = if let Some(draft) = self.review.composer.as_ref() {
+            if draft.collapsed {
+                self.push_info(
+                    "Resume the draft before adjusting its range or starting another note.",
+                    cx,
+                );
+                return;
+            }
             let Some(source) = draft
                 .source
                 .as_ref()
@@ -217,23 +237,21 @@ impl TerminalWindow {
                 return;
             };
             let span = draft.span();
-            let start = source.handle(span, Edge::Start).as_ref() == Some(pos);
-            let end = source.handle(span, Edge::End).as_ref() == Some(pos);
-            let edge = match (start, end) {
-                (true, true) => None,
-                (true, false) => Some(Edge::Start),
-                (false, true) => Some(Edge::End),
-                (false, false) => Some(source.edge_at(span, pos)),
+            let Ok(from) = source.locate(pos) else {
+                return;
             };
-            (source.clone(), Gesture::Resize(span, edge))
+            let single_handle =
+                span.start == span.end && source.handle(span, Edge::Start).as_ref() == Some(pos);
+            let edge = (!single_handle).then(|| source.edge_at(span, from));
+            (source.clone(), from, Gesture::Resize(span, edge))
         } else {
             let Some(source) = Source::load(self, pos.path().as_str()) else {
                 return;
             };
-            (Rc::new(source), Gesture::Add)
-        };
-        let Ok(from) = source.locate(pos) else {
-            return;
+            let Ok(from) = source.locate(pos) else {
+                return;
+            };
+            (Rc::new(source), from, Gesture::Add)
         };
         let timer = cx.background_executor().clone();
         let scroll = cx.spawn_in(window, async move |weak, cx| loop {
@@ -369,7 +387,7 @@ impl TerminalWindow {
                 }
             }
             (Gesture::Resize(original, _), Ok(span)) if original != span => {
-                self.adjust_review_range(Ok(span), cx)
+                self.adjust_review_range(Ok(span), window, cx)
             }
             _ => {}
         }
@@ -410,7 +428,12 @@ impl TerminalWindow {
             }
             Err(reason) => (
                 reason.to_owned(),
-                "Invalid range".to_owned(),
+                match reason {
+                    crate::review::range::OTHER_SIDE => "Other side",
+                    GAP => "Outside hunk",
+                    _ => "Invalid range",
+                }
+                .to_owned(),
                 roles.status.warning,
             ),
         };
@@ -454,7 +477,7 @@ impl TerminalWindow {
             .review
             .composer
             .as_ref()
-            .filter(|draft| draft.current(self));
+            .filter(|draft| !draft.collapsed && draft.current(self));
         let preview = view
             .drag
             .as_ref()
@@ -474,13 +497,14 @@ impl TerminalWindow {
             0.11
         };
         let overlay = dispatcher(weak.clone(), layout.clone());
+        let dragging = view.drag.is_some();
         let viewer = viewer
             .decorations(mark.map(|range| {
                 DiffDecoration::new(range).with_background(roles.accent.opacity(alpha))
             }))
             .gutter_markers(marks)
             .render_gutter_marker(move |marker, _, _| {
-                marker_button(marker, &handles, &weak, &layout, roles)
+                marker_button(marker, &handles, &weak, &layout, roles, dragging)
             });
         (viewer, overlay)
     }
@@ -492,28 +516,17 @@ fn marker_button(
     weak: &WeakEntity<TerminalWindow>,
     layout: &Layout,
     roles: Roles,
+    dragging: bool,
 ) -> AnyElement {
     let pos = marker.position();
     let start = handles[0].as_ref() == Some(pos);
     let end = handles[1].as_ref() == Some(pos);
     let (icon, label) = match (start, end) {
-        (true, true) => (
-            IconName::ChevronsUpDown,
-            "Drag up or down to extend the comment",
-        ),
-        (true, false) => (
-            IconName::ChevronUp,
-            "Drag to adjust the start of the comment",
-        ),
-        (false, true) => (
-            IconName::ChevronDown,
-            "Drag to adjust the end of the comment",
-        ),
-        _ if handles.iter().any(Option::is_some) => (IconName::Plus, "Adjust the comment range"),
-        _ => (
-            IconName::Plus,
-            "Add a comment or drag across lines · Alt+Enter on selected lines",
-        ),
+        (true, true) => (IconName::ChevronsUpDown, "Drag to extend either end"),
+        (true, false) => (IconName::ChevronUp, "Drag the first line"),
+        (false, true) => (IconName::ChevronDown, "Drag the last line"),
+        _ if handles.iter().any(Option::is_some) => (IconName::Plus, "Adjust the nearest end"),
+        _ => (IconName::Plus, "Click or drag to comment"),
     };
     let side = if pos.side() == DiffSide::Original {
         "old"
@@ -575,7 +588,7 @@ fn marker_button(
                     )
                 })
                 .accessibility_label(format!("{label} · {side} line {}", pos.line()))
-                .resting_tooltip(label)
+                .when(!dragging, |button| button.resting_tooltip(label))
                 .on_click(move |event, window, cx| {
                     if matches!(event, ClickEvent::Keyboard(_)) {
                         let _ = key.update(cx, |app, cx| {
@@ -690,12 +703,24 @@ pub(super) fn keys(window: &Window, cx: &mut Context<TerminalWindow>) -> Subscri
             if view.drag.is_some() {
                 app.cancel_comment_drag(cx);
                 cx.stop_propagation();
-            } else if add
-                && view.state.read(cx).focus_handle(cx).is_focused(window)
-                && let Some(range) = view.state.read(cx).selected_lines()
-            {
-                app.begin_review_note(&range, window, cx);
-                cx.stop_propagation();
+            } else if add && view.state.read(cx).focus_handle(cx).is_focused(window) {
+                if app
+                    .review
+                    .composer
+                    .as_ref()
+                    .is_some_and(|draft| draft.collapsed)
+                {
+                    // Keyboard resume may need to remount an off-screen annotation.
+                    if app.resume_review_note(window, cx)
+                        && let Some(view) = app.diff_pane.diff_view.as_mut()
+                    {
+                        view.resume_composer = true;
+                    }
+                    cx.stop_propagation();
+                } else if let Some(range) = view.state.read(cx).selected_lines() {
+                    app.begin_review_note(&range, window, cx);
+                    cx.stop_propagation();
+                }
             }
         });
     })

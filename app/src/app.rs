@@ -543,12 +543,24 @@ pub(crate) enum ViewKind {
     Diff,
 }
 
-/// The view the centre pane was last on.
-///
-/// Kept when the pane leaves it: a click on a terminal is a navigation and
-/// not a close, so the row that names the file that was open is the way back
-/// to it. It is window state, like the document itself, and is never written
-/// to disk.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ViewOpen {
+    Preview,
+    Keep,
+}
+
+impl ViewOpen {
+    pub(crate) fn from_click(event: &gpui_kit::ClickEvent) -> Self {
+        let modifiers = event.modifiers();
+        if event.click_count() >= 2 || modifiers.control || modifiers.platform {
+            Self::Keep
+        } else {
+            Self::Preview
+        }
+    }
+}
+
+/// A window-local destination. A document and its patch are independent views.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ViewPin {
     pub(crate) checkout_id: String,
@@ -562,6 +574,10 @@ pub(crate) struct DocumentPane {
     pub(crate) open_document: Option<(String, DocumentPreview)>,
     pub(crate) document_target: Option<(String, String)>,
     pub(crate) document_view: Option<crate::document::DocumentView>,
+    pub(crate) parked: Vec<((String, String), crate::document::DocumentView)>,
+    /// Unlike clean previews, unsaved buffers are never evicted or reloaded.
+    pub(crate) drafts: std::collections::BTreeMap<(String, String), crate::document::Draft>,
+    pub(crate) decision: crate::document::Decision,
     /// The pictures the document pane has admitted, and this window's claims
     /// on them.
     ///
@@ -691,6 +707,10 @@ pub(crate) struct DiffPane {
     pub(crate) diff_table_comparison:
         Option<(Vec<String>, std::sync::Arc<muster_core::csv::TableDiff>)>,
     pub(crate) diff_view: Option<crate::diff::DiffView>,
+    pub(crate) parked: Vec<crate::diff::ParkedDiff>,
+    pub(crate) note_target: Option<String>,
+    pub(crate) pending_note: Option<String>,
+
     /// What the change set on screen is measured from.
     ///
     /// The branch's own changes since it left the default branch, its changes since it
@@ -808,11 +828,6 @@ pub struct TerminalWindow {
     pub(crate) files_panel: FilesPanel,
     pub(crate) diff_pane: DiffPane,
     pub(crate) interaction: Interaction,
-    /// The view the centre pane was last on, kept when the pane leaves it.
-    ///
-    /// The sidebar draws it as a row, so the panel says which file the pane
-    /// is on rather than leaving a terminal marked while a file is read.
-    pub(crate) view_pin: Option<ViewPin>,
     pub(crate) review: crate::review::ReviewState,
     pub(crate) agent_watch: AgentWatch,
     pub(crate) dialogs: Dialogs,
@@ -1337,6 +1352,9 @@ impl TerminalWindow {
                 open_document: None,
                 document_target: None,
                 document_view: None,
+                parked: Vec::new(),
+                drafts: Default::default(),
+                decision: Default::default(),
                 document_assets: crate::document::assets::DocumentAssets::new(),
                 pending_document_transition: None,
                 document_transition_prompted: false,
@@ -1359,10 +1377,13 @@ impl TerminalWindow {
                 diff_table_key: String::new(),
                 diff_table_comparison: None,
                 diff_view: None,
+                parked: Vec::new(),
+                note_target: None,
+                pending_note: None,
+
                 diff_origin: navigation::DiffOrigin::DefaultBranch,
                 pending_row_choice: None,
             },
-            view_pin: None,
             review: crate::review::ReviewState::default(),
             agent_watch: AgentWatch {
                 agent: crate::agent_watch::AgentState::default(),
@@ -1809,9 +1830,7 @@ impl TerminalWindow {
         );
         let revision = self.navigation.revision;
         self.terminals_state.latest_terminal_request = Some(id.clone());
-        self.navigation
-            .pending
-            .insert(id.clone(), checkout_id.clone());
+        self.navigation.reserve_terminal(&id, &checkout_id);
         let name = crate::terminal::login_shell()
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -1868,7 +1887,6 @@ impl TerminalWindow {
         cx.spawn_in(window, async move |view, cx| {
             let result = worker.await;
             let _ = view.update_in(cx, |app, window, cx| {
-                app.navigation.pending.remove(&id);
                 match result {
                     Ok(shell) => {
                         let terminal_checkout_id = checkout_id.clone();
@@ -1935,6 +1953,7 @@ impl TerminalWindow {
                                 app.push_error(error, cx);
                             }
                             let owner = app.terminals_state.owner.clone();
+                            let id = id.clone();
                             cx.background_executor()
                                 .spawn(async move {
                                     if let Err(error) = owner.close_one(&id) {
@@ -1946,6 +1965,7 @@ impl TerminalWindow {
                     }
                     Err(error) => app.push_error(error, cx),
                 }
+                app.navigation.finish_terminal_request(&id);
                 cx.notify();
             });
             // If the entity disappeared, its owner stops every registered shell,
@@ -1962,15 +1982,14 @@ impl TerminalWindow {
         self.frame.focus_pending = false;
     }
 
-    /// Whether the centre pane is showing the pinned view.
-    ///
-    /// The pin names what the pane was on, and this asks whether the pane is
-    /// still on it: the pane only shows a view of the workdir it is on, so a
-    /// pin that belongs to another workdir is never the one on screen.
     pub(crate) fn shows_pinned_view(&self) -> bool {
-        let Some(pin) = self.view_pin.as_ref() else {
-            return false;
-        };
+        self.navigation
+            .views
+            .iter()
+            .any(|slot| self.shows_view(&slot.pin))
+    }
+
+    pub(crate) fn shows_view(&self, pin: &ViewPin) -> bool {
         if self.navigation.active_checkout.as_deref() != Some(pin.checkout_id.as_str()) {
             return false;
         }
@@ -2325,6 +2344,17 @@ impl TerminalWindow {
     /// sweep, and a pass whose result would describe a membership this window
     /// has since left is dropped by [`Self::apply_diff_totals`].
     pub(crate) fn refresh_diff_totals(&mut self, cx: &mut Context<Self>) {
+        let repos = &self.navigation.repos;
+        let present = |id: &str| {
+            repos
+                .iter()
+                .any(|repo| repo.checkouts.iter().any(|c| c.id == id))
+        };
+        self.navigation
+            .views
+            .retain(|slot| present(&slot.pin.checkout_id));
+        self.document_pane.parked.retain(|((id, _), _)| present(id));
+        self.diff_pane.parked.retain(|view| present(&view.owner.0));
         self.count_diff_totals(CountScope::All, cx);
     }
 
@@ -2495,32 +2525,22 @@ impl TerminalWindow {
     }
 
     fn request_close(&mut self, action: CloseAction, window: &mut Window, cx: &mut Context<Self>) {
-        self.document_pane.refresh_document_draft(cx);
-        if self
-            .document_pane
-            .document_view
-            .as_ref()
-            .is_some_and(|document| {
-                document.is_dirty()
-                    || document.saving
-                    || document.formatting
-                    || document.durability_uncertain
-            })
+        self.refresh_document_draft(cx);
+        if !self.document_pane.drafts.is_empty()
+            || self
+                .document_pane
+                .document_view
+                .as_ref()
+                .is_some_and(|document| {
+                    document.is_dirty()
+                        || document.saving
+                        || document.formatting
+                        || document.durability_uncertain
+                })
         {
-            self.request_document_transition(
-                Box::new(move |app, window, cx| {
-                    // A clean save may still be on screen if the subsequent
-                    // busy-terminal prompt is canceled. Only drop a discard.
-                    if app
-                        .document_pane
-                        .document_view
-                        .as_ref()
-                        .is_some_and(|doc| doc.is_dirty())
-                    {
-                        app.clear_document(cx);
-                    }
-                    app.request_close(action, window, cx);
-                }),
+            self.request_document_decision(
+                crate::document::Decision::All,
+                Box::new(move |app, window, cx| app.request_close(action, window, cx)),
                 window,
                 cx,
             );
@@ -3430,7 +3450,11 @@ impl TerminalWindow {
         request_id: u64,
         cx: &mut Context<Self>,
     ) -> Option<RemovalCheck> {
+        self.refresh_document_draft(cx);
         let result = (|| {
+            if self.document_pane.has_drafts_in(id) {
+                return Err("Save or close edited files before removing this worktree.".into());
+            }
             if self.interaction.closing || self.interaction.removing_checkouts.contains(id) {
                 return Err("This worktree is already being removed.".into());
             }
@@ -3485,6 +3509,9 @@ impl TerminalWindow {
                 "The selected worktree changed while activity was checked. Refresh and retry."
                     .into(),
             );
+        }
+        if self.document_pane.has_drafts_in(&check.checkout.id) {
+            return Err("Save or close edited files before removing this worktree.".into());
         }
         if self.checkout_has_terminal_activity(id) {
             return Err("Close this worktree's terminals and wait for pending shell creation before removing it.".into());
@@ -3953,6 +3980,10 @@ impl TerminalWindow {
                         let Some(repo) = app.navigation.repos.iter().find(|repo| repo.id == id) else {
                             return;
                         };
+                        if repo.checkouts.iter().any(|checkout| app.document_pane.has_drafts_in(&checkout.id)) {
+                            app.push_error("Save or close edited files before removing the directory.",cx);
+                            return;
+                        }
                         if app.navigation.pending.values().any(|pending| repo.checkouts.iter().any(|checkout| checkout.id == *pending)) {
                             app.push_error(
                                 "A worktree is still being created here. Wait for Git to finish before removing the directory.",

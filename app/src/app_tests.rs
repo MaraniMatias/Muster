@@ -1953,6 +1953,20 @@ fn the_header_of_the_file_being_read_stays_at_the_top(cx: &mut TestAppContext) {
     let pinned = diff_row(cx, &fixture, "diff-pinned-file-a.rs")
         .expect("the header of the file being read is pinned at the top");
     assert!(diff_row(cx, &fixture, "diff-pinned-open-file-a.rs").is_some());
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.click("diff-pinned-copy-path-a.rs", cx);
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some("a.rs")
+        );
+        assert!(fixture
+            .view
+            .read(cx)
+            .diff_pane
+            .expanded_diffs
+            .contains(&(fixture.checkout.clone(), "a.rs".into())));
+    })
+    .unwrap();
     assert_eq!(
         pinned.origin.y, header.origin.y,
         "the pinned header is where the header was: {pinned:?} against {header:?}"

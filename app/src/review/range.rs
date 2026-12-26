@@ -170,10 +170,16 @@ impl Source {
         self.position(self.index(span.side, span.line(edge)).ok()?)
     }
 
-    /// Compare patch rows: an old and a new line can share a number.
-    pub fn edge_at(&self, span: Span, pos: &DiffLinePosition) -> Edge {
-        match (self.index(span.side, span.end), self.locate(pos)) {
-            (Ok(end), Ok(row)) if row > end => Edge::End,
+    /// Compare patch rows, not old and new line numbers. An exact midpoint
+    /// moves the start; a click below a single line extends its end.
+    pub fn edge_at(&self, span: Span, row: usize) -> Edge {
+        match (
+            self.index(span.side, span.start),
+            self.index(span.side, span.end),
+        ) {
+            (Ok(start), Ok(end)) if row > end || row.abs_diff(end) < row.abs_diff(start) => {
+                Edge::End
+            }
             _ => Edge::Start,
         }
     }
@@ -198,15 +204,12 @@ impl Source {
         self.resize(span, edge, from.checked_add_signed(delta).ok_or(GAP)?)
     }
 
-    pub fn resize(&self, span: Span, edge: Edge, target: usize) -> Result<Span, &'static str> {
+    /// Only an explicit + on a deletion may retarget an existing draft.
+    /// Handles, edge scrolling, shortcuts and step buttons stay on their side.
+    pub fn click(&self, span: Span, target: usize) -> Result<Span, &'static str> {
+        let edge = self.edge_at(span, target);
         let row = self.rows.get(target).ok_or(GAP)?;
-        let fixed = self.index(
-            span.side,
-            match edge {
-                Edge::Start => span.end,
-                Edge::End => span.start,
-            },
-        )?;
+        let fixed = self.index(span.side, span.end)?;
         if row.hunk != self.rows[fixed].hunk {
             return Err(GAP);
         }
@@ -228,6 +231,15 @@ impl Source {
                 start: row.old.ok_or(GAP)?,
                 end,
             });
+        }
+        self.resize(span, edge, target)
+    }
+
+    pub fn resize(&self, span: Span, edge: Edge, target: usize) -> Result<Span, &'static str> {
+        let row = self.rows.get(target).ok_or(GAP)?;
+        let from = self.index(span.side, span.line(edge))?;
+        if row.hunk != self.rows[from].hunk {
+            return Err(GAP);
         }
         let line = row.number(span.side).ok_or(OTHER_SIDE)?;
         let next = match edge {
@@ -305,7 +317,8 @@ mod tests {
     fn removed_lines_and_context_use_their_actual_side_and_number() {
         let source = source("@@ -1,5 +1,4 @@\n one\n two\n-three\n-four\n+THREE\n same");
         let new = source.between(4, 4).unwrap();
-        let old = source.resize(new, Edge::Start, 2).unwrap();
+        assert_eq!(source.resize(new, Edge::Start, 2), Err(OTHER_SIDE));
+        let old = source.click(new, 2).unwrap();
         assert_eq!(
             old,
             Span {
@@ -332,12 +345,51 @@ mod tests {
     }
 
     #[test]
+    fn interior_targets_choose_the_nearer_end_in_patch_order() {
+        let source =
+            source("@@ -1,6 +1,5 @@\n-old one\n-old two\n+new one\n two\n three\n four\n five");
+        let span = source.between(2, 6).unwrap();
+        for (index, edge) in [
+            (1, Edge::Start),
+            (2, Edge::Start),
+            (3, Edge::Start),
+            (4, Edge::Start),
+            (5, Edge::End),
+            (6, Edge::End),
+        ] {
+            assert_eq!(source.edge_at(span, index), edge);
+        }
+        let single = source.between(4, 4).unwrap();
+        assert_eq!(source.click(single, 6), Ok(source.between(4, 6).unwrap()));
+        assert_eq!(source.click(single, 3), Ok(source.between(3, 4).unwrap()));
+        let old = Span {
+            side: ReviewSide::Old,
+            start: 3,
+            end: 5,
+        };
+        assert_eq!(source.edge_at(old, 5), Edge::End);
+        assert_eq!(source.step(old, Edge::End, 1).unwrap().end, 6);
+        assert_eq!(source.step(old, Edge::Start, -1), Err(OTHER_SIDE));
+        assert_eq!(source.step(span, Edge::Start, -1), Err(OTHER_SIDE));
+        assert!(source.resize(old, Edge::Start, 6).is_err());
+        assert_eq!(source.resize(old, Edge::End, 3).unwrap().end, 3);
+    }
+
+    #[test]
     fn a_range_never_reaches_over_the_gap_into_the_next_hunk() {
         let separate = source("@@ -3 +4 @@\n-old 3\n+new 4\n@@ -5 +7 @@\n-old 5\n+new 7");
         assert_eq!(separate.between(0, 2), Err(GAP));
         assert_eq!(separate.between(3, 1), Err(GAP));
         let adjacent = source("@@ -1 +1 @@\n one\n@@ -2 +2 @@\n two");
         assert_eq!(adjacent.between(0, 1), Err(GAP));
+        assert_eq!(
+            adjacent.step(adjacent.between(0, 0).unwrap(), Edge::End, 1),
+            Err(GAP)
+        );
+        assert_eq!(
+            adjacent.step(adjacent.between(1, 1).unwrap(), Edge::Start, -1),
+            Err(GAP)
+        );
     }
 
     #[test]

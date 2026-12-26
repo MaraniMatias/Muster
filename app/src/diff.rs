@@ -3,7 +3,10 @@ mod comment_lane;
 
 use crate::review::range::{Edge, CHANGED};
 use crate::{
-    app::{DiffPane, FilesPanel, InspectorTab, TerminalWindow, ViewKind, ViewPin, UI_FONT_FAMILY},
+    app::{
+        DiffPane, FilesPanel, InspectorTab, TerminalWindow, ViewKind, ViewOpen, ViewPin,
+        UI_FONT_FAMILY,
+    },
     theme::Roles,
     tooltip::RestingTooltip,
 };
@@ -12,14 +15,14 @@ use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::diff::{
-    Diff, DiffAnnotation, DiffEvent, DiffFile, DiffLinePosition, DiffSide, DiffState,
+    Diff, DiffAnnotation, DiffEvent, DiffFile, DiffLinePosition, DiffLineRange, DiffSide, DiffState,
 };
 use gpui_kit::component::Disableable;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::Theme;
 use gpui_kit::component::{
     input::Textarea,
-    menu::{DropdownMenu, PopupMenuItem},
+    menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
     popover::Popover,
 };
 use gpui_kit::prelude::FluentBuilder;
@@ -48,8 +51,61 @@ pub(crate) const MAX_RETAINED_PATCH_BYTES: usize = 32 * 1024 * 1024;
 /// toolkit sets it at `text_xs()` with no prop and no theme field behind it.
 pub(crate) const DIFF_CHROME_PX: f32 = 11.;
 
-/// One parsed viewer: individual files and All changes share the same scroll,
-/// source-coordinate, selection, folding and highlighting implementation.
+/// Only state from a matching checkout, scope and patch can be remounted.
+/// Keep a lightweight source anchor even when the parsed viewer is evicted.
+pub(crate) struct ParkedDiff {
+    pub(crate) owner: (String, Option<String>),
+    top: Option<DiffLinePosition>,
+    selection: Option<(DiffLineRange, String)>,
+    viewer: Option<DiffView>,
+}
+
+impl DiffPane {
+    pub(crate) fn park_diff(&mut self, cx: &gpui_kit::App) {
+        self.note_target = None;
+        self.pending_note = None;
+        let Some(mut view) = self.diff_view.take() else {
+            return;
+        };
+        // Leaving while a previous return is loading must not overwrite the bookmark.
+        if self.parked.iter().any(|p| p.owner == view.owner) {
+            return;
+        }
+        view.comment_keys = None;
+        view.drag = None;
+        view.geometry = Default::default();
+        let state = view.state.read(cx);
+        let top = state
+            .top_visible_line(DiffSide::Modified)
+            .or_else(|| state.top_visible_line(DiffSide::Original));
+        let selection = state.selected_lines().and_then(|range| {
+            let (_, revision) = view
+                .revisions
+                .iter()
+                .find(|(p, _)| p == range.path().as_str())?;
+            Some((range, revision.clone()))
+        });
+        self.parked.push(ParkedDiff {
+            owner: view.owner.clone(),
+            top,
+            selection,
+            viewer: Some(view),
+        });
+        // Bound the cost of retaining parsed files independently of the Git read queue.
+        let mut remaining = MAX_RETAINED_PATCH_BYTES;
+        for (i, parked) in self.parked.iter_mut().rev().enumerate() {
+            if let Some(view) = &parked.viewer {
+                if i >= 6 || view.source_bytes > remaining {
+                    parked.viewer = None;
+                } else {
+                    remaining -= view.source_bytes;
+                }
+            }
+        }
+    }
+}
+
+/// Individual files and All changes share the same viewer implementation.
 pub(crate) struct DiffView {
     owner: (String, Option<String>),
     revisions: Vec<(String, String)>,
@@ -58,6 +114,7 @@ pub(crate) struct DiffView {
     pub(crate) ready: std::rc::Rc<std::collections::HashSet<String>>,
     // Same order and revision as DiffState::files, including unloaded slots.
     lane_rows: Vec<comment_lane::MarkerRows>,
+    has_context: bool,
     header_stats: DiffStats,
     drag: Option<comment_lane::Drag>,
     geometry: comment_lane::Layout,
@@ -65,10 +122,33 @@ pub(crate) struct DiffView {
     /// Scroll cursor only. Never replace the reader’s selection or a draft mark.
     pub(crate) note_cursor: Option<String>,
     _events: Subscription,
-    _comment_keys: Subscription,
+    comment_keys: Option<Subscription>,
+    source_bytes: usize,
 }
 
 impl DiffView {
+    // The viewer knows about hidden context, but only Git's sparse hunks
+    // own review anchors. Missing notes remain attached to the file header.
+    fn review_anchor(
+        &self,
+        note: &review::ReviewNote,
+        cx: &gpui_kit::App,
+    ) -> Option<DiffLinePosition> {
+        let index = self
+            .revisions
+            .iter()
+            .position(|(path, _)| path == &note.path)?;
+        let marker = &self.lane_rows[index];
+        let end = review_position(note);
+        if marker.has_context
+            && (!marker.contains(end.side(), note.line_start)
+                || !marker.contains(end.side(), end.line()))
+        {
+            return None;
+        }
+        self.state.read(cx).has_line(&end).then_some(end)
+    }
+
     pub(crate) fn shows_patch(
         &self,
         owner: &(String, Option<String>),
@@ -111,7 +191,7 @@ fn binary_notice(image: Option<muster_core::navigation::ImageFormat>, status: &s
 /// renamed, untracked, conflicted — has bytes there. A path Git has said nothing
 /// about is not known to be gone either, so it is offered and the read is what
 /// says otherwise.
-fn on_disk(status: &str) -> bool {
+pub(crate) fn on_disk(status: &str) -> bool {
     !status.contains('D')
 }
 
@@ -320,6 +400,7 @@ impl TerminalWindow {
             return;
         }
         self.diff_pane.diff_origin = origin;
+        self.diff_pane.parked.clear();
         // A read that is on its way was asked for the other origin, so its answer
         // is about another change set and must not be drawn.
         self.files_panel.git_diff_request.clear();
@@ -536,6 +617,7 @@ fn diff_file_header_row(
     // with a suffix: a suffix is a name a file can have, so the copy
     // of `a.rs` and the row of `a.rs-pinned` would be one id.
     let copy = if pinned { "pinned-" } else { "" };
+    let menu = crate::inspector::path_menu(header_id, &path, on_disk(status), header_weak);
     let toggle = ToggleDiffFile {
         state: header_state.clone(),
         weak: header_weak.clone(),
@@ -632,6 +714,24 @@ fn diff_file_header_row(
                     .child(format!("−{n}")),
             )
         })
+        .child({
+            let weak = header_weak.clone();
+            let relative = path.clone();
+            Button::new(format!("diff-{copy}copy-path-{path}"))
+                .ghost()
+                .xsmall()
+                .compact()
+                .flex_shrink_0()
+                .icon(IconName::Copy)
+                .accessibility_label(format!("Copy relative path: {path}"))
+                .resting_tooltip("Copy relative path")
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(relative.clone()));
+                    let _ =
+                        weak.update(cx, |app, cx| app.push_info("Path copied to clipboard", cx));
+                })
+        })
         .when(on_disk(status), |row| {
             let weak = header_weak.clone();
             let checkout_id = header_id.to_owned();
@@ -659,6 +759,7 @@ fn diff_file_header_row(
                     }),
             )
         })
+        .context_menu(menu)
         .into_any_element()
 }
 
@@ -731,8 +832,11 @@ fn edge_controls(
                 let weak = weak.clone();
                 let label = format!("Move comment {name} {direction}");
                 let help = match steps[index] {
-                    Ok(()) => format!("{label} ({shortcut}+{direction})"),
-                    Err(reason) => format!("{label}: {reason}"),
+                    Ok(()) => format!("{shortcut}+{direction}"),
+                    Err(reason) if reason == crate::review::range::OTHER_SIDE => {
+                        "Stay on this side of the diff".to_owned()
+                    }
+                    Err(reason) => reason.to_owned(),
                 };
                 Button::new(ids[index])
                     .ghost()
@@ -741,8 +845,9 @@ fn edge_controls(
                     .accessibility_label(label)
                     .disabled(steps[index].is_err())
                     .resting_tooltip(help)
-                    .on_click(move |_, _, cx| {
-                        let _ = weak.update(cx, |app, cx| app.step_review_edge(edge, delta, cx));
+                    .on_click(move |_, window, cx| {
+                        let _ = weak
+                            .update(cx, |app, cx| app.step_review_edge(edge, delta, window, cx));
                     })
             }),
         )
@@ -763,11 +868,73 @@ fn review_composer_card(
     let cancel = annotation_weak.clone();
     let (start, end) = composer.lines;
     let range = review_card_range(composer.side, start, end);
+    if let Some(preview) = composer.collapsed_preview {
+        let resume = annotation_weak.clone();
+        let label = match (composer.stale, composer.editing) {
+            (true, _) => "Outdated draft",
+            _ if composer.suggestion => "Suggestion",
+            (_, true) => "Unsaved edit",
+            _ => "Draft",
+        };
+        return div()
+            .id("review-collapsed-draft")
+            .test_support()
+            .font_family(UI_FONT_FAMILY)
+            .mx(px(-4.))
+            .max_w(px(680.))
+            .min_w_0()
+            .child(
+                Button::new("resume-review-note")
+                    .ghost()
+                    .small()
+                    .w_full()
+                    .accessibility_label(format!("Resume {label}: {range}, {preview}"))
+                    .resting_tooltip(if cfg!(target_os = "macos") {
+                        "Resume writing (Option+Return)"
+                    } else {
+                        "Resume writing (Alt+Enter)"
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .child(review_card_heading(
+                                IconName::ChevronRight,
+                                label,
+                                if composer.stale {
+                                    roles.status.warning
+                                } else {
+                                    roles.accent
+                                },
+                            ))
+                            .child(div().flex_none().text_color(roles.text_muted).child(range))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(roles.text)
+                                    .child(preview.to_owned()),
+                            )
+                            .child(div().flex_none().child("Resume")),
+                    )
+                    .on_click(move |_, window, cx| {
+                        let _ = resume.update(cx, |app, cx| app.resume_review_note(window, cx));
+                    }),
+            )
+            .into_any_element();
+    }
     let composer_can_save = composer.can_save;
     let draft_hint = if composer.stale && composer.editing && composer_can_save {
         "Original lines unavailable · Text edits only"
     } else if composer.stale {
         CHANGED
+    } else if composer.suggestion {
+        "Edit the code to propose a replacement. Save won’t change the file."
     } else {
         "Review uses the saved version"
     };
@@ -776,7 +943,8 @@ fn review_composer_card(
     } else {
         "Ctrl+Return to save"
     };
-    let cancel_escape = annotation_weak.clone();
+    let escape = annotation_weak.clone();
+    let collapse = annotation_weak.clone();
     div()
         .id("review-composer-card")
         .test_support()
@@ -786,9 +954,9 @@ fn review_composer_card(
         .min_w_0()
         .max_w(px(680.))
         .mx(px(-4.))
-        .on_key_down(move |event, _, cx| {
+        .on_key_down(move |event, window, cx| {
             if event.keystroke.key.eq_ignore_ascii_case("escape") {
-                let _ = cancel_escape.update(cx, |app, cx| app.cancel_review_note(cx));
+                let _ = escape.update(cx, |app, cx| app.collapse_review_note(window, cx));
                 cx.stop_propagation();
             }
         })
@@ -801,10 +969,12 @@ fn review_composer_card(
                     div()
                         .text_color(roles.text)
                         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .child(if composer.editing {
+                        .child(if composer.suggestion {
+                            "Suggestion"
+                        } else if composer.editing {
                             "Editing note"
                         } else {
-                            "Draft"
+                            "Comment"
                         }),
                 )
                 .child(
@@ -815,7 +985,7 @@ fn review_composer_card(
                         .keep_text_selection("review-range-controls")
                         .child(
                             Popover::new("review-range-menu")
-                                .w(px(164.))
+                                .w(px(212.))
                                 .trigger(
                                     Button::new("review-composer-range")
                                         .ghost()
@@ -823,30 +993,66 @@ fn review_composer_card(
                                         .dropdown_caret(true)
                                         .label(range.clone())
                                         .accessibility_label(range)
-                                        .resting_tooltip("Adjust the first or last line"),
+                                        .resting_tooltip("Adjust line range"),
                                 )
                                 .content(move |_, _, _| {
                                     div().flex().flex_col().gap_1().children(
                                         [
-                                            ("First line", Edge::Start, composer.steps[0]),
-                                            ("Last line", Edge::End, composer.steps[1]),
+                                            (
+                                                "First line",
+                                                "review-first-line",
+                                                start,
+                                                Edge::Start,
+                                                composer.steps[0],
+                                            ),
+                                            (
+                                                "Last line",
+                                                "review-last-line",
+                                                end,
+                                                Edge::End,
+                                                composer.steps[1],
+                                            ),
                                         ]
                                         .into_iter()
                                         .map(
-                                            |(label, edge, steps)| {
+                                            |(label, id, number, edge, steps)| {
+                                                let value = format!("{label}  {number}");
                                                 div()
                                                     .flex()
                                                     .items_center()
                                                     .justify_between()
+                                                    .gap_2()
                                                     .text_sm()
-                                                    .child(label)
+                                                    .child(
+                                                        div()
+                                                            .id(id)
+                                                            .test_support()
+                                                            .aria_label(value.clone())
+                                                            .child(value),
+                                                    )
                                                     .child(edge_controls(edge, steps, &range_view))
                                             },
                                         ),
                                     )
                                 }),
                         ),
-                ),
+                )
+                .when(composer.can_collapse, |header| {
+                    header.child(
+                        div().ml_auto().child(
+                            Button::new("collapse-review-note")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::ChevronUp)
+                                .label("Collapse")
+                                .resting_tooltip("Collapse the draft (Esc)")
+                                .on_click(move |_, window, cx| {
+                                    let _ = collapse
+                                        .update(cx, |app, cx| app.collapse_review_note(window, cx));
+                                }),
+                        ),
+                    )
+                }),
         )
         .child(
             Textarea::new(input)
@@ -856,10 +1062,18 @@ fn review_composer_card(
                 .bg(roles.surface_base)
                 .px_2()
                 .py_1()
-                .font_family(UI_FONT_FAMILY)
+                .font_family(if composer.suggestion {
+                    crate::app::MONO_FONT_FAMILY
+                } else {
+                    UI_FONT_FAMILY
+                })
                 .text_size(px(crate::theme::compact::ROW_TEXT_PX))
                 .text_color(roles.text)
-                .aria_label("Review note")
+                .aria_label(if composer.suggestion {
+                    "Proposed replacement code"
+                } else {
+                    "Review comment"
+                })
                 .into_any_element(),
         )
         .child(
@@ -869,19 +1083,34 @@ fn review_composer_card(
                 .flex_wrap()
                 .gap_1()
                 .mt_1()
-                .child(
-                    Button::new("review-insert-suggestion")
-                        .ghost()
-                        .small()
-                        .label("Suggestion")
-                        .accessibility_label("Insert highlighted code")
-                        .disabled(suggest_disabled)
-                        .resting_tooltip(suggest_help)
-                        .on_click(move |_, window, cx| {
-                            let _ = suggest
-                                .update(cx, |app, cx| app.suggest_review_changes(window, cx));
-                        }),
-                )
+                .when(composer.suggestion, |row| {
+                    let view = annotation_weak.clone();
+                    row.child(
+                        Button::new("review-use-comment")
+                            .ghost()
+                            .small()
+                            .label("Use comment")
+                            .resting_tooltip("Keep edited text as a comment")
+                            .on_click(move |_, window, cx| {
+                                let _ = view.update(cx, |app, cx| app.comment_instead(window, cx));
+                            }),
+                    )
+                })
+                .when(!composer.suggestion, |row| {
+                    row.child(
+                        Button::new("review-insert-suggestion")
+                            .ghost()
+                            .small()
+                            .label("Suggest code")
+                            .accessibility_label("Suggest a replacement for the selected lines")
+                            .disabled(suggest_disabled)
+                            .resting_tooltip(suggest_help)
+                            .on_click(move |_, window, cx| {
+                                let _ = suggest
+                                    .update(cx, |app, cx| app.suggest_review_changes(window, cx));
+                            }),
+                    )
+                })
                 .child(
                     div()
                         .flex()
@@ -894,7 +1123,7 @@ fn review_composer_card(
                                 .ghost()
                                 .small()
                                 .label("Cancel")
-                                .resting_tooltip("Cancel editing (Esc)")
+                                .resting_tooltip("Discard unsaved changes")
                                 .on_click(move |_, _, cx| {
                                     let _ = cancel.update(cx, |app, cx| app.cancel_review_note(cx));
                                 }),
@@ -920,6 +1149,8 @@ fn review_composer_card(
                                     save_shortcut_hint
                                 } else if composer.stale {
                                     CHANGED
+                                } else if composer.suggestion {
+                                    "Change the replacement before saving."
                                 } else {
                                     "Write a note before saving."
                                 })
@@ -929,16 +1160,19 @@ fn review_composer_card(
                         ),
                 ),
         )
-        .when(composer.editing || composer.stale, |card| {
-            card.child(
-                div()
-                    .id("review-draft-hint")
-                    .test_support()
-                    .when(composer.stale, |hint| hint.text_color(roles.status.warning))
-                    .aria_label(draft_hint)
-                    .child(draft_hint),
-            )
-        })
+        .when(
+            composer.editing || composer.stale || composer.suggestion,
+            |card| {
+                card.child(
+                    div()
+                        .id("review-draft-hint")
+                        .test_support()
+                        .when(composer.stale, |hint| hint.text_color(roles.status.warning))
+                        .aria_label(draft_hint)
+                        .child(draft_hint),
+                )
+            },
+        )
         .into_any_element()
 }
 
@@ -1002,7 +1236,11 @@ fn review_note_card(
                             } else {
                                 IconName::MessageSquare
                             },
-                            "Saved note",
+                            if note.content.is_suggestion() {
+                                "Suggested replacement"
+                            } else {
+                                "Saved note"
+                            },
                             if current {
                                 roles.accent
                             } else {
@@ -1062,7 +1300,10 @@ fn review_note_card(
                 .py_1()
                 .text_size(px(crate::theme::compact::ROW_TEXT_PX))
                 .text_color(roles.text)
-                .child(note.content.clone()),
+                .when(note.content.is_suggestion(), |text| {
+                    text.font_family(crate::app::MONO_FONT_FAMILY)
+                })
+                .child(note.content.as_str().to_owned()),
         );
     if note.outdated {
         let message = if include_outdated {
@@ -1145,6 +1386,9 @@ fn diff_notice_row(
 type ComposerInputRef<'a> = Option<&'a Entity<gpui_kit::component::input::TextareaState>>;
 struct ComposerInputs<'a> {
     input: ComposerInputRef<'a>,
+    collapsed_preview: Option<&'a str>,
+    can_collapse: bool,
+    suggestion: bool,
     suggest: (bool, &'static str),
     steps: [[Result<(), &'static str>; 2]; 2],
     stale: bool,
@@ -1193,12 +1437,15 @@ fn diff_annotation_element(
     diff_notice_row(path, message, retry, mono, annotation_weak, id, roles)
 }
 
+struct ReviewHeading<'a> {
+    title: String,
+    checkout: &'a str,
+    selected: Option<&'a String>,
+    source: Option<(Repo, muster_core::workspace::Checkout, String)>,
+}
+
 fn review_title_row(
-    heading: (
-        String,
-        Option<String>,
-        Option<(Repo, muster_core::workspace::Checkout, String)>,
-    ),
+    heading: ReviewHeading<'_>,
     entities: (
         &gpui_kit::WeakEntity<TerminalWindow>,
         gpui_kit::WeakEntity<TerminalWindow>,
@@ -1208,7 +1455,12 @@ fn review_title_row(
     note_count: usize,
     suggest: (bool, &'static str),
 ) -> AnyElement {
-    let (title, selected, source) = heading;
+    let ReviewHeading {
+        title,
+        checkout,
+        selected,
+        source,
+    } = heading;
     let (weak, close) = entities;
 
     let opencode_selected = review.opencode_selected();
@@ -1229,7 +1481,7 @@ fn review_title_row(
                 .flex()
                 .items_center()
                 .gap_1()
-                .when_some(selected.as_deref(), |row, path| {
+                .when_some(selected, |row, path| {
                     row.child(crate::file_icons::element(
                         "review-file-icon",
                         path.rsplit('/').next().unwrap_or(path),
@@ -1238,8 +1490,8 @@ fn review_title_row(
                         &roles,
                     ))
                 })
-                .child(
-                    div()
+                .child({
+                    let title = div()
                         .id("review-title")
                         .test_support()
                         .min_w_0()
@@ -1247,14 +1499,22 @@ fn review_title_row(
                         .text_size(px(crate::theme::compact::ROW_TEXT_PX))
                         .text_color(roles.text)
                         .resting_tooltip(title.clone())
-                        .child(title),
-                )
-                // Legacy's document toolbar: the path, and the
-                // icon that puts it on the clipboard beside it.
-                // The copy is of the very path the title names,
-                // and a whole change set names no file, so it
-                // has nothing to copy.
-                .when_some(selected, |row, path| {
+                        .child(title);
+                    if let Some(path) = selected {
+                        title
+                            .context_menu(crate::inspector::path_menu(
+                                checkout,
+                                path,
+                                source.is_some(),
+                                weak,
+                            ))
+                            .into_any_element()
+                    } else {
+                        title.into_any_element()
+                    }
+                })
+                // All changes has a copy button per file rather than one on its title.
+                .when_some(selected.cloned(), |row, path| {
                     let copied = weak.clone();
                     row.child(
                         Button::new("copy-diff-path")
@@ -1265,8 +1525,8 @@ fn review_title_row(
                             .h(px(20.))
                             .flex_none()
                             .icon(IconName::Copy)
-                            .accessibility_label(format!("Copy the path of {path}"))
-                            .resting_tooltip(format!("Copy the path of {path}"))
+                            .accessibility_label(format!("Copy relative path: {path}"))
+                            .resting_tooltip("Copy relative path")
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
                                     path.clone(),
@@ -1431,12 +1691,7 @@ fn review_title_row(
                 .resting_tooltip("Close preview")
                 .on_click(move |_, window, cx| {
                     let _ = close.update(cx, |app, cx| {
-                        app.diff_pane.open_diff = None;
-                        app.diff_pane.diff_view = None;
-                        app.diff_pane.prune_diff_cache(&mut app.files_panel);
-                        // A close is a close: the row that
-                        // named this view goes with it.
-                        app.view_pin = None;
+                        app.close_diff();
                         app.focus_terminal(window, cx);
                         cx.notify();
                     });
@@ -1454,10 +1709,11 @@ fn review_secondary_row(
     roles: Roles,
     review: &crate::review::ReviewState,
     summary: Option<AnyElement>,
-    stats: Option<AnyElement>,
+    details: (Option<AnyElement>, Option<AnyElement>),
     has_outdated: bool,
     exported: Option<String>,
 ) -> AnyElement {
+    let (stats, context) = details;
     let include_outdated = review.include_outdated;
     let destination_busy = review.destination_busy;
     let opencode_loading = review.opencode_loading;
@@ -1498,6 +1754,7 @@ fn review_secondary_row(
     div().id("review-secondary-row").test_support()
                             .flex().flex_wrap().items_center().gap_2().min_w_0().min_h(px(20.)).text_size(px(11.))
                             .when_some(stats, |row, stats| row.child(stats))
+                            .when_some(context, |row, context| row.child(context))
                             .when_some(summary, |row, summary| row.child(summary))
                             .when(has_outdated, |row| {
                                 let toggle = weak.clone();
@@ -1773,6 +2030,77 @@ impl TerminalWindow {
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) {
+        self.request_diff_destination(checkout, path, None, ViewOpen::Keep, window, cx);
+    }
+
+    pub(crate) fn close_diff(&mut self) {
+        if let Some((checkout_id, path)) = self.diff_pane.open_diff.take() {
+            self.forget_view(&ViewPin {
+                checkout_id,
+                path,
+                kind: ViewKind::Diff,
+            });
+        }
+        self.diff_pane.diff_view = None;
+        self.diff_pane.note_target = None;
+        self.diff_pane.pending_note = None;
+        self.diff_pane.prune_diff_cache(&mut self.files_panel);
+    }
+
+    pub(crate) fn request_note(
+        &mut self,
+        checkout: &str,
+        id: &str,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The inspector also lists outdated notes excluded from delivery.
+        let Some(path) = self
+            .review
+            .notes
+            .get(checkout)
+            .into_iter()
+            .flatten()
+            .find(|note| note.id == id)
+            .map(|note| note.path.clone())
+        else {
+            return;
+        };
+        self.request_diff_destination(
+            checkout,
+            Some(path),
+            Some(id.to_owned()),
+            ViewOpen::Keep,
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn request_diff_destination(
+        &mut self,
+        checkout: &str,
+        path: Option<String>,
+        note: Option<String>,
+        mode: ViewOpen,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if note.is_none()
+            && let Some(file) = path.as_deref()
+            && self
+                .diff_pane
+                .open_diff
+                .as_ref()
+                .is_some_and(|(id, p)| id == checkout && *p == path)
+        {
+            if mode == ViewOpen::Keep {
+                self.navigation.keep_view(checkout, ViewKind::Diff, file);
+            }
+            self.diff_pane.note_target = None;
+            self.diff_pane.pending_note = None;
+            cx.notify();
+            return;
+        }
         let checkout = checkout.to_owned();
         // The search over the sessions a review can go to is opened with the change
         // set: it is part of the panel that is about to be on screen.
@@ -1785,7 +2113,12 @@ impl TerminalWindow {
                     }
                     app.persist();
                 }
-                app.open_changes(&checkout, path, cx);
+                app.open_changes_with(&checkout, path, mode, cx);
+                if let Some(id) = note {
+                    app.diff_pane.diff_table_preview = None;
+                    app.diff_pane.note_target = Some(id.clone());
+                    app.diff_pane.pending_note = Some(id);
+                }
             }),
             window,
             cx,
@@ -1798,15 +2131,26 @@ impl TerminalWindow {
         path: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.open_changes_with(checkout, path, ViewOpen::Keep, cx);
+    }
+
+    fn open_changes_with(
+        &mut self,
+        checkout: &str,
+        path: Option<String>,
+        mode: ViewOpen,
+        cx: &mut Context<Self>,
+    ) {
         self.clear_document(cx);
         self.diff_pane.open_diff = Some((checkout.to_owned(), path.clone()));
-        // The pane is on a change from here on, and the row that says so is
-        // named after it.
-        self.view_pin = Some(ViewPin {
-            checkout_id: checkout.to_owned(),
-            kind: ViewKind::Diff,
-            path: path.clone(),
-        });
+        self.register_view(
+            ViewPin {
+                checkout_id: checkout.to_owned(),
+                kind: ViewKind::Diff,
+                path: path.clone(),
+            },
+            mode,
+        );
         // A choice raised about one change set is not a choice about another.
         self.review.opencode_choice = None;
         self.restore_opencode_review(checkout, cx);
@@ -1896,14 +2240,18 @@ impl TerminalWindow {
         div()
             .id("diff-table-strip")
             .test_support()
-            .bg(roles.surface_base)
+            .when(!showing_table, |strip| {
+                strip.bg(self
+                    .frame
+                    .material
+                    .work_surface(roles.content, self.frame.appearance.diff_opacity))
+            })
             .flex_none()
             .flex()
             .items_center()
             .justify_between()
             .gap_2()
-            .px_3()
-            .py_1()
+            .p(px(2.))
             .border_b_1()
             .border_color(roles.border)
             .child(
@@ -2101,7 +2449,7 @@ impl TerminalWindow {
         paths: &[String],
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<DiffLinePosition> {
         let (checkout, selected) = owner;
         let revisions = paths
             .iter()
@@ -2119,12 +2467,73 @@ impl TerminalWindow {
                 (path.clone(), revision)
             })
             .collect::<Vec<_>>();
+        // A return starts a new Git read. Do not consume the old state on
+        // the temporary empty/placeholder frame before that read settles.
+        let returning = self.diff_pane.parked.iter().position(|p| p.owner == *owner);
+        let ready_to_restore = returning.is_some()
+            && !paths.is_empty()
+            && paths.iter().all(|path| {
+                let key = (checkout.clone(), path.clone());
+                (selected.is_none() && !self.diff_pane.expanded_diffs.contains(&key))
+                    || self.files_panel.git_diff.contains_key(&key)
+                    || self.files_panel.git_diff_errors.contains_key(&key)
+            });
+        let mut bookmark = None;
+        let mut restored_selection = None;
+        if let Some(index) = returning.filter(|_| ready_to_restore) {
+            let mut parked = self.diff_pane.parked.remove(index);
+            if let Some(mut view) = parked
+                .viewer
+                .take()
+                .filter(|view| view.revisions == revisions)
+            {
+                view.comment_keys = Some(comment_lane::keys(window, cx));
+                // A user may have focused a palette or menu during the read.
+                let restore_focus = self.diff_pane.diff_view.as_ref().is_none_or(|loading| {
+                    loading.state.read(cx).focus_handle(cx).is_focused(window)
+                });
+                if restore_focus {
+                    view.state.read(cx).focus_handle(cx).focus(window, cx);
+                }
+                view.resume_composer = restore_focus
+                    && self.review.composer.as_ref().is_some_and(|draft| {
+                        !draft.collapsed
+                            && draft.checkout_id == *checkout
+                            && paths.contains(&draft.path)
+                    });
+                self.diff_pane.diff_view = Some(view);
+            } else {
+                bookmark = parked.top;
+            }
+            if let Some((range, revision)) = parked.selection
+                && revisions
+                    .iter()
+                    .any(|(path, rev)| path == range.path().as_str() && rev == &revision)
+            {
+                restored_selection = Some(range);
+            }
+        }
         let rebuild = self
             .diff_pane
             .diff_view
             .as_ref()
             .is_none_or(|view| view.owner != *owner || view.revisions != revisions);
         if rebuild {
+            let source_bytes = paths
+                .iter()
+                .filter_map(|path| {
+                    self.files_panel
+                        .git_diff
+                        .get(&(checkout.clone(), path.clone()))
+                })
+                .map(|diff| {
+                    diff.patch.len()
+                        + diff
+                            .syntax_sources
+                            .as_ref()
+                            .map_or(0, |s| s[0].len() + s[1].len())
+                })
+                .sum();
             let mut files = Vec::with_capacity(paths.len());
             let mut lane_rows = Vec::with_capacity(paths.len());
             let mut parse_errors = std::collections::HashMap::new();
@@ -2173,15 +2582,30 @@ impl TerminalWindow {
                     }
                     None => placeholder(path),
                 };
+                // Keep comment handles on Git's actual hunks. Additional
+                // context is readable and selectable, not a new review anchor.
+                let mut rows = comment_lane::MarkerRows::new(&file);
+                let mut file = file;
+                if ready.contains(path)
+                    && let Some(patch) = diff.and_then(|diff| diff.context_patch())
+                    && let Ok(mut parsed) = DiffFile::parse(&patch)
+                    && parsed.len() == 1
+                    && !parsed[0].is_truncated()
+                    && parsed[0].path() == file.path()
+                {
+                    rows.has_context = true;
+                    file = parsed.remove(0);
+                }
                 let mut file = file.with_language(crate::document::syntax_language(path));
                 if let Some(sources) = diff.and_then(|diff| diff.syntax_sources.as_ref()) {
                     file = file
                         .with_syntax_source(DiffSide::Original, sources[0].clone())
                         .with_syntax_source(DiffSide::Modified, sources[1].clone());
                 }
-                lane_rows.push(comment_lane::MarkerRows::new(&file));
+                lane_rows.push(rows);
                 files.push(file);
             }
+            let has_context = lane_rows.iter().any(|rows| rows.has_context);
             let ready = std::rc::Rc::new(ready);
             if let Some(view) = self
                 .diff_pane
@@ -2205,16 +2629,30 @@ impl TerminalWindow {
                     }
                 });
                 // A different file can finish loading during a range drag.
+                view.source_bytes = source_bytes;
                 view.revisions = revisions;
                 view.parse_errors = parse_errors;
                 view.ready = ready;
                 view.lane_rows = lane_rows;
+                view.has_context = has_context;
             } else {
-                let state = cx.new(|cx| DiffState::new(files, cx));
+                let state = cx.new(|cx| {
+                    DiffState::new(files, cx)
+                        .with_expansion_lines(20)
+                        .with_min_collapsed_lines(1)
+                });
                 state.read(cx).focus_handle(cx).focus(window, cx);
                 let id = checkout.clone();
                 let all = selected.is_none();
-                let events = cx.subscribe(&state, move |app, _, event: &DiffEvent, cx| {
+                let events = cx.subscribe(&state, move |app, source, event: &DiffEvent, cx| {
+                    if app
+                        .diff_pane
+                        .diff_view
+                        .as_ref()
+                        .is_none_or(|view| view.state != source)
+                    {
+                        return;
+                    }
                     // Wheel scroll updates the list before the window supplies
                     // the next band of comment controls.
                     match event {
@@ -2241,16 +2679,31 @@ impl TerminalWindow {
                     parse_errors,
                     ready,
                     lane_rows,
+                    has_context,
                     header_stats: DiffStats::default(),
                     drag: None,
                     geometry: Default::default(),
                     resume_composer,
                     note_cursor: None,
                     _events: events,
-                    _comment_keys: comment_keys,
+                    comment_keys: Some(comment_keys),
+                    source_bytes,
                 });
             }
         }
+        if let Some(view) = self.diff_pane.diff_view.as_mut() {
+            if let Some(range) = restored_selection {
+                view.state
+                    .update(cx, |state, cx| state.set_selected_lines(Some(range), cx));
+            }
+            if self.diff_pane.pending_note.is_some() {
+                view.resume_composer = false;
+            }
+            if view.resume_composer {
+                return None;
+            }
+        }
+        bookmark
     }
 
     fn review_annotations(
@@ -2381,9 +2834,9 @@ impl TerminalWindow {
         };
         let note = candidates[index];
         view.note_cursor = Some(note.id.clone());
+        let anchor = view.review_anchor(note, cx);
         view.state.update(cx, |state, cx| {
-            let anchor = review_position(note);
-            if state.has_line(&anchor) {
+            if let Some(anchor) = anchor {
                 state.scroll_to_line(anchor, cx);
             } else {
                 state.scroll_to_file(&note.path, cx);
@@ -2478,6 +2931,64 @@ impl TerminalWindow {
                             .child(preview),
                     )
                 })
+                .into_any_element(),
+        )
+    }
+
+    fn context_controls(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let view = self
+            .diff_pane
+            .diff_view
+            .as_ref()
+            .filter(|view| view.has_context)?;
+        let state = view.state.clone();
+        let compact = state.read(cx).context_lines().is_some();
+        let weak = cx.weak_entity();
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .children(
+                    [
+                        (
+                            "diff-expand-context",
+                            IconName::ChevronsUpDown,
+                            "Show all unchanged lines",
+                            true,
+                        ),
+                        (
+                            "diff-collapse-context",
+                            IconName::Minimize2,
+                            "Collapse unchanged lines",
+                            false,
+                        ),
+                    ]
+                    .map(|(id, icon, help, expand)| {
+                        let weak = weak.clone();
+                        let state = state.clone();
+                        Button::new(id)
+                            .ghost()
+                            .xsmall()
+                            .compact()
+                            .icon(icon)
+                            .accessibility_label(help)
+                            .resting_tooltip(help)
+                            .disabled(expand && !compact)
+                            .on_click(move |_, _, cx| {
+                                state.update(cx, |state, cx| {
+                                    if expand {
+                                        state.set_context_lines(None, cx);
+                                    } else if state.context_lines().is_none() {
+                                        state.set_context_lines(Some(3), cx);
+                                    } else {
+                                        state.collapse_unchanged(cx);
+                                    }
+                                });
+                                let _ = weak.update(cx, |_, cx| cx.notify());
+                            })
+                    }),
+                )
                 .into_any_element(),
         )
     }
@@ -2589,19 +3100,26 @@ impl TerminalWindow {
         div()
             .id("review-toolbar")
             .test_support()
-            .bg(roles.surface_base)
+            .bg(self
+                .frame
+                .material
+                .work_surface(roles.content, self.frame.appearance.diff_opacity))
             .flex()
             .flex_col()
-            .gap_1()
-            .px_3()
-            .py_1()
+            .gap(px(2.))
+            .p(px(2.))
             .flex_none()
             .min_w_0()
             .text_size(px(12.))
             .border_b_1()
             .border_color(roles.border)
             .child(review_title_row(
-                (title, selected.cloned(), source),
+                ReviewHeading {
+                    title,
+                    checkout,
+                    selected,
+                    source,
+                },
                 (&weak, close),
                 roles,
                 &self.review,
@@ -2613,7 +3131,10 @@ impl TerminalWindow {
                 roles,
                 &self.review,
                 summary,
-                self.review_change_stats(checkout, selected.map(String::as_str), roles),
+                (
+                    self.review_change_stats(checkout, selected.map(String::as_str), roles),
+                    self.context_controls(cx),
+                ),
                 has_outdated,
                 exported,
             ))
@@ -2626,7 +3147,7 @@ impl TerminalWindow {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let Some(owner) = self.diff_pane.open_diff.clone() else {
-            self.diff_pane.diff_view = None;
+            self.diff_pane.park_diff(cx);
             self.diff_pane.prune_diff_cache(&mut self.files_panel);
             return None;
         };
@@ -2646,7 +3167,7 @@ impl TerminalWindow {
             Vec::new()
         };
         let mut notices = self.diff_notices(&owner, &paths);
-        self.sync_diff_view(&owner, &paths, window, cx);
+        let bookmark = self.sync_diff_view(&owner, &paths, window, cx);
         let view = self.diff_pane.diff_view.as_mut()?;
         if selected.is_none() {
             let files = self
@@ -2672,9 +3193,11 @@ impl TerminalWindow {
         );
         let state = view.state.clone();
         let ready_paths = view.ready.clone();
-        let current_note = view
-            .note_cursor
+        let current_note = self
+            .diff_pane
+            .pending_note
             .clone()
+            .or_else(|| view.note_cursor.clone())
             .filter(|_| self.review.composer.is_none());
         view.geometry = Default::default();
         let pinned_layout = view.geometry.clone();
@@ -2716,6 +3239,14 @@ impl TerminalWindow {
             .map(|path| DiffAnnotation::file(format!("diff-notice-{path}"), path.clone()))
             .collect::<Vec<_>>();
         let note_views = self.review_annotations(checkout, &paths, &ready_paths, &mut annotations);
+        if self.diff_pane.note_target.as_ref().is_some_and(|id| {
+            !self
+                .review
+                .included_notes(checkout)
+                .any(|note| &note.id == id)
+        }) {
+            self.diff_pane.note_target = None;
+        }
         let include_outdated = self.review.include_outdated;
         let composer =
             self.review.composer.as_ref().filter(|composer| {
@@ -2723,6 +3254,14 @@ impl TerminalWindow {
             });
         let editing = composer.is_some_and(|draft| draft.editing_id.is_some());
         let composer_input = composer.map(|composer| composer.input.clone());
+        let collapsed_preview = composer.filter(|draft| draft.collapsed).map(|draft| {
+            let value = draft.input.read(cx).value();
+            let line = value
+                .lines()
+                .find(|s| !s.trim().is_empty())
+                .unwrap_or("Empty note");
+            line.chars().take(120).collect::<String>()
+        });
         let stale = composer.is_some_and(|draft| !draft.current(self));
         // Preview the range without moving the card or changing the draft.
         let display_span = composer.map(|draft| preview.unwrap_or_else(|| draft.span()));
@@ -2738,18 +3277,29 @@ impl TerminalWindow {
             })
         });
         let composer_can_save = composer.is_some_and(|draft| {
-            draft.can_save(self) && !draft.input.read(cx).value().trim().is_empty()
+            draft.can_save(self)
+                && !draft.input.read(cx).value().trim().is_empty()
+                && !draft.replacement_unchanged(cx)
         });
-        let suggest_disabled =
-            stale || composer.is_none_or(|composer| !composer.input.read(cx).value().is_empty());
+        let can_collapse =
+            composer.is_some_and(|draft| !draft.collapsed && draft.has_changes(&self.review, cx));
+        let suggestion = composer.is_some_and(|draft| draft.suggestion);
+        let suggest_disabled = stale
+            || suggestion
+            || collapsed_preview.is_some()
+            || composer.is_none_or(|draft| !draft.input.read(cx).value().is_empty());
         let suggest_help = if composer.is_none() {
             "Hover a line and click + to suggest changes to its code."
+        } else if collapsed_preview.is_some() {
+            "Resume the draft first."
         } else if stale {
             CHANGED
+        } else if suggestion {
+            "Already editing a replacement"
         } else if suggest_disabled {
-            "Clear the note first to fill it with the highlighted code."
+            "Start with an empty comment to suggest code."
         } else {
-            "Insert the note's highlighted code as editable comment text."
+            "Edit the selected lines as replacement code."
         };
         let composer_lines = display_span
             .map(|span| (span.start, span.end))
@@ -2777,21 +3327,59 @@ impl TerminalWindow {
                 .diff_pane
                 .diff_view
                 .as_mut()
-                .filter(|view| view.resume_composer && !stale)
+                .filter(|view| view.resume_composer && view.ready.contains(&composer.path))
                 && !state.read(cx).is_file_collapsed(&composer.path)
-                && state.read(cx).has_line(&anchor)
             {
-                // A reopened diff can render before its patch arrives. Reveal the
-                // draft once the anchor exists, without jumping on later refreshes.
+                // Wait for the patch, then reveal the same attachment as the card.
                 view.resume_composer = false;
-                state.update(cx, |state, cx| state.scroll_to_line(anchor, cx));
-                let focus = composer.input.read(cx).focus_handle(cx);
-                window.defer(cx, move |window, cx| focus.focus(window, cx));
+                state.update(cx, |state, cx| {
+                    if !stale && state.has_line(&anchor) {
+                        state.scroll_to_line(anchor, cx);
+                    } else {
+                        state.scroll_to_file(&composer.path, cx);
+                    }
+                });
+                if !composer.collapsed {
+                    let focus = composer.input.read(cx).focus_handle(cx);
+                    window.defer(cx, move |window, cx| focus.focus(window, cx));
+                }
             }
         } else if self.review.composer.is_none()
             && let Some(view) = self.diff_pane.diff_view.as_mut()
         {
             view.resume_composer = false;
+        }
+        // An explicit note selection wins over the previous viewport and
+        // any unrelated draft. Consume the jump only after its patch arrives.
+        if let Some(view) = self.diff_pane.diff_view.as_mut() {
+            if let Some(anchor) = bookmark
+                && self.diff_pane.pending_note.is_none()
+                && state.read(cx).has_line(&anchor)
+            {
+                state.update(cx, |state, cx| state.scroll_to_line(anchor, cx));
+            }
+            if let Some(path) = selected
+                && ready_paths.contains(path)
+                && let Some(id) = self.diff_pane.pending_note.take()
+                && let Some(note) = self
+                    .review
+                    .notes
+                    .get(checkout)
+                    .into_iter()
+                    .flatten()
+                    .find(|note| note.id == id && note.path == *path)
+            {
+                self.review.marked = Some(id.clone());
+                let anchor = view.review_anchor(note, cx);
+                view.note_cursor = Some(id);
+                state.update(cx, |state, cx| {
+                    if let Some(anchor) = anchor {
+                        state.scroll_to_line(anchor, cx);
+                    } else {
+                        state.scroll_to_file(path, cx);
+                    }
+                });
+            }
         }
         let checkout_id = checkout.clone();
         let id = checkout.clone();
@@ -2854,6 +3442,9 @@ impl TerminalWindow {
                     mono,
                     ComposerInputs {
                         input: composer_input.as_ref(),
+                        suggestion,
+                        collapsed_preview: collapsed_preview.as_deref(),
+                        can_collapse,
                         suggest: (suggest_disabled, suggest_help),
                         steps,
                         stale,
@@ -2890,7 +3481,6 @@ impl TerminalWindow {
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .when(paths.is_empty(), |pane| pane.bg(roles.surface_base))
                 .text_color(roles.text)
                 .child(self.review_toolbar_element(
                     &owner,
@@ -2906,6 +3496,7 @@ impl TerminalWindow {
                         .flex_1()
                         .min_h_0()
                         .relative()
+                        .when(paths.is_empty(), |patch| patch.bg(roles.surface_base))
                         .child(body)
                         .child(dispatcher),
                 )

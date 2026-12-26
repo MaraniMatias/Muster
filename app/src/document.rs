@@ -1287,7 +1287,7 @@ fn document_body(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let body = match reading {
+    match reading {
         Some(Reading::Markdown(preview)) => {
             let mut extensions = MarkdownExtensions::default()
                 .frontmatter()
@@ -1306,7 +1306,7 @@ fn document_body(
                 .p_3();
             // Keep a readable measure even in focus mode. Narrow panes get
             // the full width with just the text view's own content padding.
-            return div()
+            div()
                 .id("document-markdown")
                 .test_support()
                 .size_full()
@@ -1331,11 +1331,11 @@ fn document_body(
                         .markdown_extensions(extensions)
                         .on_link_click(link_handler),
                 )
-                .into_any_element();
+                .into_any_element()
         }
         // The toolkit rasterizes SVG once at its declared size. Don't enlarge it.
         Some(Reading::Picture { image, focus }) => {
-            return picture_body(image, ObjectFit::ScaleDown, Some(focus));
+            picture_body(image, ObjectFit::ScaleDown, Some(focus))
         }
         // A delimited file is the table it was written as. The reading says how
         // much of the file it kept, so a file too long to draw whole says so
@@ -1375,6 +1375,7 @@ fn document_body(
                 .into_any_element()
         }
         None => Editor::new(state)
+            .xsmall()
             .bg(gpui_kit::transparent_black())
             .readonly(false)
             .bordered(false)
@@ -1387,30 +1388,90 @@ fn document_body(
             ))
             .size_full()
             .into_any_element(),
-    };
-    div()
-        .size_full()
-        .min_w_0()
-        .min_h_0()
-        .px_6()
-        .py_5()
-        .child(body)
-        .into_any_element()
+    }
+}
+
+pub(crate) struct Draft {
+    pub(crate) preview: DocumentPreview,
+    view: DocumentView,
+}
+
+#[derive(Default)]
+pub(crate) enum Decision {
+    #[default]
+    Navigate,
+    Close((String, String)),
+    All,
 }
 
 impl crate::app::DocumentPane {
-    /// Somebody typed in the open document: whether it is now a draft.
+    pub(crate) fn has_drafts_in(&self, checkout: &str) -> bool {
+        self.drafts.keys().any(|(id, _)| id == checkout)
+            || (self
+                .document_target
+                .as_ref()
+                .is_some_and(|(id, _)| id == checkout)
+                && self
+                    .document_view
+                    .as_ref()
+                    .is_some_and(|v| v.dirty || v.saving || v.formatting || v.durability_uncertain))
+    }
+
+    // Restored and already-loaded previews can precede a read request.
+    fn ensure_document_target(&mut self) {
+        if self.document_target.is_none()
+            && let Some((id, preview)) = &self.open_document
+        {
+            self.document_target = Some((id.clone(), preview.path().to_owned()));
+        }
+    }
+
+    fn finish_transition(&mut self) -> Option<crate::app::PendingDocumentTransition> {
+        self.decision = Decision::Navigate;
+        self.pending_document_transition.take()
+    }
+
+    fn decision_targets(&self) -> Vec<(String, String)> {
+        if matches!(self.decision, Decision::Navigate) {
+            return Vec::new();
+        }
+        let mut keys = Vec::new();
+        if let Some(key) = &self.document_target
+            && self.document_view.as_ref().is_some_and(|v| v.dirty)
+        {
+            keys.push(key.clone());
+        }
+        keys.extend(self.drafts.keys().cloned());
+        keys.retain(|key| match &self.decision {
+            Decision::Navigate => false,
+            Decision::Close(target) => key == target,
+            Decision::All => true,
+        });
+        keys
+    }
+}
+
+impl TerminalWindow {
     ///
     /// Asked of the editor's text rather than of a change event, so an undo back
     /// to what the file holds is the end of a draft rather than a state a draft
     /// can be stuck in.
     pub(crate) fn refresh_document_draft(&mut self, cx: &App) {
-        let Some(view) = self.document_view.as_mut() else {
+        let Some(view) = self.document_pane.document_view.as_mut() else {
             return;
         };
         view.dirty = *view.state.read(cx).text() != view.loaded.as_str();
+        if view.dirty {
+            self.document_pane.ensure_document_target();
+            if let Some((checkout, path)) = &self.document_pane.document_target {
+                self.navigation
+                    .keep_view(checkout, crate::app::ViewKind::Preview, path);
+            }
+        }
     }
+}
 
+impl crate::app::DocumentPane {
     /// Put the keyboard back on the list's first row, and the list with it.
     ///
     /// The highlight and the scroll are one thing: a list left scrolled away
@@ -1443,28 +1504,74 @@ impl TerminalWindow {
         self.navigation.checkout_snapshot(checkout)
     }
 
-    /// Keep one destination until Save / Discard / Cancel resolves. The
-    /// destination must check that it can still open before clearing the
-    /// document: a terminal can exit while the prompt is on screen.
+    /// Navigation waits for a pending save/formatter but never discards a buffer.
     pub(crate) fn request_document_transition(
         &mut self,
         transition: crate::app::PendingDocumentTransition,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.request_document_decision(Decision::Navigate, transition, window, cx);
+    }
+
+    pub(crate) fn request_document_decision(
+        &mut self,
+        decision: Decision,
+        transition: crate::app::PendingDocumentTransition,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.document_pane.pending_document_transition.is_some()
+            && matches!(decision, Decision::Navigate)
+            && !self.document_pane.document_transition_prompted
+            && !self
+                .document_pane
+                .drafts
+                .values()
+                .any(|draft| draft.view.saving)
+            && self
+                .document_pane
+                .document_view
+                .as_ref()
+                .is_some_and(|v| !v.saving && !v.formatting && !v.durability_uncertain)
+        {
+            // A refused save must not trap the user at the old close request.
+            self.document_pane.finish_transition();
+        }
         if self.document_pane.pending_document_transition.is_none() {
+            self.document_pane.decision = decision;
             self.document_pane.pending_document_transition = Some(transition);
         }
         self.continue_document_transition(window, cx);
     }
 
-    /// Apply a clean destination or ask for a decision once background work is idle.
-    ///
-    /// The decision is about leaving this document, so it belongs to a
-    /// destination: a completion that only finishes work where the window already
-    /// is — a format, or a save nobody queued a destination for — reaches this
-    /// helper with nothing pending, and asking there would put a draft in front of
-    /// a Save / Discard / Cancel choice about a navigation nobody asked for.
+    pub(crate) fn request_file_close(
+        &mut self,
+        key: (String, String),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_document_decision(
+            Decision::Close(key.clone()),
+            Box::new(move |app, window, cx| {
+                app.forget_view(&crate::app::ViewPin {
+                    checkout_id: key.0.clone(),
+                    kind: crate::app::ViewKind::Preview,
+                    path: Some(key.1.clone()),
+                });
+                if app.document_pane.document_target.as_ref() == Some(&key) {
+                    app.clear_document(cx);
+                    app.focus_terminal(window, cx);
+                }
+                cx.notify();
+            }),
+            window,
+            cx,
+        );
+    }
+
+    /// A close owns its exact target until the user answers. Fresh edits
+    /// made during a save must be considered again before closing.
     pub(crate) fn continue_document_transition(
         &mut self,
         window: &mut Window,
@@ -1473,57 +1580,181 @@ impl TerminalWindow {
         if self.document_pane.pending_document_transition.is_none() {
             return;
         }
-        self.document_pane.refresh_document_draft(cx);
-        let Some(document) = self.document_pane.document_view.as_ref() else {
-            if let Some(transition) = self.document_pane.pending_document_transition.take() {
-                transition(self, window, cx);
-            }
-            return;
-        };
-        if document.saving
-            || document.formatting
-            || document.durability_uncertain
-            || self.document_pane.document_transition_prompted
+        self.refresh_document_draft(cx);
+        if self.document_pane.document_transition_prompted
+            || self
+                .document_pane
+                .document_view
+                .as_ref()
+                .is_some_and(|v| v.saving || v.formatting || v.durability_uncertain)
+            || self
+                .document_pane
+                .drafts
+                .values()
+                .any(|draft| draft.view.saving)
         {
             return;
         }
-        if !document.dirty {
-            let transition = self.document_pane.pending_document_transition.take();
-            if let Some(transition) = transition {
+        let targets = self.document_pane.decision_targets();
+        if targets.is_empty() {
+            if let Some(transition) = self.document_pane.finish_transition() {
                 transition(self, window, cx);
             }
             return;
         }
+        let multiple = targets.len() > 1;
+        let names = targets
+            .iter()
+            .map(|(id, path)| {
+                self.navigation.checkout(id).map_or_else(
+                    || path.clone(),
+                    |c| {
+                        std::path::Path::new(&c.path)
+                            .join(path)
+                            .display()
+                            .to_string()
+                    },
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
         self.document_pane.document_transition_prompted = true;
         use gpui_kit::component::button::ButtonVariant;
         let view = cx.entity().downgrade();
+        const CHOICES: &[(&str, ButtonVariant)] = &[
+            ("Cancel", ButtonVariant::Default),
+            ("Save", ButtonVariant::Default),
+            ("Discard", ButtonVariant::Danger),
+        ];
+        const ALL_CHOICES: &[(&str, ButtonVariant)] = &[
+            ("Cancel", ButtonVariant::Default),
+            ("Save all", ButtonVariant::Default),
+            ("Discard all", ButtonVariant::Danger),
+        ];
         crate::confirmation::ask(
             window,
             cx,
-            "Save changes to this document?",
-            "Your edits will be lost if you discard them.",
-            &[
-                ("Cancel", ButtonVariant::Default),
-                ("Save", ButtonVariant::Default),
-                ("Discard", ButtonVariant::Danger),
-            ],
-            move |choice, window, cx| {
+            if multiple {
+                format!("Save changes to {} files?", targets.len())
+            } else {
+                "Save changes to this document?".into()
+            },
+            format!("{names}\nUnsaved changes will be lost if discarded."),
+            if multiple { ALL_CHOICES } else { CHOICES },
+            move |answer, window, cx| {
                 let _ = view.update(cx, |app, cx| {
                     app.document_pane.document_transition_prompted = false;
-                    match choice {
-                        1 => app.save_document(window, cx),
+                    match answer {
+                        1 => app.save_decision_targets(targets, window, cx),
                         2 => {
-                            if let Some(transition) =
-                                app.document_pane.pending_document_transition.take()
-                            {
+                            let transition = app.document_pane.finish_transition();
+                            for key in targets {
+                                if app.document_pane.document_target.as_ref() == Some(&key) {
+                                    app.document_pane.document_view = None;
+                                    app.clear_document(cx);
+                                    app.focus_terminal(window, cx);
+                                }
+                                app.document_pane.drafts.remove(&key);
+                            }
+                            if let Some(transition) = transition {
                                 transition(app, window, cx);
                             }
                         }
-                        _ => app.document_pane.pending_document_transition = None,
+                        _ => {
+                            app.document_pane.finish_transition();
+                            cx.notify();
+                        }
                     }
                 });
             },
         );
+    }
+
+    /// Background saves have their own immutable baseline. Never switch the
+    /// active editor to implement Save all or a background row's close.
+    fn save_decision_targets(
+        &mut self,
+        mut targets: Vec<(String, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Only save the buffers named by this prompt. A newly edited file
+        // during a batch requires another decision, never an implicit save.
+        if self.document_pane.pending_document_transition.is_none() {
+            return;
+        }
+        let Some(key) = targets.pop() else {
+            self.continue_document_transition(window, cx);
+            return;
+        };
+        if self.document_pane.document_target.as_ref() == Some(&key) {
+            self.refresh_document_draft(cx);
+            if self
+                .document_pane
+                .document_view
+                .as_ref()
+                .is_some_and(|v| v.dirty)
+            {
+                self.save_document(window, cx);
+            } else {
+                self.continue_document_transition(window, cx);
+            }
+            return;
+        }
+        let Some((repo, checkout)) = self.document_source(&key.0) else {
+            self.document_pane.finish_transition();
+            self.push_error(format!("Could not find the checkout for {}.", key.1), cx);
+            return;
+        };
+        let Some(draft) = self.document_pane.drafts.get_mut(&key) else {
+            return;
+        };
+        draft.view.saving = true;
+        let path = key.1.clone();
+        let expected = draft.view.loaded.clone();
+        let content = draft.view.state.read(cx).text().to_string();
+        let worker = cx.background_executor().spawn(async move {
+            let result =
+                muster_core::files::write_preview(&repo, &checkout, &path, &expected, &content);
+            (content, result)
+        });
+        cx.spawn_in(window, async move |owner, cx| {
+            let (content, result) = worker.await;
+            let _ = owner.update_in(cx, |app, window, cx| {
+                let Some(draft) = app.document_pane.drafts.get_mut(&key) else {
+                    return;
+                };
+                draft.view.saving = false;
+                let failure = match result {
+                    Ok(()) => None,
+                    Err(muster_core::files::WritePreviewError::BeforePublication(message)) => {
+                        Some(message)
+                    }
+                    Err(muster_core::files::WritePreviewError::PublishedButNotDurable(message)) => {
+                        draft.view.loaded.clone_from(&content);
+                        draft.view.durability_uncertain = true;
+                        if let DocumentPreview::Text(text) = &mut draft.preview {
+                            text.text.clone_from(&content);
+                        }
+                        Some(format!(
+                            "Save is visible but may not survive a system failure: {message}"
+                        ))
+                    }
+                };
+                if let Some(message) = failure {
+                    app.document_pane.finish_transition();
+                    app.push_error(format!("{}: {message}", key.1), cx);
+                    return;
+                }
+                app.document_pane.drafts.remove(&key);
+                app.files_panel.git_diff.remove(&key);
+                app.files_panel.git_diff_request.remove(&key);
+                app.request_git_status(&key.0, cx);
+                cx.notify();
+                app.save_decision_targets(targets, window, cx);
+            });
+        })
+        .detach();
     }
 
     /// Write the open document back, or say why it cannot be written.
@@ -1536,7 +1767,15 @@ impl TerminalWindow {
     /// off the UI thread, and lands on the document only
     /// if that document is still the one on screen.
     pub(crate) fn save_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.document_pane.refresh_document_draft(cx);
+        if self
+            .document_pane
+            .drafts
+            .values()
+            .any(|draft| draft.view.saving)
+        {
+            return;
+        }
+        self.refresh_document_draft(cx);
         let Some((checkout_id, path)) = self.document_pane.document_target.clone() else {
             return;
         };
@@ -1618,23 +1857,13 @@ impl TerminalWindow {
                 }
                 app.request_git_status(&checkout_id, cx);
                 if dirty {
-                    let reconsider_transition =
-                        app.document_pane.pending_document_transition.is_some();
-                    cx.notify();
                     app.push_error(
                         "The document changed while saving; the newer edits remain unsaved.",
                         cx,
                     );
-                    if reconsider_transition {
-                        app.continue_document_transition(window, cx);
-                    }
-                } else {
-                    let transition = app.document_pane.pending_document_transition.take();
-                    cx.notify();
-                    if let Some(transition) = transition {
-                        transition(app, window, cx);
-                    }
                 }
+                cx.notify();
+                app.continue_document_transition(window, cx);
             });
         })
         .detach();
@@ -1643,7 +1872,7 @@ impl TerminalWindow {
     /// Format the editor's captured text off the UI thread, and accept the answer
     /// only if the same document, language and text are still on screen.
     pub(crate) fn format_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.document_pane.refresh_document_draft(cx);
+        self.refresh_document_draft(cx);
         let Some((checkout_id, path)) = self.document_pane.document_target.clone() else {
             return;
         };
@@ -1917,7 +2146,7 @@ impl TerminalWindow {
     /// The editor, not the file: this is what a person means by Cancel, and the
     /// file has not been written yet, so there is nothing on disk to restore.
     pub(crate) fn cancel_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.document_pane.refresh_document_draft(cx);
+        self.refresh_document_draft(cx);
         let Some(view) = self
             .document_pane
             .document_view
@@ -1964,7 +2193,7 @@ impl TerminalWindow {
         {
             return false;
         }
-        self.document_pane.refresh_document_draft(cx);
+        self.refresh_document_draft(cx);
         if self
             .document_pane
             .document_view
@@ -1989,8 +2218,7 @@ impl TerminalWindow {
         false
     }
 
-    /// Give up the document this window is showing.
-    ///
+    /// Detach the document. An edited buffer keeps its own original disk baseline.
     /// Every gesture that replaces what this window shows comes through here
     /// first, so this is where a newer view selection is noted. A decision
     /// waiting on Git may only act while nothing newer has been asked for.
@@ -2000,15 +2228,52 @@ impl TerminalWindow {
     /// showing must not keep one alive. The application's entry is only retired
     /// when no other document is showing the same bytes.
     pub(crate) fn clear_document(&mut self, cx: &mut App) {
+        self.refresh_document_draft(cx);
         self.view_intent = self.view_intent.wrapping_add(1);
+        self.diff_pane.park_diff(cx);
         if let Some(key) = self.document_pane.document_target.take() {
+            if self
+                .document_pane
+                .document_view
+                .as_ref()
+                .is_some_and(|v| v.dirty || v.durability_uncertain)
+            {
+                let (_, preview) = self
+                    .document_pane
+                    .open_document
+                    .take()
+                    .expect("an edited file has a baseline");
+                let view = self
+                    .document_pane
+                    .document_view
+                    .take()
+                    .expect("checked editor");
+                self.document_pane
+                    .drafts
+                    .insert(key.clone(), Draft { preview, view });
+            } else if let Some(view) = self.document_pane.document_view.take()
+                && !view.saving
+                && !view.formatting
+                && !view.durability_uncertain
+                && !matches!(view.reading, Some(Reading::Picture { .. }))
+                && self.navigation.views_in(&key.0).any(|(_, pin)| {
+                    pin.kind == crate::app::ViewKind::Preview && pin.path.as_ref() == Some(&key.1)
+                })
+            {
+                let parked = &mut self.document_pane.parked;
+                parked.retain(|(id, _)| *id != key);
+                if parked.len() == 8 {
+                    parked.remove(0);
+                }
+                parked.push((key.clone(), view));
+            }
             self.files_panel.file_loading.remove(&key);
             self.document_pane.document_errors.remove(&key);
         }
         self.document_pane.document_assets.release_all(cx);
         self.document_pane.open_document = None;
         self.document_pane.document_view = None;
-        self.document_pane.pending_document_transition = None;
+        self.document_pane.finish_transition();
         self.document_pane.document_transition_prompted = false;
         self.document_pane.document_grammar_open = false;
         self.document_pane.document_grammar_query = None;
@@ -2046,7 +2311,7 @@ impl TerminalWindow {
         let grammar_key = document_language_key(&checkout_id, &path);
         // What a frame draws is what the editor holds, so the draft is settled
         // before anything asks about it.
-        self.document_pane.refresh_document_draft(cx);
+        self.refresh_document_draft(cx);
         if let Some(view) = self
             .document_pane
             .document_view
@@ -2167,6 +2432,23 @@ impl TerminalWindow {
                 .get(grammar_key)
                 .cloned()
                 .unwrap_or_else(|| syntax_language(path).to_owned());
+            // A draft retains both the editor and the original disk baseline.
+            if new_view && let Some(mut draft) = self.document_pane.drafts.remove(&key) {
+                draft.view.path.clone_from(&identity);
+                self.document_pane.document_view = Some(draft.view);
+            } else if new_view
+                && let Some(index) = self
+                    .document_pane
+                    .parked
+                    .iter()
+                    .position(|(id, _)| id == &key)
+            {
+                let (_, mut view) = self.document_pane.parked.remove(index);
+                if view.loaded == preview.text {
+                    view.path.clone_from(&identity);
+                    self.document_pane.document_view = Some(view);
+                }
+            }
             let state = document_state(
                 &mut self.document_pane.document_view,
                 &identity,
@@ -2272,10 +2554,11 @@ impl TerminalWindow {
                                 .find(|repo| repo.checkouts.iter().any(|c| c.id == retry_checkout))
                                 .cloned();
                             if let (Some(repo), Some(checkout)) = (repo, checkout) {
-                                app.request_document(
+                                app.request_document_with(
                                     repo,
                                     checkout,
                                     retry_path.clone(),
+                                    crate::app::ViewOpen::Preview,
                                     window,
                                     cx,
                                 );
@@ -2398,7 +2681,7 @@ impl TerminalWindow {
                     .label(label)
                     .on_click(cx.listener(move |app, _, window, cx| {
                         // An edit may have landed since the buttons were drawn.
-                        app.document_pane.refresh_document_draft(cx);
+                        app.refresh_document_draft(cx);
                         let Some(view) = app.document_pane.document_view.as_mut() else {
                             return;
                         };
@@ -2458,7 +2741,7 @@ impl TerminalWindow {
     /// The file's own path on the disk, which is what the icon beside the name
     /// puts on the clipboard: a name inside the checkout is not a path anybody
     /// can paste somewhere else.
-    fn document_copy_path(&self, checkout_id: &str, path: &str) -> Option<String> {
+    pub(crate) fn document_copy_path(&self, checkout_id: &str, path: &str) -> Option<String> {
         self.navigation
             .checkout(checkout_id)
             .map(|checkout| Path::new(&checkout.path).join(path).display().to_string())
@@ -2592,7 +2875,7 @@ impl TerminalWindow {
         checkout_id: &str,
         grammar_selector: Option<AnyElement>,
     ) -> AnyElement {
-        use crate::theme::compact::{HEADER_HEIGHT, ICON, INSET, ROW_HEIGHT, ROW_TEXT_PX};
+        use crate::theme::compact::{ICON, ROW_HEIGHT, ROW_TEXT_PX};
 
         let view = self.document_pane.document_view.as_ref();
         let counts = match view
@@ -2624,15 +2907,13 @@ impl TerminalWindow {
         div()
             .id("document-header")
             .test_support()
-            .bg(roles.surface_base)
             .flex()
             .flex_none()
             .flex_wrap()
             .items_center()
             .justify_end()
-            .gap_1()
-            .px(px(INSET))
-            .min_h(px(HEADER_HEIGHT))
+            .gap(px(2.))
+            .p(px(2.))
             .border_b_1()
             .border_color(roles.border)
             .child(
@@ -2758,7 +3039,6 @@ impl TerminalWindow {
                                         window,
                                         cx,
                                     );
-                                    app.focus_terminal(window, cx);
                                 })),
                         )
                         .when_some(added.filter(|count| *count != 0), |row, added| {
@@ -2799,18 +3079,10 @@ impl TerminalWindow {
                             .accessibility_label("Close preview")
                             .resting_tooltip("Close preview")
                             .on_click(cx.listener(|app, _, window, cx| {
-                                app.request_document_transition(
-                                    Box::new(|app, window, cx| {
-                                        app.clear_document(cx);
-                                        // A close is a close: the row that
-                                        // named this view goes with it.
-                                        app.view_pin = None;
-                                        app.focus_terminal(window, cx);
-                                        cx.notify();
-                                    }),
-                                    window,
-                                    cx,
-                                );
+                                app.document_pane.ensure_document_target();
+                                if let Some(key) = app.document_pane.document_target.clone() {
+                                    app.request_file_close(key, window, cx);
+                                }
                             })),
                     ),
             )
@@ -2834,13 +3106,13 @@ impl TerminalWindow {
     ) -> AnyElement {
         div()
             .id("document-actions")
+            .test_support()
             .flex()
             .flex_none()
             .items_center()
             .justify_between()
             .gap_2()
-            .px_3()
-            .py_1()
+            .p(px(2.))
             .border_t_1()
             .border_color(roles.border)
             // Legacy's format control: the braces it draws, on the flat
@@ -2875,7 +3147,7 @@ impl TerminalWindow {
                             "Cancel the pending navigation and stay in this document",
                         )
                         .on_click(cx.listener(|app, _, _, cx| {
-                            app.document_pane.pending_document_transition = None;
+                            app.document_pane.finish_transition();
                             cx.notify();
                         })),
                 )

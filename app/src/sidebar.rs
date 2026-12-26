@@ -33,7 +33,8 @@ use muster_core::workspace::{Checkout, Repo, RepoKind, Session};
 use crate::agent_watch::AgentRowState;
 use crate::app::{
     baseline_from_bottom, sidebar_faint_ink, sidebar_name, sidebar_repo_path, sidebar_row_focus,
-    sidebar_text_width, toggle, ButtonA11y, TerminalWindow, ViewKind, UI_FONT_FAMILY,
+    sidebar_text_width, toggle, ButtonA11y, TerminalWindow, ViewKind, ViewOpen, ViewPin,
+    UI_FONT_FAMILY,
 };
 use crate::file_icons;
 use crate::navigation::{checkout_title, session_title, ForegroundProgram};
@@ -338,7 +339,7 @@ impl OpenItem {
     }
 
     // Keep the accessible label independent of the available width.
-    fn label(&self) -> String {
+    pub(crate) fn label(&self) -> String {
         format!("{} {}", self.path, self.marker())
     }
 
@@ -352,7 +353,7 @@ impl OpenItem {
     /// The reading still in flight counts as showing it: the document pane is
     /// on screen with its file being read, so the terminal underneath it is not
     /// what this window is looking at.
-    fn shown_by(&self, app: &TerminalWindow) -> bool {
+    pub(crate) fn shown_by(&self, app: &TerminalWindow) -> bool {
         let document = app
             .document_pane
             .document_target
@@ -374,6 +375,7 @@ impl OpenItem {
             }
             OpenKind::Diff => {
                 active
+                    && app.diff_pane.note_target.is_some()
                     && app
                         .diff_pane
                         .open_diff
@@ -387,40 +389,26 @@ impl OpenItem {
 }
 
 impl TerminalWindow {
-    /// The work in `checkout` that the panel lists, in the order it draws it:
-    /// what is being typed, then what is being reviewed.
-    ///
-    /// A read of live state rather than a list kept in step with it, which is
-    /// what makes "clicking through files adds nothing" true by construction
-    /// rather than by remembering not to add: a file is here while the document
-    /// holds something the file does not, and a diff is here while it holds a
-    /// note. Clicking ten files and typing in none of them adds nothing because
-    /// there is nothing to add.
-    ///
-    /// A whole change set is not a row of its own. Its notes belong to the files
-    /// they were written on, and naming each of those is what a person can click
-    /// back into.
-    fn items_in(&self, checkout: &str) -> Vec<OpenItem> {
-        let active = self.navigation.active_checkout.as_deref() == Some(checkout);
+    /// Unsaved text belongs in its document slot. Notes group by path at the end.
+    pub(crate) fn items_in(&self, checkout: &str) -> Vec<OpenItem> {
         let mut items = Vec::new();
-        let document = self
+        if self
             .document_pane
-            .document_target
+            .document_view
             .as_ref()
-            .map(|(id, path)| (id, path.as_str()))
-            .or_else(|| {
-                self.document_pane
-                    .open_document
-                    .as_ref()
-                    .map(|(id, preview)| (id, preview.path()))
-            });
-        if active
-            && self
+            .is_some_and(|view| view.is_dirty() || view.durability_uncertain)
+            && let Some((_, path)) = self
                 .document_pane
-                .document_view
+                .document_target
                 .as_ref()
-                .is_some_and(|view| view.is_dirty())
-            && let Some((_, path)) = document.filter(|(id, _)| id.as_str() == checkout)
+                .map(|(id, path)| (id, path.as_str()))
+                .or_else(|| {
+                    self.document_pane
+                        .open_document
+                        .as_ref()
+                        .map(|(id, preview)| (id, preview.path()))
+                })
+                .filter(|(id, _)| id.as_str() == checkout)
         {
             items.push(OpenItem {
                 checkout_id: checkout.to_owned(),
@@ -429,6 +417,18 @@ impl TerminalWindow {
                 count: 1,
             });
         }
+        items.extend(
+            self.document_pane
+                .drafts
+                .keys()
+                .filter(|(id, _)| id == checkout)
+                .map(|(id, path)| OpenItem {
+                    checkout_id: id.clone(),
+                    kind: OpenKind::Document,
+                    path: path.clone(),
+                    count: 1,
+                }),
+        );
         items.extend(
             self.review
                 .noted_paths(checkout)
@@ -443,23 +443,29 @@ impl TerminalWindow {
         items
     }
 
-    /// Open an item from the panel.
-    ///
-    /// The same gesture the person used to get there the first time, and
-    /// through the same decision: leaving a draft for a review asks about the
-    /// draft exactly as leaving it for a terminal does.
+    /// Use the same navigation path as the tree, including in-flight writes.
     pub(crate) fn request_open_item(
         &mut self,
         item: OpenItem,
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) {
-        if item.shown_by(self) {
+        if item.kind == OpenKind::Document && item.shown_by(self) {
             return;
         }
-        // Both targets already request the document decision. Wrapping
-        // them in another transition would prompt twice on Discard.
         self.open_item_now(item, window, cx);
+    }
+
+    /// Register only after the preceding document's save decision succeeds.
+    pub(crate) fn register_view(&mut self, pin: ViewPin, mode: ViewOpen) {
+        match mode {
+            ViewOpen::Keep => self.navigation.pin_view(pin),
+            ViewOpen::Preview => {
+                if let Some(previous) = self.navigation.preview_view(pin) {
+                    self.forget_view(&previous);
+                }
+            }
+        }
     }
 
     /// Open the view the row names.
@@ -469,14 +475,21 @@ impl TerminalWindow {
     /// already showing is left alone: there is nowhere to go.
     pub(crate) fn open_pinned_view(
         &mut self,
+        pin: &ViewPin,
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) {
-        if self.shows_pinned_view() {
+        if self.shows_view(pin) {
+            if pin.kind == ViewKind::Diff && self.diff_pane.note_target.take().is_some() {
+                self.diff_pane.pending_note = None;
+                cx.notify();
+            }
             return;
         }
-        let Some(pin) = self.view_pin.clone() else {
-            return;
+        let mode = if self.navigation.is_preview(pin) {
+            ViewOpen::Preview
+        } else {
+            ViewOpen::Keep
         };
         match pin.kind {
             ViewKind::Preview => {
@@ -486,60 +499,54 @@ impl TerminalWindow {
                 let Some((repo, checkout)) = self.document_source(&pin.checkout_id) else {
                     return;
                 };
-                // The pane only shows a view of the workdir it is on, so the
-                // row takes the pane there first.
-                self.navigation.select_checkout(&pin.checkout_id);
-                self.persist();
-                self.request_document(repo, checkout, path, window, cx);
+                self.request_document_with(repo, checkout, path, mode, window, cx);
             }
             ViewKind::Diff => {
-                self.request_open_changes(&pin.checkout_id, pin.path.clone(), window, cx);
-            }
-        }
-    }
-
-    /// Close the view the row names.
-    ///
-    /// The pane goes back to the terminal when it was showing it, and the row
-    /// goes with it: a close is a close. A view the pane has already left is
-    /// only the row, so closing it closes nothing else.
-    pub(crate) fn close_pinned_view(
-        &mut self,
-        window: &mut gpui_kit::Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(pin) = self.view_pin.clone() else {
-            return;
-        };
-        if !self.shows_pinned_view() {
-            self.view_pin = None;
-            cx.notify();
-            return;
-        }
-        match pin.kind {
-            ViewKind::Preview => {
-                // Leaving a draft asks about the draft, exactly as the pane's
-                // own close does.
-                self.request_document_transition(
-                    Box::new(|app, window, cx| {
-                        app.view_pin = None;
-                        app.clear_document(cx);
-                        app.focus_terminal(window, cx);
-                        cx.notify();
-                    }),
+                self.request_diff_destination(
+                    &pin.checkout_id,
+                    pin.path.clone(),
+                    None,
+                    mode,
                     window,
                     cx,
                 );
             }
-            ViewKind::Diff => {
-                self.view_pin = None;
-                self.diff_pane.open_diff = None;
-                self.diff_pane.diff_view = None;
-                self.diff_pane.prune_diff_cache(&mut self.files_panel);
-                self.focus_terminal(window, cx);
-                cx.notify();
-            }
         }
+    }
+
+    pub(crate) fn forget_view(&mut self, pin: &ViewPin) {
+        self.navigation.views.retain(|slot| slot.pin != *pin);
+        match pin.kind {
+            ViewKind::Preview => self.document_pane.parked.retain(|((id, path), _)| {
+                id != &pin.checkout_id || Some(path) != pin.path.as_ref()
+            }),
+            ViewKind::Diff => self
+                .diff_pane
+                .parked
+                .retain(|parked| parked.owner.0 != pin.checkout_id || parked.owner.1 != pin.path),
+        }
+    }
+
+    /// Closing a background document decides only that file.
+    pub(crate) fn close_pinned_view(
+        &mut self,
+        pin: ViewPin,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if pin.kind == ViewKind::Preview {
+            if let Some(path) = pin.path {
+                self.request_file_close((pin.checkout_id, path), window, cx);
+            }
+            return;
+        }
+        if self.shows_view(&pin) {
+            self.close_diff();
+            self.focus_terminal(window, cx);
+        } else {
+            self.forget_view(&pin);
+        }
+        cx.notify();
     }
 
     fn open_item_now(
@@ -554,7 +561,23 @@ impl TerminalWindow {
         match item.kind {
             OpenKind::Document => self.request_document(repo, checkout, item.path, window, cx),
             OpenKind::Diff => {
-                self.request_open_changes(&item.checkout_id, Some(item.path), window, cx)
+                // A grouped path resumes the last selected or saved note if
+                // it still belongs here, otherwise the first included note.
+                let Some(id) = self
+                    .review
+                    .included_notes(&item.checkout_id)
+                    .filter(|note| note.path == item.path)
+                    .max_by_key(|note| {
+                        (
+                            self.review.marked.as_ref() == Some(&note.id),
+                            std::cmp::Reverse(note.line_start),
+                        )
+                    })
+                    .map(|note| note.id.clone())
+                else {
+                    return;
+                };
+                self.request_note(&item.checkout_id, &id, window, cx);
             }
         }
     }
@@ -1048,7 +1071,40 @@ impl TerminalWindow {
                 }
                 let mut checkout_children = Vec::<AnyElement>::new();
 
-                for (session_index, session) in checkout.sessions.iter().enumerate() {
+                let mut items = if self.navigation.active_checkout.as_ref() == Some(&id) {
+                    active_items.take().unwrap_or_default()
+                } else {
+                    self.items_in(&id)
+                };
+                let mut views = self.navigation.views_in(&id).peekable();
+                let mut sessions = checkout.sessions.iter().enumerate();
+                for slot in 0..=self.navigation.slot_count(&id) {
+                    if !checkout.is_missing {
+                        while let Some((_, pin)) = views.next_if(|(before, _)| *before <= slot) {
+                            let row = if let Some(index) = items.iter().position(|item| {
+                                pin.kind == ViewKind::Preview
+                                    && item.kind == OpenKind::Document
+                                    && Some(&item.path) == pin.path.as_ref()
+                            }) {
+                                self.item_row(window, cx, items.remove(index), &title)
+                            } else {
+                                self.view_row(window, cx, pin, &title)
+                            };
+                            checkout_children.push(row);
+                        }
+                    }
+                    if self.navigation.pending_slot(&id, slot) {
+                        if !checkout.is_missing {
+                            checkout_children.push(Self::pending_row(cx, &id, &title));
+                        }
+                        continue;
+                    }
+                    let Some((session_index, session)) = sessions.next() else {
+                        if slot < self.navigation.slot_count(&id) && !checkout.is_missing {
+                            checkout_children.push(Self::pending_row(cx, &id, &title));
+                        }
+                        continue;
+                    };
                     let Some(session_row) = self.session_row(
                         window,
                         cx,
@@ -1080,39 +1136,12 @@ impl TerminalWindow {
                     ));
                     continue;
                 }
-                // The work this workdir is in the middle of, named in the workdir
-                // it belongs to: what is being typed here, and what is being
-                // reviewed here. Nothing else is a row — a file somebody only
-                // read is not unfinished work, and the row above says which
-                // file the pane is on.
-                let items = if self.navigation.active_checkout.as_ref() == Some(&id) {
-                    active_items.take().unwrap_or_default()
-                } else {
-                    self.items_in(&id)
-                };
-                // The view the centre pane is on, when it is not showing a
-                // terminal: a file being read, or a change being read. It is
-                // one row however many files were clicked through, because the
-                // pane shows one thing at a time, and it is the row that says
-                // the pane is not on a terminal.
-                if let Some(view_row) =
-                    self.view_row(window, cx, &id, &title, &items, view_is_shown)
-                {
-                    checkout_children.push(view_row);
+
+                if let Some(marker) = drop_marker(checkout.sessions.len(), cx) {
+                    checkout_children.push(marker);
                 }
                 for item in items {
                     checkout_children.push(self.item_row(window, cx, item, &title));
-                }
-                for _ in self
-                    .navigation
-                    .pending
-                    .iter()
-                    .filter(|(_, pending)| *pending == &checkout.id)
-                {
-                    checkout_children.push(Self::pending_row(cx, &id, &title));
-                }
-                if let Some(marker) = drop_marker(checkout.sessions.len(), cx) {
-                    checkout_children.push(marker);
                 }
                 // The full row is clickable; the plus sits on the session glyph axis.
                 let new_terminal_row =
@@ -2345,157 +2374,148 @@ impl TerminalWindow {
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        checkout_id: &str,
+        pin: &ViewPin,
         title: &str,
-        items: &[OpenItem],
-        view_is_shown: bool,
-    ) -> Option<AnyElement> {
+    ) -> AnyElement {
         let roles = Roles::of(cx);
-        let pin = self
-            .view_pin
-            .as_ref()
-            .filter(|pin| pin.checkout_id == checkout_id)?;
-        // A row of unfinished work that names the same file is the
-        // pane's row already: a draft of the file being previewed,
-        // or notes on the file being diffed. Two rows for one file
-        // would say the same thing twice.
-        let named = match (pin.kind, pin.path.as_deref()) {
-            (ViewKind::Preview, Some(path)) => items
-                .iter()
-                .any(|item| item.kind == OpenKind::Document && item.path == path),
-            (ViewKind::Diff, Some(path)) => items
-                .iter()
-                .any(|item| item.kind == OpenKind::Diff && item.path == path),
-            _ => false,
+        let open = pin.clone();
+        let close = pin.clone();
+        let temporary = self.navigation.is_preview(pin);
+        let word = match pin.kind {
+            ViewKind::Preview if temporary => "Preview",
+            ViewKind::Preview => "File",
+            ViewKind::Diff => "Diff",
         };
-        if !named {
-            let word = match pin.kind {
-                ViewKind::Preview => "Preview",
-                ViewKind::Diff => "Diff",
-            };
-            let path = pin.path.clone().unwrap_or_default();
-            // The row is named after what it names, so a panel
-            // that has one view row and a panel that has three
-            // are not the same panel.
-            let view_key = if path.is_empty() {
-                "changes".to_owned()
-            } else {
-                path.clone()
-            };
-            // The leaf is more useful than an ellipsis followed by part
-            // of the leaf. The full path stays on the row control.
-            let room = self.navigation.sidebar_width
-                - CHILD_TEXT
-                - INSET
-                - CLOSE_SLOT
-                - ROW_GAP
-                - sidebar_text_width(window, word, STATE_TEXT).as_f32();
-            let name = item_path(window, &path, room);
-            let description = match (pin.kind, pin.path.as_deref()) {
-                (ViewKind::Preview, Some(path)) => {
-                    format!("Preview of {path} in {title}")
-                }
-                (ViewKind::Preview, None) => format!("Preview in {title}"),
-                (ViewKind::Diff, Some(path)) => format!("Diff of {path} in {title}"),
-                (ViewKind::Diff, None) => format!("Diff of the changes in {title}"),
-            };
-            let selected = view_is_shown;
-            let row_group = SharedString::from("view-row");
-            let (row_focus, row_focused) = sidebar_row_focus(window, cx, "view");
-            let icon: AnyElement = match pin.path.as_deref() {
-                Some(path) => file_icons::element(
-                    "view-icon",
-                    path.rsplit('/').next().unwrap_or(path),
-                    false,
-                    px(14.),
-                    &roles,
-                )
+        let path = pin.path.as_deref().unwrap_or("All changes");
+        let view_key = match (pin.kind, pin.path.as_deref()) {
+            (ViewKind::Diff, Some(path)) => format!("diff:{path}"),
+            (ViewKind::Diff, None) => "changes".to_owned(),
+            _ => path.to_owned(),
+        };
+        // The leaf is more useful than an ellipsis followed by part
+        // of the leaf. The full path stays on the row control.
+        let room = self.navigation.sidebar_width
+            - CHILD_TEXT
+            - INSET
+            - CLOSE_SLOT
+            - ROW_GAP
+            - sidebar_text_width(window, word, STATE_TEXT).as_f32();
+        let name = item_path(window, path, room);
+        let description = match (pin.kind, pin.path.as_deref()) {
+            (ViewKind::Preview, Some(path)) => {
+                format!("Preview of {path} in {title}")
+            }
+            (ViewKind::Preview, None) => format!("Preview in {title}"),
+            (ViewKind::Diff, Some(path)) => format!("Diff of {path} in {title}"),
+            (ViewKind::Diff, None) => format!("Diff of the changes in {title}"),
+        };
+        let description = if temporary {
+            format!("{description} · Double-click to keep open")
+        } else {
+            description
+        };
+        let selected = self.shows_view(pin)
+            && (pin.kind != ViewKind::Diff || self.diff_pane.note_target.is_none());
+        let row_group =
+            SharedString::from(format!("view-row-{}-{word}-{view_key}", pin.checkout_id));
+        let (row_focus, row_focused) = sidebar_row_focus(window, cx, &row_group);
+        let icon: AnyElement = match pin.path.as_deref() {
+            Some(path) => file_icons::element(
+                "view-icon",
+                path.rsplit('/').next().unwrap_or(path),
+                false,
+                px(14.),
+                &roles,
+            )
+            .into_any_element(),
+            None => Icon::new(IconName::GitCompare)
+                .size(px(14.))
+                .text_color(roles.text_muted)
                 .into_any_element(),
-                None => Icon::new(IconName::GitCompare)
-                    .size(px(14.))
-                    .text_color(roles.text_muted)
-                    .into_any_element(),
-            };
-            return Some(
+        };
+        div()
+            .id(row_group.clone())
+            .test_support()
+            .track_focus(&row_focus)
+            .group(row_group.clone())
+            .flex()
+            .items_center()
+            .h(px(ROW_HEIGHT))
+            .pl(px(SESSION_INSET))
+            .pr(px(INSET))
+            .gap(px(ROW_GAP))
+            .rounded(px(CONTROL_RADIUS))
+            // The same retained-while-hovered selection the
+            // terminal rows wear, and for the same reason:
+            // this row is what the pane is showing.
+            .hover(|style| style.bg(roles.row_hover(selected)))
+            .when(selected, |row| row.bg(roles.row_rest(true)))
+            .child(
+                Button::new(SharedString::from(format!("select-view-{view_key}")))
+                    .text()
+                    .cursor_default()
+                    .absolute()
+                    .left(px(0.))
+                    .right(px(0.))
+                    .top(px(0.))
+                    .bottom(px(0.))
+                    .p_0()
+                    .aria_selected(selected)
+                    .resting_tooltip(description.clone())
+                    .accessibility_label(description)
+                    .on_click(
+                        cx.listener(move |app, event: &gpui_kit::ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            if ViewOpen::from_click(event) == ViewOpen::Keep {
+                                app.navigation.pin_view(open.clone());
+                                cx.notify();
+                            }
+                            app.open_pinned_view(&open, window, cx);
+                        }),
+                    ),
+            )
+            .child(icon)
+            .child(
                 div()
-                    .id(row_group.clone())
-                    .test_support()
-                    .track_focus(&row_focus)
-                    .group(row_group.clone())
-                    .flex()
-                    .items_center()
-                    .h(px(ROW_HEIGHT))
-                    .pl(px(SESSION_INSET))
-                    .pr(px(INSET))
-                    .gap(px(ROW_GAP))
-                    .rounded(px(CONTROL_RADIUS))
-                    // The same retained-while-hovered selection the
-                    // terminal rows wear, and for the same reason:
-                    // this row is what the pane is showing.
-                    .hover(|style| style.bg(roles.row_hover(selected)))
-                    .when(selected, |row| row.bg(roles.row_rest(true)))
-                    .child(
-                        Button::new(SharedString::from(format!("select-view-{view_key}")))
-                            .text()
-                            .cursor_default()
-                            .absolute()
-                            .left(px(0.))
-                            .right(px(0.))
-                            .top(px(0.))
-                            .bottom(px(0.))
-                            .p_0()
-                            .aria_selected(selected)
-                            .resting_tooltip(description.clone())
-                            .accessibility_label(description)
-                            .on_click(cx.listener(|app, _, window, cx| {
-                                cx.stop_propagation();
-                                app.open_pinned_view(window, cx);
-                            })),
-                    )
-                    .child(icon)
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(STATE_TEXT))
-                            .text_color(roles.text_muted)
-                            .child(word),
-                    )
-                    .when(!name.is_empty(), |row| {
-                        row.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .pr(px(20.))
-                                .truncate()
-                                .text_ellipsis_middle()
-                                .text_color(roles.text)
-                                .child(name),
-                        )
-                    })
-                    .child(
-                        Button::new(SharedString::from(format!("close-view-{view_key}")))
-                            .ghost()
-                            .absolute()
-                            .right(px(8.))
-                            .top(px(3.))
-                            .h(px(20.))
-                            .w(px(20.))
-                            .p_0()
-                            .opacity(if row_focused { 1. } else { 0. })
-                            .group_hover(row_group.clone(), |style| style.opacity(1.))
-                            .focus(|style| style.opacity(1.))
-                            .icon(Icon::new(IconName::X).size(px(14.)))
-                            .resting_tooltip("Close this view")
-                            .accessibility_label("Close this view")
-                            .on_click(cx.listener(|app, _, window, cx| {
-                                cx.stop_propagation();
-                                app.close_pinned_view(window, cx);
-                            })),
-                    )
-                    .into_any_element(),
-            );
-        }
-        None
+                    .flex_none()
+                    .text_size(px(STATE_TEXT))
+                    .text_color(roles.text_muted)
+                    .child(word),
+            )
+            .when(!name.is_empty(), |row| {
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .pr(px(20.))
+                        .truncate()
+                        .text_ellipsis_middle()
+                        .when(temporary, |name| name.italic())
+                        .text_color(roles.text)
+                        .child(name),
+                )
+            })
+            .child(
+                Button::new(SharedString::from(format!("close-view-{view_key}")))
+                    .ghost()
+                    .absolute()
+                    .right(px(8.))
+                    .top(px(3.))
+                    .h(px(20.))
+                    .w(px(20.))
+                    .p_0()
+                    .opacity(if row_focused { 1. } else { 0. })
+                    .group_hover(row_group.clone(), |style| style.opacity(1.))
+                    .focus(|style| style.opacity(1.))
+                    .icon(Icon::new(IconName::X).size(px(14.)))
+                    .resting_tooltip("Close this view")
+                    .accessibility_label("Close this view")
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        cx.stop_propagation();
+                        app.close_pinned_view(close.clone(), window, cx);
+                    })),
+            )
+            .into_any_element()
     }
 
     fn item_row(
@@ -2509,8 +2529,13 @@ impl TerminalWindow {
         let label = item.label();
         let has_notes = item.kind == OpenKind::Diff;
         let note_icon_size = 14.;
-        let note_icon_room = if has_notes { note_icon_size + 7. } else { 0. };
-        let marker = item.marker();
+        let close_key = (item.checkout_id.clone(), item.path.clone());
+        let note_icon_room = if has_notes { note_icon_size + 7. } else { 32. };
+        let marker = if has_notes {
+            item.marker()
+        } else {
+            "●".to_owned()
+        };
         let name = item_path(
             window,
             &item.path,
@@ -2601,6 +2626,26 @@ impl TerminalWindow {
                     })
                     .child(marker),
             )
+            .when(!has_notes, |row| row.pr(px(32.)))
+            .when(!has_notes, |row| {
+                row.child(
+                    Button::new(SharedString::from(format!("close-view-{}", close_key.1)))
+                        .ghost()
+                        .absolute()
+                        .right(px(8.))
+                        .top(px(3.))
+                        .h(px(20.))
+                        .w(px(20.))
+                        .p_0()
+                        .icon(Icon::new(IconName::X).size(px(14.)))
+                        .resting_tooltip("Close edited file")
+                        .accessibility_label(format!("Close {}", close_key.1))
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            cx.stop_propagation();
+                            app.request_file_close(close_key.clone(), window, cx);
+                        })),
+                )
+            })
             .when(has_notes, |row| {
                 row.child(
                     div()

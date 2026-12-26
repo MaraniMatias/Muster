@@ -2,7 +2,7 @@ use super::*;
 use crate::app::sidebar_tests::{
     add_worktree, close, commit_all, open_git, read_status, GitFixture,
 };
-use crate::inspector::{opens_elsewhere, sticky_ancestors, tree_window, within, Ancestor, TreeRow};
+use crate::inspector::{sticky_ancestors, tree_window, within, Ancestor, TreeRow};
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
 use gpui_kit::{point, px, TestAppContext};
 use muster_core::files::FileEntry;
@@ -1928,6 +1928,124 @@ async fn the_change_set_names_what_it_is_compared(cx: &mut TestAppContext) {
     close(&fixture, cx);
 }
 
+#[gpui_kit::test]
+async fn context_disclosures_use_the_index_and_keep_review_coordinates(cx: &mut TestAppContext) {
+    use gpui_kit::component::diff::{DiffLineRange, DiffSide};
+    let fixture = open_git(cx);
+    let path = "road.txt";
+    let text = (1..=240)
+        .map(|n| format!("station {n}\n"))
+        .collect::<String>();
+    let file = fixture.root.join(path);
+    std::fs::write(&file, &text).unwrap();
+    super::commit_all(&fixture.root, "Route before changes");
+    let changed = text
+        .replace("station 50\n", "first stop\n")
+        .replace("station 185\n", "second stop\n");
+    std::fs::write(&file, &changed).unwrap();
+    super::run_git(&fixture.root, &["add", path]);
+    std::fs::write(&file, changed.replace("station 110\n", "only on disk\n")).unwrap();
+    fixture.view.update(cx, |app, cx| {
+        app.set_diff_origin(DiffOrigin::Staged, cx);
+        app.open_changes(&fixture.checkout, Some(path.into()), cx);
+    });
+    let key = (fixture.checkout.clone(), path.to_owned());
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture
+            .view
+            .read(cx)
+            .files_panel
+            .git_diff
+            .contains_key(&key)
+    })
+    .await;
+    assert!(draw_until(&fixture, cx, "diff-expand-context"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        let app = fixture.view.read(cx);
+        let patch = &app.files_panel.git_diff[&key];
+        assert_eq!(patch.hunks.len(), 2);
+        assert!(!patch.patch.contains("station 110"));
+        let state = app.diff_pane.diff_view.as_ref().unwrap().state.clone();
+        let first = window.find(("review-new", 50usize)).bounds().top();
+        assert_eq!(state.read(cx).expansion_lines(), 20);
+        assert_eq!(state.read(cx).context_lines(), Some(3));
+        assert!(window.find(("expand-up", 0usize)).visible());
+        assert!(window.find(("expand-down", 53usize)).visible());
+        assert!(window.find(("expand-up", 53usize)).visible());
+        window.click(("expand-down", 53usize), cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(("review-new", 50usize)).bounds().top(), first);
+        // The newly disclosed rows push the next control below a short viewport.
+        window.scroll(
+            "review-patch",
+            gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-305.))),
+            cx,
+        );
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.find(("expand-down", 73usize)).visible());
+        window.click(("expand-up", 73usize), cx);
+        window.render_frame(cx);
+        assert!(window.find(("expand", 73usize)).visible());
+        window.click(("expand", 73usize), cx);
+        window.render_frame(cx);
+        assert!(window.try_find(("expand", 73usize)).is_none());
+        window.click("diff-collapse-context", cx);
+        window.press("home", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.find(("expand", 53usize)).visible());
+        window.click("diff-expand-context", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find(("expand", 53usize)).is_none());
+        assert_eq!(window.find("diff-expand-context").disabled(), Some(true));
+        assert!(window.find("diff-open-source-road.txt").visible());
+        state.update(cx, |state, cx| {
+            state.scroll_to_line(
+                gpui_kit::component::diff::DiffLinePosition::new(path, DiffSide::Modified, 110),
+                cx,
+            )
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            state
+                .read(cx)
+                .top_visible_line(DiffSide::Modified)
+                .unwrap()
+                .line()
+                >= 100
+        );
+        let selected = DiffLineRange::new(path, DiffSide::Modified, 110, 110);
+        state.update(cx, |state, cx| {
+            state.set_selected_lines(Some(selected.clone()), cx)
+        });
+        assert_eq!(state.read(cx).selected_text(cx).trim(), "station 110");
+        assert!(window.try_find(("review-new", 110usize)).is_none());
+        window.click("diff-collapse-context", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(state.read(cx).context_lines(), Some(3));
+        assert!(!window
+            .find("diff-expand-context")
+            .disabled()
+            .unwrap_or(false));
+        assert_eq!(state.read(cx).selected_lines(), Some(selected));
+        window.press("home", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click(("review-new", 50usize), cx);
+        let draft = fixture.view.read(cx).review.composer.as_ref().unwrap();
+        assert_eq!(draft.line_start, 50);
+        assert_eq!(draft.code, "first stop");
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
 /// The staged change set is the index against the last commit, and the pane says so.
 #[gpui_kit::test]
 async fn the_staged_origin_names_the_index_against_the_last_commit(cx: &mut TestAppContext) {
@@ -2139,7 +2257,7 @@ async fn forgetting_delivered_reviews_asks_first_and_says_what_it_costs(cx: &mut
 }
 
 #[gpui_kit::test]
-async fn tree_selection_waits_for_a_successful_read_after_cancel_save_and_retry(
+async fn tree_selection_waits_for_a_successful_read_and_preserves_other_drafts(
     cx: &mut TestAppContext,
 ) {
     let fixture = open_git(cx);
@@ -2177,19 +2295,35 @@ async fn tree_selection_waits_for_a_successful_read_after_cancel_save_and_retry(
         );
     })
     .unwrap();
-    answer_confirmation(fixture.handle, "Cancel", cx);
-    cx.run_until_parked();
+    assert!(!confirmation_open(fixture.handle, cx));
+    assert!(draw_until(&fixture, cx, "retry-read-second.txt"));
     cx.update_window(fixture.handle, |_, window, cx| {
+        window.click("select-item-first.txt (edited)", cx);
+        window.render_frame(cx);
         window.render_frame(cx);
         assert_eq!(editor_text(&fixture, cx), "original draft");
         let app = fixture.view.read(cx);
         assert!(app.document_pane.document_view.as_ref().unwrap().is_dirty());
         assert_eq!(window.find(first).selected(), Some(true));
         assert_eq!(window.find(second).selected(), Some(false));
-        window.click(second, cx);
+        window.click("close-document", cx);
     })
     .unwrap();
     answer_confirmation(fixture.handle, "Save", cx);
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture
+            .view
+            .read(cx)
+            .document_pane
+            .document_target
+            .is_none()
+    })
+    .await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(second, cx);
+    })
+    .unwrap();
     assert!(draw_until(&fixture, cx, "retry-read-second.txt"));
     assert_eq!(
         std::fs::read_to_string(fixture.root.join("first.txt")).unwrap(),
@@ -5318,7 +5452,43 @@ async fn a_change_set_header_opens_the_working_file_in_the_editor(cx: &mut TestA
     assert!(draw_until(&fixture, cx, "diff-open-file-live.rs"));
     cx.update_window(fixture.handle, |_, window, cx| {
         assert!(window.try_find("diff-open-file-gone.rs").is_none());
+        window.click("diff-copy-path-gone.rs", cx);
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some("gone.rs")
+        );
+        assert!(!fixture
+            .view
+            .read(cx)
+            .diff_pane
+            .expanded_diffs
+            .contains(&(fixture.checkout.clone(), "gone.rs".into())));
+        window.right_click("diff-file-gone.rs", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.within("items").find(3usize).disabled(), Some(true));
+        window.within("items").click(1usize, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        let expected = fixture
+            .view
+            .read(cx)
+            .document_copy_path(&fixture.checkout, "gone.rs");
+        assert_eq!(cx.read_from_clipboard().unwrap().text(), expected);
+        assert!(window.try_find("items").is_none());
         window.click("diff-file-live.rs", cx);
+        assert!(fixture
+            .view
+            .read(cx)
+            .diff_pane
+            .expanded_diffs
+            .contains(&(fixture.checkout.clone(), "live.rs".into())));
     })
     .unwrap();
     let key = (fixture.checkout.clone(), "live.rs".to_owned());
@@ -5382,7 +5552,7 @@ async fn open(cx: &mut TestAppContext, fixture: &GitFixture, path: &str) {
 }
 
 #[gpui_kit::test]
-async fn dirty_document_navigation_waits_for_cancel_or_discard(cx: &mut TestAppContext) {
+async fn navigating_keeps_both_editors_and_only_close_asks_for_a_decision(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
     std::fs::write(fixture.root.join("first.txt"), "original").unwrap();
     std::fs::write(fixture.root.join("second.txt"), "destination").unwrap();
@@ -5407,47 +5577,81 @@ async fn dirty_document_navigation_waits_for_cancel_or_discard(cx: &mut TestAppC
             .is_some_and(|(_, file)| file.path() == "first.txt")
     })
     .await;
+    let (editor, caret) = cx
+        .update_window(fixture.handle, |_, window, cx| {
+            click_editor(&fixture, window, cx);
+            window.input(" edited", cx);
+            let editor = fixture
+                .view
+                .read(cx)
+                .document_pane
+                .document_view
+                .as_ref()
+                .unwrap()
+                .state
+                .clone();
+            let caret = editor.read(cx).cursor();
+            (editor, caret)
+        })
+        .unwrap();
+    open_path("second.txt", cx);
+    assert!(!confirmation_open(fixture.handle, cx));
+    assert!(draw_until(&fixture, cx, "copy-document-path"));
     cx.update_window(fixture.handle, |_, window, cx| {
         click_editor(&fixture, window, cx);
-        window.input(" edited", cx);
+        window.input(" draft", cx);
+        window.render_frame(cx);
+        for name in ["first.txt", "second.txt"] {
+            assert!(window
+                .find(format!("select-item-{name} (edited)"))
+                .visible());
+        }
+        window.click("select-item-first.txt (edited)", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            fixture
+                .view
+                .read(cx)
+                .document_pane
+                .document_view
+                .as_ref()
+                .unwrap()
+                .state,
+            editor
+        );
+        assert_eq!(editor.read(cx).cursor(), caret);
+        assert_eq!(editor_text(&fixture, cx), "original edited");
+        window.click("close-document", cx);
     })
     .unwrap();
-    open_path("second.txt", cx);
     assert!(confirmation_open(fixture.handle, cx));
     answer_confirmation(fixture.handle, "Cancel", cx);
     cx.run_until_parked();
     assert_eq!(
-        fixture.view.read_with(cx, |app, cx| app
-            .document_pane
-            .document_view
-            .as_ref()
-            .unwrap()
-            .state
-            .read(cx)
-            .text()
-            .to_string()),
+        cx.update_window(fixture.handle, |_, _, cx| editor_text(&fixture, cx))
+            .unwrap(),
         "original edited"
     );
-    assert_eq!(
-        fixture.view.read_with(cx, |app, _| app
-            .document_pane
-            .document_target
-            .as_ref()
-            .unwrap()
-            .1
-            .clone()),
-        "first.txt"
-    );
-
     open_path("second.txt", cx);
-    fixture.view.read_with(cx, |app, _| {
-        assert_eq!(
-            app.files_panel.selected_file[&fixture.checkout],
-            "first.txt"
-        );
-    });
+    assert!(draw_until(&fixture, cx, "copy-document-path"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(editor_text(&fixture, cx), "destination draft");
+        window.click("close-view-first.txt", cx);
+    })
+    .unwrap();
     answer_confirmation(fixture.handle, "Discard", cx);
     cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, _, cx| {
+        assert_eq!(editor_text(&fixture, cx), "destination draft");
+        assert!(fixture.view.read(cx).document_pane.drafts.is_empty());
+    })
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join("second.txt")).unwrap(),
+        "destination"
+    );
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
         fixture
             .view
@@ -5468,6 +5672,222 @@ async fn dirty_document_navigation_waits_for_cancel_or_discard(cx: &mut TestAppC
         std::fs::read_to_string(fixture.root.join("first.txt")).unwrap(),
         "original"
     );
+    close(&fixture, cx);
+}
+
+async fn edit_test_buffer(
+    fixture: &GitFixture,
+    checkout: &str,
+    name: &str,
+    suffix: &str,
+    cx: &mut TestAppContext,
+) {
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            let (repo, checkout) = app.document_source(checkout).unwrap();
+            app.request_document(repo, checkout, name.into(), window, cx);
+        });
+    })
+    .unwrap();
+    assert!(draw_until(fixture, cx, "copy-document-path"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        click_editor(fixture, window, cx);
+        window.input(suffix, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn quit_counts_all_worktrees_cancel_preserves_and_save_all_validates_each_path(
+    cx: &mut TestAppContext,
+) {
+    let fixture = open_git(cx);
+    let (other, root) = super::add_worktree(&fixture, cx);
+    let name = "draft.txt";
+    let first = fixture.root.join(name);
+    let second = root.join(name);
+    std::fs::write(&first, "main").unwrap();
+    std::fs::write(&second, "other").unwrap();
+    edit_test_buffer(&fixture, &fixture.checkout, name, " one", cx).await;
+    edit_test_buffer(&fixture, &other, name, " two", cx).await;
+    let ask = |cx: &mut TestAppContext| {
+        cx.update_window(fixture.handle, |_, window, cx| {
+            fixture
+                .view
+                .update(cx, |app, cx| app.request_app_quit(window, cx));
+        })
+        .unwrap();
+        assert_eq!(
+            confirmation_labels(&fixture, cx),
+            ["Cancel", "Save all", "Discard all"]
+        );
+        cx.update_window(fixture.handle, |_, window, _| {
+            let detail = window.find("confirmation-detail");
+            let paths = detail.label().unwrap();
+            assert!(
+                paths.contains(first.to_str().unwrap()) && paths.contains(second.to_str().unwrap()),
+                "{paths}"
+            );
+        })
+        .unwrap();
+    };
+    assert!(!confirmation_open(fixture.handle, cx));
+    ask(cx);
+    answer_confirmation(fixture.handle, "Cancel", cx);
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&first).unwrap(), "main");
+    assert_eq!(std::fs::read_to_string(&second).unwrap(), "other");
+    std::fs::write(&first, "external").unwrap();
+    ask(cx);
+    answer_confirmation(fixture.handle, "Save all", cx);
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture
+            .view
+            .read(cx)
+            .document_pane
+            .pending_document_transition
+            .is_none()
+    })
+    .await;
+    fixture.view.read_with(cx, |app, _| {
+        assert!(!app.interaction.closing);
+        assert!(app.document_pane.has_drafts_in(&fixture.checkout));
+        assert!(app.document_pane.has_drafts_in(&other));
+    });
+    assert_eq!(std::fs::read_to_string(&first).unwrap(), "external");
+    assert_eq!(std::fs::read_to_string(&second).unwrap(), "other");
+    std::fs::write(&first, "main").unwrap();
+    // Stop before quitting the test harness. Exercise the production batch
+    // path with a completion callback instead of terminating the app.
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            app.request_document_decision(
+                crate::document::Decision::All,
+                Box::new(|app, _, cx| {
+                    app.clear_document(cx);
+                    cx.notify();
+                }),
+                window,
+                cx,
+            )
+        });
+    })
+    .unwrap();
+    answer_confirmation(fixture.handle, "Save all", cx);
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture
+            .view
+            .read(cx)
+            .document_pane
+            .document_target
+            .is_none()
+    })
+    .await;
+    assert_eq!(std::fs::read_to_string(first).unwrap(), "main one");
+    assert_eq!(std::fs::read_to_string(second).unwrap(), "other two");
+    assert!(fixture
+        .view
+        .read_with(cx, |app, _| app.document_pane.drafts.is_empty()));
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn a_background_close_can_save_with_an_unrelated_dirty_editor_and_no_extra_prompt(
+    cx: &mut TestAppContext,
+) {
+    let fixture = open_git(cx);
+    for name in ["one.txt", "two.txt"] {
+        std::fs::write(fixture.root.join(name), "base").unwrap();
+        edit_test_buffer(&fixture, &fixture.checkout, name, " draft", cx).await;
+    }
+    cx.update_window(fixture.handle, |_, window, cx| {
+        let dot = window.find("item-state-one.txt (edited)").bounds();
+        let close = window.find("close-view-one.txt").bounds();
+        assert!(dot.right() <= close.left(), "{dot:?} vs {close:?}");
+        window.click("close-view-one.txt", cx);
+    })
+    .unwrap();
+    assert_eq!(
+        confirmation_labels(&fixture, cx),
+        ["Cancel", "Save", "Discard"]
+    );
+    answer_confirmation(fixture.handle, "Save", cx);
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture.view.read(cx).document_pane.drafts.is_empty()
+    })
+    .await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("select-item-one.txt (edited)").is_none());
+        assert_eq!(
+            window.find("select-item-two.txt (edited)").selected(),
+            Some(true)
+        );
+        assert_eq!(editor_text(&fixture, cx), "base draft");
+    })
+    .unwrap();
+    assert!(!confirmation_open(fixture.handle, cx));
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join("one.txt")).unwrap(),
+        "base draft"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join("two.txt")).unwrap(),
+        "base"
+    );
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn inactive_edits_survive_cache_pressure_and_discard_all_does_not_write(
+    cx: &mut TestAppContext,
+) {
+    let fixture = open_git(cx);
+    for name in ["one.txt", "two.txt"] {
+        std::fs::write(fixture.root.join(name), "base").unwrap();
+        edit_test_buffer(&fixture, &fixture.checkout, name, " draft", cx).await;
+    }
+    for i in 0..10 {
+        let name = format!("read-{i}.txt");
+        std::fs::write(fixture.root.join(&name), "clean").unwrap();
+        open(cx, &fixture, &name).await;
+        assert!(draw_until(&fixture, cx, "copy-document-path"));
+    }
+    fixture.view.read_with(cx, |app, _| {
+        assert_eq!(app.document_pane.parked.len(), 8);
+        assert_eq!(app.document_pane.drafts.len(), 2);
+    });
+    open(cx, &fixture, "one.txt").await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(editor_text(&fixture, cx), "base draft");
+        fixture.view.update(cx, |app, cx| {
+            app.request_document_decision(
+                crate::document::Decision::All,
+                Box::new(|_, _, cx| cx.notify()),
+                window,
+                cx,
+            );
+        });
+    })
+    .unwrap();
+    assert_eq!(
+        confirmation_labels(&fixture, cx),
+        ["Cancel", "Save all", "Discard all"]
+    );
+    answer_confirmation(fixture.handle, "Discard all", cx);
+    cx.run_until_parked();
+    assert!(!fixture.view.read_with(cx, |app, _| app
+        .document_pane
+        .has_drafts_in(&fixture.checkout)));
+    for name in ["one.txt", "two.txt"] {
+        assert_eq!(
+            std::fs::read_to_string(fixture.root.join(name)).unwrap(),
+            "base"
+        );
+    }
     close(&fixture, cx);
 }
 
@@ -5719,28 +6139,23 @@ async fn command_palette_new_terminal_respects_the_document_draft(cx: &mut TestA
         cx.update_window(fixture.handle, |_, window, cx| window.press("enter", cx))
             .unwrap();
         cx.run_until_parked();
-        assert!(confirmation_open(fixture.handle, cx));
+        assert!(!confirmation_open(fixture.handle, cx));
         fixture.view.read_with(cx, |app, _| {
             assert!(
                 app.dialogs.command_palette.is_none(),
                 "close the palette first"
             );
-            assert!(app.navigation.pending.is_empty(), "wait for the decision");
-            assert!(app.terminals_state.terminals.is_empty());
+            assert!(app
+                .document_pane
+                .drafts
+                .contains_key(&(fixture.checkout.clone(), path.into())));
         });
     };
-
     select_new_terminal(cx);
-    answer_confirmation(fixture.handle, "Cancel", cx);
-    cx.run_until_parked();
-    fixture.view.read_with(cx, |app, _| {
-        assert!(app.document_pane.document_view.as_ref().unwrap().is_dirty());
-        assert!(app.navigation.pending.is_empty());
-        assert!(app.terminals_state.terminals.is_empty());
-    });
-
-    select_new_terminal(cx);
-    answer_confirmation(fixture.handle, "Discard", cx);
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join(path)).unwrap(),
+        "original"
+    );
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
         fixture.view.read(cx).terminals_state.terminals.len() == 1
     })
@@ -5815,7 +6230,7 @@ async fn dirty_document_window_close_can_be_cancelled(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn dirty_document_save_conflict_keeps_draft_and_pending_destination(cx: &mut TestAppContext) {
+async fn dirty_document_save_conflict_keeps_draft_and_pending_close(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
     std::fs::write(fixture.root.join("first.txt"), "original").unwrap();
     std::fs::write(fixture.root.join("second.txt"), "destination").unwrap();
@@ -5842,12 +6257,9 @@ async fn dirty_document_save_conflict_keeps_draft_and_pending_destination(cx: &m
         window.input(" draft", cx);
     })
     .unwrap();
+    assert!(draw_until(&fixture, cx, "close-document"));
     cx.update_window(fixture.handle, |_, window, cx| {
-        fixture.view.update(cx, |app, cx| {
-            let repo = app.navigation.repos[0].clone();
-            let checkout = app.navigation.checkout(&fixture.checkout).unwrap().clone();
-            app.request_document(repo, checkout, "second.txt".into(), window, cx);
-        });
+        window.click("close-document", cx)
     })
     .unwrap();
     std::fs::write(fixture.root.join("first.txt"), "external edit").unwrap();
@@ -6963,7 +7375,7 @@ async fn uncertain_publication_blocks_navigation_until_durability_retry(cx: &mut
 }
 
 #[gpui_kit::test]
-async fn dirty_document_navigation_applies_only_after_successful_save(cx: &mut TestAppContext) {
+async fn closing_an_inactive_document_saves_only_that_item(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
     std::fs::write(fixture.root.join("first.txt"), "original").unwrap();
     std::fs::write(fixture.root.join("second.txt"), "destination").unwrap();
@@ -6994,8 +7406,17 @@ async fn dirty_document_navigation_applies_only_after_successful_save(cx: &mut T
     })
     .unwrap();
     open("second.txt", cx);
+    assert!(!confirmation_open(fixture.handle, cx));
+    assert!(draw_until(&fixture, cx, "close-view-first.txt"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.click("close-view-first.txt", cx)
+    })
+    .unwrap();
     answer_confirmation(fixture.handle, "Save", cx);
-    cx.run_until_parked();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture.view.read(cx).document_pane.drafts.is_empty()
+    })
+    .await;
     cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
         fixture
             .view
@@ -7020,9 +7441,7 @@ async fn dirty_document_navigation_applies_only_after_successful_save(cx: &mut T
 }
 
 #[gpui_kit::test]
-async fn navigation_requested_while_saving_keeps_newer_edits_until_decided(
-    cx: &mut TestAppContext,
-) {
+async fn navigation_requested_while_saving_parks_newer_edits(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
     std::fs::write(fixture.root.join("first.txt"), "original").unwrap();
     std::fs::write(fixture.root.join("second.txt"), "destination").unwrap();
@@ -7068,10 +7487,11 @@ async fn navigation_requested_while_saving_keeps_newer_edits_until_decided(
             .update(cx, |app, cx| app.continue_document_transition(window, cx));
     })
     .unwrap();
-    assert!(confirmation_open(fixture.handle, cx));
-    answer_confirmation(fixture.handle, "Cancel", cx);
-    cx.run_until_parked();
-    cx.update_window(fixture.handle, |_, _, cx| {
+    assert!(!confirmation_open(fixture.handle, cx));
+    assert!(draw_until(&fixture, cx, "copy-document-path"));
+    open(cx, &fixture, "first.txt").await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
         assert_eq!(editor_text(&fixture, cx), "original first edit newer edit");
     })
     .unwrap();
@@ -7124,20 +7544,11 @@ async fn navigation_requested_during_formatting_is_deferred_until_idle(cx: &mut 
             .update(cx, |app, cx| app.continue_document_transition(window, cx));
     })
     .unwrap();
-    assert!(confirmation_open(fixture.handle, cx));
-    assert_eq!(
-        fixture.view.read_with(cx, |app, _| app
-            .document_pane
-            .document_target
-            .as_ref()
-            .unwrap()
-            .1
-            .clone()),
-        "first.txt"
-    );
-    answer_confirmation(fixture.handle, "Cancel", cx);
-    cx.run_until_parked();
-    cx.update_window(fixture.handle, |_, _, cx| {
+    assert!(!confirmation_open(fixture.handle, cx));
+    assert!(draw_until(&fixture, cx, "copy-document-path"));
+    open(cx, &fixture, "first.txt").await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
         assert_eq!(editor_text(&fixture, cx), "original draft");
     })
     .unwrap();
@@ -7579,64 +7990,330 @@ async fn a_picture_drawn_is_the_bytes_that_were_read(cx: &mut TestAppContext) {
     close(&fixture, cx);
 }
 
-/// The modifier that means "open this somewhere else" is the platform's own.
-///
-/// Control on Linux and Windows, command on macOS, which is what
-/// `Modifiers::secondary_key` is in the toolkit — this asks the same question of
-/// a real click rather than naming a key. The gesture itself is not driven from a
-/// test: the row's other answer spawns the opener, and a headless run would open
-/// a real application on the machine running the suite. What the click *for*
-/// is, and what the resolution of that path refuses, are both tested without one.
-#[test]
-fn a_modifier_is_what_separates_opening_a_row_from_acting_on_it() {
-    use gpui_kit::{
-        point, px, ClickEvent, Modifiers, MouseButton, MouseClickEvent, MouseDownEvent,
-        MouseUpEvent,
-    };
-    let click = |modifiers| {
-        let event = MouseDownEvent {
+fn modified_click(window: &mut Window, id: &str, modifiers: gpui_kit::Modifiers, cx: &mut App) {
+    use gpui_kit::{InputEvent, MouseButton, MouseDownEvent, MouseUpEvent};
+    let position = window.find(id.to_owned()).bounds().center();
+    pointer_move(window, position, None, cx);
+    window.dispatch_event(
+        MouseDownEvent {
             button: MouseButton::Left,
-            position: point(px(0.), px(0.)),
+            position,
             modifiers,
             click_count: 1,
             first_mouse: false,
-        };
-        ClickEvent::Mouse(MouseClickEvent {
-            up: MouseUpEvent {
-                button: MouseButton::Left,
-                position: point(px(0.), px(0.)),
-                modifiers,
-                click_count: 1,
-            },
-            down: event,
-        })
+        }
+        .to_platform_input(),
+        cx,
+    );
+    window.dispatch_event(
+        MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers,
+            click_count: 1,
+        }
+        .to_platform_input(),
+        cx,
+    );
+    window.render_frame(cx);
+}
+
+#[gpui_kit::test]
+async fn preview_slots_replace_independently_until_pinned(cx: &mut TestAppContext) {
+    use crate::app::{ViewKind, ViewPin};
+    let fixture = open_git(cx);
+    for path in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+        std::fs::write(fixture.root.join(path), format!("{path}\n").repeat(90)).unwrap();
+    }
+    let pin = |kind, path: &str| ViewPin {
+        checkout_id: fixture.checkout.clone(),
+        kind,
+        path: Some(path.into()),
     };
-    let none = Modifiers::none();
-    assert!(
-        !opens_elsewhere(&click(none)),
-        "a plain click is the row's own"
-    );
-    assert!(
-        opens_elsewhere(&click(Modifiers {
-            control: true,
-            ..Modifiers::none()
-        })),
-        "ctrl opens it elsewhere"
-    );
-    assert!(
-        opens_elsewhere(&click(Modifiers {
-            platform: true,
-            ..Modifiers::none()
-        })),
-        "cmd opens it elsewhere too, because this app runs on both"
-    );
-    assert!(
-        !opens_elsewhere(&click(Modifiers {
-            shift: true,
-            ..Modifiers::none()
-        })),
-        "shift is a selection, not an opening"
-    );
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            app.files_panel.inspector_tab = InspectorTab::Files;
+            let (repo, checkout) = app.document_source(&fixture.checkout).unwrap();
+            app.request_directory(repo, checkout, String::new(), window, cx);
+            app.request_git_status(&fixture.checkout, cx);
+        });
+    })
+    .unwrap();
+    assert!(draw_until(&fixture, cx, "file-control:a.txt"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.click("file-control:a.txt", cx)
+    })
+    .unwrap();
+    assert!(draw_until(&fixture, cx, "copy-document-path"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        let editor = fixture
+            .view
+            .read(cx)
+            .document_pane
+            .document_view
+            .as_ref()
+            .unwrap()
+            .state
+            .clone();
+        click_editor(&fixture, window, cx);
+        window.press("shift-right", cx);
+        window.press("secondary-c", cx);
+        window.scroll(
+            ("input", editor.entity_id()),
+            gpui_kit::ScrollDelta::Lines(point(0., -6.)),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(fixture
+            .view
+            .read(cx)
+            .navigation
+            .is_preview(&pin(ViewKind::Preview, "a.txt")));
+        assert!(window
+            .find("select-view-a.txt")
+            .label()
+            .unwrap()
+            .contains("Double-click"));
+        window.click("file-control:b.txt", cx);
+    })
+    .unwrap();
+    assert!(draw_until(&fixture, cx, "copy-document-path"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("select-view-a.txt").is_none());
+        assert!(window.find("select-view-b.txt").visible());
+        assert!(fixture.view.read(cx).document_pane.parked.is_empty());
+        fixture.view.update(cx, |app, cx| {
+            app.files_panel.inspector_tab = InspectorTab::Changes;
+            cx.notify();
+        });
+    })
+    .unwrap();
+    assert!(draw_until(&fixture, cx, "change-control-a.txt"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.click("change-control-a.txt", cx)
+    })
+    .unwrap();
+    assert!(draw_until(&fixture, cx, "review-patch"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.click("change-control-b.txt", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("select-view-diff:a.txt").is_none());
+        assert!(window.find("select-view-b.txt").visible());
+        assert!(window.find("select-view-diff:b.txt").visible());
+    })
+    .unwrap();
+    assert!(draw_until(&fixture, cx, "review-patch"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        let nav = &fixture.view.read(cx).navigation;
+        assert!(nav.is_preview(&pin(ViewKind::Diff, "b.txt")));
+        assert!(nav.is_preview(&pin(ViewKind::Preview, "b.txt")));
+        window.click(("review-new", 2usize), cx);
+        window.render_frame(cx);
+        assert!(!fixture
+            .view
+            .read(cx)
+            .navigation
+            .is_preview(&pin(ViewKind::Diff, "b.txt")));
+        window.input("Look here", cx);
+        window.click("change-control-c.txt", cx);
+        window.render_frame(cx);
+        assert!(window.find("select-view-diff:b.txt").visible());
+        assert!(window.find("select-view-diff:c.txt").visible());
+        window.double_click("select-view-b.txt", cx);
+    })
+    .unwrap();
+    assert!(draw_until(&fixture, cx, "copy-document-path"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        assert!(!fixture
+            .view
+            .read(cx)
+            .navigation
+            .is_preview(&pin(ViewKind::Preview, "b.txt")));
+        fixture.view.update(cx, |app, cx| {
+            app.files_panel.inspector_tab = InspectorTab::Files;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.double_click("file-control:c.txt", cx);
+    })
+    .unwrap();
+    assert!(draw_until(&fixture, cx, "copy-document-path"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        assert!(!fixture
+            .view
+            .read(cx)
+            .navigation
+            .is_preview(&pin(ViewKind::Preview, "c.txt")));
+        window.click("file-control:d.txt", cx);
+    })
+    .unwrap();
+    assert!(draw_until(&fixture, cx, "copy-document-path"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        assert!(fixture
+            .view
+            .read(cx)
+            .navigation
+            .is_preview(&pin(ViewKind::Preview, "d.txt")));
+        click_editor(&fixture, window, cx);
+        window.input("edited", cx);
+        window.render_frame(cx);
+        assert!(!fixture
+            .view
+            .read(cx)
+            .navigation
+            .is_preview(&pin(ViewKind::Preview, "d.txt")));
+        window.click("file-control:a.txt", cx);
+    })
+    .unwrap();
+    assert!(!confirmation_open(fixture.handle, cx));
+    assert!(draw_until(&fixture, cx, "copy-document-path"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("select-item-d.txt (edited)").visible());
+        for name in ["a", "b", "c"] {
+            assert!(window.find(format!("select-view-{name}.txt")).visible());
+        }
+        let nav = &fixture.view.read(cx).navigation;
+        assert_eq!(nav.views_in(&fixture.checkout).count(), 6);
+        assert!(nav.is_preview(&pin(ViewKind::Preview, "a.txt")));
+        assert!(nav.is_preview(&pin(ViewKind::Diff, "c.txt")));
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn path_actions_keep_modified_clicks_in_muster_and_copy_without_navigating(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::Modifiers;
+    let fixture = open_git(cx);
+    let path = "draft notes.txt";
+    std::fs::write(fixture.root.join(path), "test\n").unwrap();
+    let absolute = fixture.view.read_with(cx, |app, _| {
+        std::path::Path::new(&app.navigation.checkout(&fixture.checkout).unwrap().path)
+            .join(path)
+            .display()
+            .to_string()
+    });
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            app.files_panel.inspector_tab = InspectorTab::Files;
+            let (repo, checkout) = app.document_source(&fixture.checkout).unwrap();
+            app.request_directory(repo, checkout, String::new(), window, cx);
+            app.request_git_status(&fixture.checkout, cx);
+        });
+    })
+    .unwrap();
+    let file = "file-control:draft notes.txt";
+    let change = "change-control-draft notes.txt";
+    assert!(draw_until(&fixture, cx, file));
+    for (target, expected, index) in [(file, path, 0usize), (change, absolute.as_str(), 1)] {
+        if index == 1 {
+            fixture.view.update(cx, |app, cx| {
+                app.files_panel.inspector_tab = InspectorTab::Changes;
+                cx.notify();
+            });
+            assert!(draw_until(&fixture, cx, change));
+        }
+        cx.update_window(fixture.handle, |_, window, cx| {
+            window.right_click(target, cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(fixture.handle, |_, window, cx| {
+            window.render_frame(cx);
+            let menu = window.within("items");
+            assert_eq!(menu.find(0usize).label(), Some("Copy relative path"));
+            assert_eq!(menu.find(1usize).label(), Some("Copy absolute path"));
+            assert_eq!(menu.find(3usize).label(), Some("Open externally"));
+            window.within("items").click(index, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(fixture.handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some(expected)
+            );
+            assert_eq!(
+                fixture
+                    .view
+                    .read(cx)
+                    .navigation
+                    .views_in(&fixture.checkout)
+                    .count(),
+                index
+            );
+            modified_click(
+                window,
+                target,
+                Modifiers {
+                    platform: true,
+                    ..Default::default()
+                },
+                cx,
+            );
+        })
+        .unwrap();
+        let opened = if index == 0 {
+            "copy-document-path"
+        } else {
+            "copy-diff-path"
+        };
+        assert!(draw_until(&fixture, cx, opened));
+        cx.update_window(fixture.handle, |_, window, cx| {
+            modified_click(
+                window,
+                target,
+                Modifiers {
+                    control: true,
+                    ..Default::default()
+                },
+                cx,
+            );
+            let nav = &fixture.view.read(cx).navigation;
+            assert_eq!(nav.views_in(&fixture.checkout).count(), index + 1);
+            assert!(nav
+                .views_in(&fixture.checkout)
+                .all(|(_, pin)| !nav.is_preview(pin)));
+        })
+        .unwrap();
+        assert!(draw_until(&fixture, cx, opened));
+    }
+    cx.update_window(fixture.handle, |_, window, cx| {
+        assert!(window.find("select-view-draft notes.txt").visible());
+        assert_eq!(
+            window.find("select-view-diff:draft notes.txt").selected(),
+            Some(true)
+        );
+        window.right_click(change, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    // Simulate the file vanishing between menu open and activation.
+    // The validated opener must refuse it before invoking a system application.
+    std::fs::remove_file(fixture.root.join(path)).unwrap();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.within("items").click(3usize, cx);
+    })
+    .unwrap();
+    let key = (fixture.checkout.clone(), path.to_string());
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture
+            .view
+            .read(cx)
+            .files_panel
+            .external_notices
+            .contains_key(&key)
+    })
+    .await;
+    assert!(draw_until(&fixture, cx, "dismiss-external-draft notes.txt"));
+    close(&fixture, cx);
 }
 
 /// A name too long for the panel is reachable, not shortened.
@@ -8152,7 +8829,7 @@ async fn a_review_note_with_a_missing_line_stays_visible_on_its_file(cx: &mut Te
         window.render_frame(cx);
         window.click("save-review-note", cx);
         let note = &fixture.view.read(cx).review.notes[&fixture.checkout][0];
-        assert_eq!(note.content, "Keep the excerpt");
+        assert_eq!(note.content, "Keep the excerpt".into());
         assert_eq!(note.code, "original line");
         assert_eq!(note.line_start, 99);
     })
@@ -8265,7 +8942,7 @@ async fn review_suggestion_and_export_finish_the_note_and_its_range(cx: &mut Tes
                 window,
                 cx,
             );
-            app.step_review_edge(crate::review::range::Edge::Start, -1, cx);
+            app.step_review_edge(crate::review::range::Edge::Start, -1, window, cx);
         });
         window.render_frame(cx);
         assert!(window.find("review-insert-suggestion").visible());
@@ -8280,7 +8957,27 @@ async fn review_suggestion_and_export_finish_the_note_and_its_range(cx: &mut Tes
             .input
             .clone();
         assert_eq!(input.read(cx).value().as_str(), "two\nthree");
+        window.render_frame(cx);
+        window.press("ctrl-alt-up", cx);
+        assert_eq!(input.read(cx).value().as_str(), "one\ntwo\nthree");
+        window.press("ctrl-alt-down", cx);
+        window.render_frame(cx);
+        assert_eq!(input.read(cx).value().as_str(), "two\nthree");
+        assert_eq!(window.find("save-review-note").disabled(), Some(true));
+        assert!(window.find("review-use-comment").visible());
+        fixture.view.update(cx, |app, cx| app.save_review_note(cx));
+        assert!(fixture.view.read(cx).review.composer.is_some());
+        window.click("review-use-comment", cx);
+        window.render_frame(cx);
+        assert!(input.read(cx).value().is_empty());
+        window.click("review-insert-suggestion", cx);
+        window.render_frame(cx);
         input.update(cx, |input, cx| input.set_value("two\nTHREE", window, cx));
+        window.press("ctrl-alt-up", cx);
+        assert_eq!(input.read(cx).value().as_str(), "two\nTHREE");
+        window.press("ctrl-alt-down", cx);
+        window.render_frame(cx);
+        window.click("review-use-comment", cx);
         window.render_frame(cx);
         assert_eq!(
             window.find("review-insert-suggestion").disabled(),
@@ -8293,7 +8990,37 @@ async fn review_suggestion_and_export_finish_the_note_and_its_range(cx: &mut Tes
             "two\nTHREE",
             "a suggestion never replaces existing writing"
         );
+        assert!(
+            !fixture
+                .view
+                .read(cx)
+                .review
+                .composer
+                .as_ref()
+                .unwrap()
+                .suggestion
+        );
+        input.update(cx, |input, cx| input.set_value("", window, cx));
+        window.render_frame(cx);
+        window.click("review-insert-suggestion", cx);
+        input.update(cx, |input, cx| input.set_value("two\nTHREE", window, cx));
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.find("resume-review-note").visible());
+        window.click("resume-review-note", cx);
+        window.render_frame(cx);
         window.click("save-review-note", cx);
+        window.render_frame(cx);
+        let id = fixture.view.read(cx).review.notes[&fixture.checkout][0]
+            .id
+            .clone();
+        fixture
+            .view
+            .update(cx, |app, cx| app.edit_review_note(&id, window, cx));
+        window.render_frame(cx);
+        assert!(window.find("review-use-comment").visible());
+        window.click("cancel-review-note", cx);
     })
     .unwrap();
     let (mut notes, repo, checkout) = fixture.view.read_with(cx, |app, _| {
@@ -8317,6 +9044,7 @@ async fn review_suggestion_and_export_finish_the_note_and_its_range(cx: &mut Tes
     let mut other = notes[0].clone();
     other.id = "other-note".into();
     other.path = "other.txt".into();
+    other.content = "An ordinary comment".into();
     notes.push(other);
     fixture.view.update(cx, |app, _| {
         app.review
@@ -8335,10 +9063,9 @@ async fn review_suggestion_and_export_finish_the_note_and_its_range(cx: &mut Tes
         markdown.contains("two\nthree"),
         "the anchor still contains the original code"
     );
-    assert!(
-        markdown.contains("> two\n> THREE"),
-        "the proposal uses the ordinary comment export"
-    );
+    assert!(markdown.contains("```suggestion\ntwo\nTHREE\n```"));
+    assert!(markdown.contains("> An ordinary comment"));
+    assert_eq!(markdown.matches("Suggested replacement").count(), 1);
 
     fixture.view.update(cx, |app, cx| {
         app.finish_review_export(
@@ -8471,7 +9198,7 @@ async fn review_delivery_keeps_an_open_edit_and_never_finishes_uncertain_notes(
             let remaining = &app.review.notes[&fixture.checkout];
             assert_eq!(remaining.len(), 1);
             assert_ne!(remaining[0].id, original.id);
-            assert_eq!(remaining[0].content, "new edit during send");
+            assert_eq!(remaining[0].content, "new edit during send".into());
             assert_eq!(round.notes, vec![original]);
         });
     })
@@ -9288,6 +10015,186 @@ async fn open_lane(cx: &mut TestAppContext, text: &str, all: bool) -> GitFixture
     fixture
 }
 
+#[gpui_kit::test]
+async fn returning_from_source_restores_the_patch_and_editor_independently(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::component::diff::{DiffLineRange, DiffSide};
+    let fixture = open_lane(cx, &"one line\n".repeat(900), false).await;
+    let key = (fixture.checkout.clone(), "change.txt".to_owned());
+    let mark = DiffLineRange::new("change.txt", DiffSide::Modified, 110, 111);
+    let (state, top, y) = cx
+        .update_window(fixture.handle, |_, window, cx| {
+            let state = fixture
+                .view
+                .read(cx)
+                .diff_pane
+                .diff_view
+                .as_ref()
+                .unwrap()
+                .state
+                .clone();
+            state.update(cx, |patch, cx| {
+                patch.set_selected_lines(Some(mark.clone()), cx)
+            });
+            for _ in 0..10 {
+                window.scroll(
+                    "review-patch",
+                    gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-219.))),
+                    cx,
+                );
+                window.render_frame(cx);
+            }
+            let top = state
+                .read(cx)
+                .top_visible_line(DiffSide::Modified)
+                .unwrap()
+                .line();
+            assert!(top > 40);
+            let y = lane(window, top + 2).y;
+            window.click("diff-open-source-change.txt", cx);
+            (state, top, y)
+        })
+        .unwrap();
+    assert!(draw_until(&fixture, cx, "copy-document-path"));
+    let (editor, selection, offset) = cx
+        .update_window(fixture.handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(
+                window.find("select-view-diff:change.txt").bounds().bottom()
+                    <= window.find("select-view-change.txt").bounds().top()
+            );
+            let editor = fixture
+                .view
+                .read(cx)
+                .document_pane
+                .document_view
+                .as_ref()
+                .unwrap()
+                .state
+                .clone();
+            window.press("shift-right", cx);
+            window.render_frame(cx);
+            let selection = editor.read(cx).selected_text().to_string();
+            assert!(!selection.is_empty());
+            window.scroll(
+                ("input", editor.entity_id()),
+                gpui_kit::ScrollDelta::Lines(point(0., -9.)),
+                cx,
+            );
+            window.render_frame(cx);
+            let offset = editor.read(cx).scroll_offset();
+            assert!(offset.y < px(0.));
+            window.click("select-view-diff:change.txt", cx);
+            (editor, selection, offset)
+        })
+        .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture
+            .view
+            .read(cx)
+            .files_panel
+            .git_diff
+            .contains_key(&key)
+    })
+    .await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let view = fixture.view.read(cx).diff_pane.diff_view.as_ref().unwrap();
+        assert_eq!(view.state, state);
+        assert_eq!(
+            state
+                .read(cx)
+                .top_visible_line(DiffSide::Modified)
+                .unwrap()
+                .line(),
+            top
+        );
+        assert_eq!(lane(window, top + 2).y, y);
+        assert_eq!(state.read(cx).selected_lines(), Some(mark));
+        assert!(state.read(cx).focus_handle(cx).is_focused(window));
+        window.click("select-view-change.txt", cx);
+    })
+    .unwrap();
+    assert!(draw_until(&fixture, cx, "copy-document-path"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            fixture
+                .view
+                .read(cx)
+                .document_pane
+                .document_view
+                .as_ref()
+                .unwrap()
+                .state,
+            editor
+        );
+        assert!(editor.read(cx).focus_handle(cx).is_focused(window));
+        assert_eq!(editor.read(cx).selected_text().to_string(), selection);
+        assert_eq!(editor.read(cx).scroll_offset(), offset);
+        window.hover("select-view-diff:change.txt", cx);
+        window.click("close-view-diff:change.txt", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("select-view-diff:change.txt").is_none());
+        assert_eq!(window.find("select-view-change.txt").selected(), Some(true));
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn returning_to_all_changes_keeps_the_expanded_file_and_scroll(cx: &mut TestAppContext) {
+    use gpui_kit::component::diff::DiffSide;
+    let fixture = open_lane(cx, &"sample\n".repeat(800), true).await;
+    let key = (fixture.checkout.clone(), "change.txt".to_owned());
+    let y = cx
+        .update_window(fixture.handle, |_, window, cx| {
+            window.press("end", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let y = lane(window, 800).y;
+            window.click("diff-pinned-open-file-change.txt", cx);
+            y
+        })
+        .unwrap();
+    assert!(draw_until(&fixture, cx, "copy-document-path"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.click("select-view-changes", cx);
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture
+            .view
+            .read(cx)
+            .files_panel
+            .git_diff
+            .contains_key(&key)
+    })
+    .await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let state = fixture
+            .view
+            .read(cx)
+            .diff_pane
+            .diff_view
+            .as_ref()
+            .unwrap()
+            .state
+            .read(cx);
+        assert!(!state.is_file_collapsed("change.txt"));
+        assert!(state.top_visible_line(DiffSide::Modified).unwrap().line() > 700);
+        assert_eq!(lane(window, 800).y, y);
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
 fn lane(window: &Window, line: usize) -> Point<Pixels> {
     window.find(("review-new", line)).bounds().center()
 }
@@ -9571,6 +10478,19 @@ async fn comment_lane_both_directions_resize_cancel_and_save(cx: &mut TestAppCon
         window.render_frame(cx);
         window.press("escape", cx);
         window.render_frame(cx);
+        window.click("collapse-review-note", cx);
+        window.render_frame(cx);
+        assert!(window.find("resume-review-note").visible());
+        assert_eq!(
+            fixture.view.read(cx).review.notes[&fixture.checkout][0],
+            note
+        );
+        window.click("resume-review-note", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("review-composer-range").label(),
+            Some("new lines 2–4")
+        );
         window.click("cancel-review-note", cx);
         window.render_frame(cx);
         assert_eq!(
@@ -9659,6 +10579,101 @@ async fn comment_lane_preserves_both_sides_across_a_large_replacement(cx: &mut T
         assert_eq!(draft.code, "old\nold\nold");
         assert_eq!(draft.side, muster_core::review::ReviewSide::Old);
         assert_eq!((draft.line_start, draft.line_end), (618, 620));
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn comment_lane_endpoint_help_stays_inside_the_window_and_hides_on_drag(
+    cx: &mut TestAppContext,
+) {
+    let fixture = open_lane(cx, "one\ntwo\nthree\nfour\nfive\n", false).await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        drag_pointer(window, lane(window, 2), lane(window, 4), cx);
+        window.render_frame(cx);
+        pointer_move(window, lane(window, 2), None, cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(crate::tooltip::SHOW_DELAY);
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        let bounds = window.find("tooltip").bounds();
+        let size = window.viewport_size();
+        assert!(
+            bounds.left() >= px(0.)
+                && bounds.top() >= px(0.)
+                && bounds.right() <= size.width
+                && bounds.bottom() <= size.height,
+            "{bounds:?}"
+        );
+        pointer_down(window, lane(window, 2), cx);
+        pointer_move(window, lane(window, 1), Some(MouseButton::Left), cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(crate::tooltip::SHOW_DELAY);
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("tooltip").is_none());
+        pointer_up(window, lane(window, 1), cx);
+        assert_eq!(
+            window.find("review-composer-range").label(),
+            Some("new lines 1–4")
+        );
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn comment_lane_inner_click_moves_the_nearest_endpoint(cx: &mut TestAppContext) {
+    let fixture = open_lane(
+        cx,
+        "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n",
+        false,
+    )
+    .await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        drag_pointer(window, lane(window, 2), lane(window, 8), cx);
+        window.render_frame(cx);
+        let input = fixture
+            .view
+            .read(cx)
+            .review
+            .composer
+            .as_ref()
+            .unwrap()
+            .input
+            .clone();
+        input.update(cx, |input, cx| {
+            input.set_value("Keep the range", window, cx)
+        });
+        window.press("left", cx);
+        let caret = input.read(cx).cursor();
+        for (line, start, end) in [(7usize, 2, 7), (3, 3, 7), (5, 5, 7)] {
+            window.click(("review-new", line), cx);
+            window.render_frame(cx);
+            let draft = fixture.view.read(cx).review.composer.as_ref().unwrap();
+            assert_eq!((draft.line_start, draft.line_end), (start, end));
+            assert_eq!(draft.input.read(cx).cursor(), caret);
+        }
+        // Crossing an endpoint must not swap the handles or overwrite the draft.
+        for (from, to) in [(5, 8), (7, 4)] {
+            drag_pointer(window, lane(window, from), lane(window, to), cx);
+            window.render_frame(cx);
+            let draft = fixture.view.read(cx).review.composer.as_ref().unwrap();
+            assert_eq!((draft.line_start, draft.line_end), (5, 7));
+            assert_eq!(draft.code, "five\nsix\nseven");
+        }
+        window.click("save-review-note", cx);
+        let saved = &fixture.view.read(cx).review.notes[&fixture.checkout][0];
+        assert_eq!(saved.code, "five\nsix\nseven");
+        assert_eq!(
+            saved.code_hash,
+            muster_core::review::review_anchor_hash(&saved.code)
+        );
     })
     .unwrap();
     close(&fixture, cx);
@@ -9824,6 +10839,16 @@ async fn comment_lane_all_changes_cancel_and_refresh_keep_draft(cx: &mut TestApp
         });
         window.render_frame(cx);
         pointer_up(window, to, cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("save-review-note").disabled(), Some(true));
+        window.click("collapse-review-note", cx);
+        window.render_frame(cx);
+        assert!(window
+            .find("resume-review-note")
+            .label()
+            .unwrap()
+            .contains("Outdated draft"));
+        window.click("resume-review-note", cx);
         window.render_frame(cx);
         assert_eq!(window.find("save-review-note").disabled(), Some(true));
         fixture.view.update(cx, |app, cx| {
@@ -10050,7 +11075,28 @@ async fn the_diff_title_copies_the_path_it_names(cx: &mut TestAppContext) {
             Some("Path copied to clipboard")
         )
     });
-    // A whole change set names no file, so there is no path to copy.
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.right_click("review-title", cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.within("items").click(1usize, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, _, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text(),
+            fixture
+                .view
+                .read(cx)
+                .document_copy_path(&fixture.checkout, "change.txt")
+        );
+    })
+    .unwrap();
+    // All changes offers a per-file copy button instead of one in the toolbar.
     fixture
         .view
         .update(cx, |app, cx| app.open_changes(&fixture.checkout, None, cx));
@@ -10219,6 +11265,24 @@ async fn review_composer_keeps_text_while_widening_and_escape_cancels(cx: &mut T
             input.set_value("Keep this comment", window, cx)
         });
         window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.find("resume-review-note").visible());
+        window.click(("review-new", 1usize), cx);
+        window.render_frame(cx);
+        assert_eq!(
+            fixture
+                .view
+                .read(cx)
+                .review
+                .composer
+                .as_ref()
+                .unwrap()
+                .line_start,
+            3
+        );
+        window.click("resume-review-note", cx);
+        window.render_frame(cx);
         let card = window.find("review-composer-card").bounds();
         // A `+` clicked above the note being written says where its range starts
         // rather than opening another one: the draft is about the same change,
@@ -10309,7 +11373,7 @@ async fn review_composer_keeps_text_while_widening_and_escape_cancels(cx: &mut T
                 "editing prose must not accept a drifted anchor"
             );
             assert_eq!(note.code_hash, "accepted-anchor");
-            assert_eq!(note.content, "Edited comment");
+            assert_eq!(note.content, "Edited comment".into());
             app.edit_review_note(&note_id, window, cx);
         });
         // A note being edited marks the lines it was saved against.
@@ -10391,11 +11455,71 @@ async fn reopening_a_diff_reveals_and_focuses_its_draft(cx: &mut TestAppContext)
     })
     .await;
     assert!(draw_until(&fixture, cx, "review-composer-card"));
+    let (original, caret) = cx
+        .update_window(fixture.handle, |_, window, cx| {
+            window.render_frame(cx);
+            let composer = fixture.view.read(cx).review.composer.as_ref().unwrap();
+            assert_eq!(composer.input.read(cx).value().as_str(), "Still writing");
+            assert!(composer.input.read(cx).focus_handle(cx).is_focused(window));
+            let input = composer.input.clone();
+            window.press("left", cx);
+            let caret = input.read(cx).cursor();
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("review-composer-card").is_none());
+            assert!(window.find("resume-review-note").visible());
+            let app = fixture.view.read(cx);
+            assert_eq!(app.review.notes_for(&fixture.checkout, None), 0);
+            assert!(app
+                .diff_pane
+                .diff_view
+                .as_ref()
+                .unwrap()
+                .state
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window));
+            window.press("home", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.press("alt-enter", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.find("review-composer-card").visible());
+            assert!(input.read(cx).focus_handle(cx).is_focused(window));
+            assert_eq!(input.read(cx).cursor(), caret);
+            window.click("collapse-review-note", cx);
+            window.render_frame(cx);
+            window.click("close-diff", cx);
+            window.render_frame(cx);
+            fixture.view.update(cx, |app, cx| {
+                app.request_open_changes(&fixture.checkout, Some(path.into()), window, cx);
+            });
+            (input.entity_id(), caret)
+        })
+        .unwrap();
+    assert!(draw_until(&fixture, cx, "resume-review-note"));
     cx.update_window(fixture.handle, |_, window, cx| {
+        let input = fixture
+            .view
+            .read(cx)
+            .review
+            .composer
+            .as_ref()
+            .unwrap()
+            .input
+            .clone();
+        assert_eq!(input.entity_id(), original);
+        assert!(!input.read(cx).focus_handle(cx).is_focused(window));
+        window.click("resume-review-note", cx);
         window.render_frame(cx);
-        let composer = fixture.view.read(cx).review.composer.as_ref().unwrap();
-        assert_eq!(composer.input.read(cx).value().as_str(), "Still writing");
-        assert!(composer.input.read(cx).focus_handle(cx).is_focused(window));
+        let draft = fixture.view.read(cx).review.composer.as_ref().unwrap();
+        assert_eq!(draft.line_start, 100);
+        assert_eq!(input.read(cx).cursor(), caret);
+        assert_eq!(input.read(cx).value().as_str(), "Still writing");
+        assert!(input.read(cx).focus_handle(cx).is_focused(window));
+        window.click("cancel-review-note", cx);
+        assert!(fixture.view.read(cx).review.composer.is_none());
     })
     .unwrap();
     close(&fixture, cx);
@@ -10742,7 +11866,7 @@ async fn a_note_can_cover_lines_the_change_removed(cx: &mut TestAppContext) {
         assert_eq!(note.side, muster_core::review::ReviewSide::Old);
         assert_eq!((note.line_start, note.line_end), (2, Some(3)));
         assert_eq!(note.code, "two\nthree");
-        assert_eq!(note.content, "this line goes away");
+        assert_eq!(note.content, "this line goes away".into());
     });
     close(&fixture, cx);
 }
@@ -10811,6 +11935,32 @@ async fn a_note_on_an_added_line_may_start_on_a_removed_one_above_it(cx: &mut Te
         input.update(cx, |input, cx| {
             input.set_value("this line replaces two", window, cx)
         });
+        // Dragging a handle or nudging it must not retarget the entire
+        // draft to the removed block. Clicking that block is intentional.
+        window.click(("review-new", 2usize), cx);
+        window.render_frame(cx);
+        let start = lane(window, 2);
+        let old = window.find(("review-old", 2usize)).bounds().center();
+        pointer_move(window, start, None, cx);
+        pointer_down(window, start, cx);
+        pointer_move(window, old, Some(MouseButton::Left), cx);
+        assert_eq!(
+            window.find("review-range-preview").label(),
+            Some(crate::review::range::OTHER_SIDE)
+        );
+        pointer_up(window, old, cx);
+        window.render_frame(cx);
+        window.press("ctrl-alt-up", cx);
+        window.render_frame(cx);
+        let draft = fixture.view.read(cx).review.composer.as_ref().unwrap();
+        assert_eq!((draft.line_start, draft.line_end), (2, 3));
+        assert_eq!(draft.side, muster_core::review::ReviewSide::New);
+        assert_eq!(draft.code, "TWO\nTHREE");
+        window.click("review-composer-range", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("review-start-up").disabled(), Some(true));
+        window.press("escape", cx);
+        window.render_frame(cx);
         window
             .within(("old", 1usize))
             .click(("review-old", 2usize), cx);
@@ -11038,9 +12188,13 @@ async fn inspector_open_review_respects_a_dirty_document(cx: &mut TestAppContext
         window.click("changes-open-review", cx);
     })
     .unwrap();
-    assert!(draw_until(&fixture, cx, "stay-in-document"));
+    assert!(!confirmation_open(fixture.handle, cx));
+    assert!(draw_until(&fixture, cx, "select-item-draft.txt (edited)"));
     cx.update_window(fixture.handle, |_, window, cx| {
-        window.click("stay-in-document", cx);
+        assert!(fixture.view.read(cx).diff_pane.open_diff.is_some());
+        window.click("select-item-draft.txt (edited)", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
         assert!(fixture.view.read(cx).diff_pane.open_diff.is_none());
         assert_eq!(editor_text(&fixture, cx), "original draft");
         assert_eq!(
