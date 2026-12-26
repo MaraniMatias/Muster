@@ -2,7 +2,7 @@
 
 Muster brings your repositories, worktrees, terminals, and code reviews together in one desktop window. Work with coding agents in separate worktrees, try their changes, and leave feedback on the lines that need attention.
 
-You can send review notes to an existing OpenCode session, or export them as Markdown. You can also use Muster without an agent. Muster does not run AI models itself.
+Copy reviews or save them as Markdown. Muster does not run AI models itself.
 
 ![Muster screenshot](./docs/screanshot/screenshot_home_v2.png)
 
@@ -41,7 +41,7 @@ Replace the filename with the one you downloaded. Packages for other Linux distr
 2. Select the repository or one of its worktrees, or create a worktree in Muster.
 3. Open a terminal and start your usual tools or coding agent. Open another terminal if you want to run the project alongside it.
 4. Select **Changes** to inspect the diff. Add notes to individual lines or ranges as you review.
-5. Send your notes to OpenCode, or export them as Markdown.
+5. Copy the review or save it as Markdown.
 
 A worktree is a separate directory connected to a Git repository. It lets you work on another branch without changing the files in your main checkout.
 
@@ -61,7 +61,7 @@ The sidebar shows files with unsaved edits and files with review notes, so you c
 
 ### Work with agents
 
-- **OpenCode:** Install and run [OpenCode](https://opencode.ai). Muster can show session activity and send review notes to an existing session. If the session is busy, you can send now, queue the review, or cancel.
+
 - **Pi:** Install [Pi](https://github.com/earendil-works/pi) v1.1.0. Muster shows its activity in the terminal's row and keeps a worktree it is working in from being removed.
 - **Other CLI agents:** Run them in Muster's terminals and export your review notes as Markdown to share with them.
 
@@ -80,31 +80,27 @@ Use **Cmd+Shift** on macOS or **Ctrl+Shift** on Linux with these keys:
 - **G** shows all changes in the active Git checkout.
 - **T** opens the new worktree dialog for the active repository.
 
-The palette also lets you close the visible terminal, export a review as Markdown, or send it to OpenCode when selected as the destination. Only available commands appear.
+The palette also lets you close the visible terminal or export a review as Markdown. Only available commands appear.
 
 ## Your work and local data
 
-Muster keeps workspace settings, delivered OpenCode review rounds, and preferences locally under `~/.muster`. Review exports are saved to the location you choose. Muster has no telemetry.
-
-Review notes are held in the window and are not restored after you close the app. Export notes you want to keep. Queued and delivered OpenCode review rounds are stored so they can be sent or shown and settled later. Terminal processes and sessions do not survive an app restart; Muster opens a fresh shell instead. Repository files remain on disk.
-
-Muster does not import workspace or review data from the older Legacy app. If a workspace or review state file is malformed or unsupported, Muster refuses to overwrite it. Back up the named file before removing it; deleting it starts that store empty.
+Muster keeps the workspace and preferences locally under `~/.muster`. Review notes live only in the window. Copy or export notes you want to keep. Muster opens fresh shells after a restart. Repository files remain on disk. Muster has no telemetry. An unreadable workspace is refused rather than overwritten.
 
 ## FAQ
 
 ### What is the difference between Archive and Delete?
 
-**Archive** removes a worktree from the sidebar while keeping its files. You can restore it from the repository row. **Delete** removes the worktree directory from disk, along with its notes, review rounds, and associated UI state. Export anything you need first.
+**Archive** removes a worktree from the sidebar while keeping its files. You can restore it from the repository row. **Delete** removes the worktree directory from disk, along with its notes and associated UI state. Export anything you need first.
 
 ### What happens if a folder is missing or moved?
 
 A missing folder stays registered. Its notes remain available if the path returns. Muster does not automatically reconnect a moved folder: opening it at the new path creates a separate registration.
 
-Closing a missing checkout removes its registration and associated notes, rounds, and UI state, but does not delete files on disk. Removing a repository from the sidebar does the same for its checkouts.
+Closing a missing checkout removes its registration and associated notes and UI state, but does not delete files on disk. Removing a repository from the sidebar does the same for its checkouts.
 
 ### Can the terminal display images?
 
-Yes. Muster supports Kitty graphics used by terminal applications, including OpenCode and Pi. Images are held in memory and may need to be redrawn when the terminal is resized. Sixel, iTerm2 images, animation, and tmux passthrough are not supported. Restart an existing Pi session after upgrading to use the image protocol.
+Yes. Muster supports Kitty graphics used by terminal applications, including Pi. Images are held in memory and may need to be redrawn when the terminal is resized. Sixel, iTerm2 images, animation, and tmux passthrough are not supported. Restart an existing Pi session after upgrading to use the image protocol.
 
 ### Why does macOS say the app is damaged or can't be opened?
 

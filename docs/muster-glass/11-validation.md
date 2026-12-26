@@ -44,7 +44,7 @@ Review the full diff, including new files (not present in `git diff` by default)
 | Layout and menus | [sidebar tests](../../app/src/sidebar_tests.rs), [app tests](../../app/src/app_tests.rs) | Minimum title width, duplicate workdirs, 11/14/20 UI scale, stable action hit region, late resize, selected-hover, hidden focus, no extra PTY. |
 | Terminal | [input](../../app/src/terminal/input.rs), [Pi status](../../app/src/terminal/pi_status.rs), [core PTY](../../core/src/pty/mod.rs) | Trusted and unconfirmed states, neutral reset, application key dispatch vs child bytes, paste and unchanged grid after a visual-only update. |
 | Picker and readers | [inspector tests](../../app/src/inspector_tests.rs), [Quick Find](../../core/src/files/quick_find.rs) | Result identity after close/rename, stale source, dirty transitions, empty results, new header route parity, one catalog and one document. |
-| Review | [review](../../app/src/review.rs), [round tests](../../core/src/opencode/rounds/tests.rs) | Diff/inspector count equality, scope mismatch, double trigger, snapshot race, late restore, uncertain delivery. |
+| Review | [review](../../app/src/review.rs), [inspector tests](../../app/src/inspector_tests.rs) | Counts, scope, duplicate invocation, snapshot races and failures. |
 | Dialogs | [settings tests](../../app/src/settings_tests.rs), [navigation tests](../../core/src/navigation/tests.rs) | Invalid appearance, unreadable file, delayed save/defaults, preview versus actual location, duplicate creation, Escape while busy. |
 
 Exercise GPUI behavior through actual mounted views, actions, key dispatch and stable test IDs. Await the framework's task/layout completion rather than introducing sleeps. Assert target focus, side effects and retained data, not just the presence of a label. Do not duplicate production logic in tests.
@@ -85,7 +85,7 @@ Compare Commands and Files search for identical query, error and canceled worktr
 
 ### A08 · Review round trip (F4)
 
-Compare On disk, Staged and a branch. Change origin during a slow request. Compose on removed and added lines; change a range, insert a newline, save and cancel. Inspect saved versus eligible counts with outdated notes excluded. Copy a single note and verify it stays. Run the [snapshot race](08-review.md), simulate refused clipboard and failed export, then exercise queued, uncertain and confirmed OpenCode results via test doubles. Paste into the intended lab Pi session only by a separate action. Check the same flow with inspector hidden.
+Compare On disk, Staged and a branch. Change origin during a slow request. Compose on removed and added lines; change a range, insert a newline, save and cancel. Inspect saved versus eligible counts with outdated notes excluded. Copy a single note and verify it stays. Run the [snapshot race](08-review.md), simulate refused clipboard and failed export. Paste into the intended lab Pi session only by a separate action. Check the same flow with inspector hidden.
 
 ### A09 · Dialogs and safeguards (F1)
 

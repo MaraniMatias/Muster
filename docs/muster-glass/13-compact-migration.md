@@ -6,9 +6,10 @@
 
 ## Current work and queued requests
 
-- **[P07f.2 · Multiple unsaved files](#p07e-and-p07f--navigation-and-workdir-order)** implemented locally after the preview pass. Native confirmation pending on the Drafts build. P07k, P07l and macOS sign-off remain ahead of Linux.
+- **[P07f.2 · Multiple unsaved files](#p07e-and-p07f--navigation-and-workdir-order)** implemented locally after the preview pass. Native confirmation pending on the Drafts build.
 - **[P07i · Range controls](14-diff-ux.md#p07i--range-controls)** implemented locally. Mouse and trackpad validation is still open.
-- **[P07g · Expand context](#p07g--expand-context)**, **[P07h · File actions](#p07h--file-actions)** and **[P07j · Review suggestions](#p07j--review-suggestions)** implemented locally. Next: P07k (review menu), then P07l (Glass overlays). Linux stays last.
+- **[P07g · Expand context](#p07g--expand-context)**, **[P07h · File actions](#p07h--file-actions)** and **[P07j · Review suggestions](#p07j--review-suggestions)** committed locally through `77299b1`.
+- **P07k · Review menu** implemented locally. Next: P07l (Glass overlays), then native macOS sign-off. Linux stays last.
 - **[P07d · Inline note editor](14-diff-ux.md#p07d--inline-note-editor)** implemented locally, including collapsible drafts. Manual follow-up on P07i and P07j is still open.
 - **[P11b · Cross-screen review](#p11b--cross-screen-review)** implemented and compared. [Workspace](evidence/p11b-workspace.jpg) · [Dialogs](evidence/p11b-dialogs.jpg). Complete the remaining native macOS checks after the feedback pass.
 - **[P07c · Diff polish and performance](#p07c--diff-polish-and-performance)** implemented and [visually compared](evidence/p07c-diff-polish.jpg) after [P07b](14-diff-ux.md).
@@ -58,15 +59,13 @@ Automated on macOS arm64, Rust 1.100.1 over `84c6a50` + local changes: staged vs
 
 ## P07j · Review suggestions
 
-**Implemented locally.** [Suggest code](../../app/src/review.rs) switches an empty comment to a monospaced replacement. Edit before saving. The input follows range changes until edited. Use comment keeps edited text. Neither saving nor copying applies code. The [Markdown renderer](../../core/src/review.rs) keeps comments as quotes. It emits the original fenced excerpt, side, range and a separate suggestion fence for replacements. Existing string comments retain their serialized form and delivery identity. A round with a replacement object needs a build that understands suggestions.
-
-**Automated checks:** macOS arm64, Rust 1.100.1, local code over `84c6a50`. Mounted tests cover a mixed review, edits, draft folding, range changes, no-op protection and mode switching. The [local OpenCode fixture](../../core/src/opencode/rounds/tests.rs) checks the exact prompt and reopens the stored round. No live model was contacted. Gallery checks cover the proposal controls at both widths.
+**Implemented locally.** Suggest code starts a replacement. The [Markdown renderer](../../core/src/review.rs) keeps comments as quotes and replacements in their own suggestion fences. Mounted tests cover mixed reviews, editing, draft folding, range changes and no-op protection.
 
 **Manual check pending:** in Beacon → Changes → src/stops.rs, add one ordinary comment and one suggestion. Compare both cards. Copy the review and inspect the original excerpt and proposed code. Do not send to a live session. Check the file is unchanged. A successful review copy completes included notes.
 
 ## P07g to P07l · Manual feedback
 
-P07g through P07j are implemented locally. The remaining rows are queued.
+P07g through P07k are implemented locally. P07l is queued.
 
 | Point | Scope and acceptance |
 | --- | --- |
@@ -74,7 +73,7 @@ P07g through P07j are implemented locally. The remaining rows are queued.
 | [P07h · File actions](#p07h--file-actions) | Implemented locally. Verify native secondary clicks and the system file association. No editor preference. |
 | [P07i · Range controls](14-diff-ux.md#p07i--range-controls) | Implemented locally. A click chooses the nearest end. Dragging and stepping stay on the same side. Both line numbers update in the popover. Verify native pointer precision and tooltip placement before sign-off. |
 | [P07j · Review suggestions](#p07j--review-suggestions) | Implemented locally. Verify that a reviewer can distinguish text from replacement code in the editor and copied Markdown. |
-| P07k · Review menu | Remove Send to OpenCode from this menu. Keep Copy and Save as Markdown. Explain disabled actions for no included notes, outdated-only notes and busy states. Do not remove unrelated integrations. |
+| P07k · Review menu | Copy review and Save as Markdown file only. No delivery provider, saved destination, service discovery or automatic sending. Pi remains available. Old local data is untouched. |
 | P07l · Glass overlays | Apply Glass consistently to modals, alerts, confirmations, menus, dropdowns, popovers and pickers. Keep the terminal, editor and diff main surfaces unchanged. Check contrast and reduced transparency. |
 
 Finish native macOS acceptance before P12. **Linux is last.**
@@ -173,7 +172,7 @@ original crop had line totals only.
   shows a static question glyph and warning text. At 240 px an initial
   version shortened `fix/scroll` to make room for the warning. The final
   compact badge keeps the branch, count, line totals and close control
-  together. Long OpenCode details truncate before consuming the whole row.
+  together.
 - Verification: macOS arm64, release profile, Rust 1.100.1. The mounted
   test uses disposable PTYs and foreground status fixtures, not a live
   service. It verifies the count, active and blocked sessions and folding.
@@ -183,7 +182,7 @@ original crop had line totals only.
   and 14.86 ms Graphite for the standard 1440 px toggle fixture. This
   does not measure the populated sidebar or establish a speedup.
 - Still open: real long worktree names with duplicate leaves, a large
-  restored workspace, live OpenCode updates, keyboard-only and mixed-scale
+  restored workspace, keyboard-only and mixed-scale
   testing. Worktree
   dialogs and note delivery remain separate from the row changes.
 
@@ -280,8 +279,7 @@ backdrop is synthetic. The panels are not captures of a user's checkout.
   regular workspace tests and eight opt-in tests passed. 119 Metal PNGs
   include eight review cases (outdated, saved, draft, busy at two widths).
   The 5,000-row diff fixture averaged 2.38 ms for preparation and render.
-  No external delivery was initiated. Live OpenCode interaction, native
-  focus and accessibility still require separate validation.
+  Native focus and accessibility still require separate validation.
 
 ## P08 · Document editor, Markdown, images and tables
 

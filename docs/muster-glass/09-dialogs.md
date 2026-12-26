@@ -26,7 +26,7 @@ On submission keep nonempty UI validation, literal Git branch validation, base r
 
 ## Archive and remove are different actions
 
-Restyle, do not redesign, destructive semantics. Keep archive distinct from deleting files and deleting a branch. Preserve dirtiness and detached/unreferenced commit warnings, required acknowledgments, default branch retention, busy states, current checkout identity checks, pending operations, active PTYs, Pi and OpenCode checks, unreadable activity handling and removal reservations. Never infer safety from hidden, folded or quiet rows. Do not route the ordinary row close directly to deletion. Use the existing fixture tests, not a live personal repository. No destructive action is authorized by this guide.
+Restyle, do not redesign, destructive semantics. Keep archive distinct from deleting files and deleting a branch. Preserve dirtiness and detached/unreferenced commit warnings, required acknowledgments, default branch retention, busy states, current checkout identity checks, pending operations, active PTYs, Pi checks, unreadable activity handling and removal reservations. Never infer safety from hidden, folded or quiet rows. Do not route the ordinary row close directly to deletion. Use the existing fixture tests, not a live personal repository. No destructive action is authorized by this guide.
 
 ## Preferences: target and persistence gate
 
@@ -40,7 +40,7 @@ Preserve the current four sections (Interface, Terminal, Editor, Review notes), 
 
 The requested configurable blur uses [Core settings](../../core/src/settings.rs) → `appearance`. Persist `mode` (automatic, glass or graphite) and the three independent whole percentages `terminalOpacity`, `editorOpacity`, `diffOpacity`. Default to 90 and clamp to 85–100. Graphite keeps the values but disables their controls. Never persist platform capabilities or a temporary accessibility override.
 
-The manually editable preferences differ from the strict native workspace and review rounds. **Never** add these keys to the latter or change their unknown-field rules. Do not move review storage from navigation. Geometry remains in its window file. No persistent MRU, panel visibility, terminal tabs or per-worktree theme.
+The manually editable preferences differ from the strict native workspace. **Never** add these keys to the latter or change their unknown-field rules. Do not move review storage from navigation. Geometry remains in its window file. No persistent MRU, panel visibility, terminal tabs or per-worktree theme.
 
 ### Apply lifecycle
 
@@ -52,4 +52,4 @@ The manually editable preferences differ from the strict native workspace and re
 
 ### Other overlays
 
-Preserve existing keyboard-shortcuts sheet, command picker, dirty-document prompt, terminal close confirmation, paste confirmation, note deletion, export cleanup, OpenCode choice and failure dialogs. Test at least one positive and one cancellation path per family. Use the app's current tooltip delay, keyboard labels and toast layers; avoid rendering a tooltip above a blocking dialog.
+Preserve existing keyboard-shortcuts sheet, command picker, dirty-document prompt, terminal close confirmation, paste confirmation, note deletion, export cleanup and failure dialogs. Test at least one positive and one cancellation path per family. Use the app's current tooltip delay, keyboard labels and toast layers; avoid rendering a tooltip above a blocking dialog.

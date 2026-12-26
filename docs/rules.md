@@ -52,16 +52,7 @@ of how the version scheme got here.
   sidebar width, the Files panel's width, the column's split and the review
   export location. Live sessions and terminal
   layouts are never written; review notes stay in window memory until exported,
-  except for the notes a review sent, which are captured in
-  `~/.muster/opencode-rounds.json` so a sent review can be shown and settled
-  later. That file is app state like the workspace file, under the same lock and
-  the same bounded, non-symlink read.
-  It is also capped, and a cap is not a wall: a write that gets close gives up
-  what no reader can ask for again, which is the prompt of a settled round, and a
-  person can forget delivered reviews from **Settings → Forget delivered
-  reviews…** (from any window state; the store is one file). The ordinary action
-  keeps SHA-256 fingerprints of canonical note snapshots as `id:digest` claims,
-  so unchanged notes remain deduplicated with collision resistance, not mathematical
+- Review notes are window-local. Only an explicit Markdown export writes a review file.
   certainty. The same confirmation also offers an explicit last-resort reset that
   removes settled rounds and their claims; unchanged delivered notes can then be
   sent again. Neither action touches queued, dispatching or unknown rounds.
@@ -118,7 +109,7 @@ crate carried the pre-release version the tag named, GitHub filed the release
 as a pre-release, and `v1.0.0` stayed unclaimed until the final one shipped.
 
 That commit is the one that published `v1.0.0`, and the schema rule was
-already in place when it did: neither stored file carries a version, and a file
+already in place when it did: the workspace carries no version, and a file
 that carries one is refused by name rather than read through. Versions from
 here are `v1.<minor>.<patch>`.
 
@@ -142,10 +133,7 @@ Consequences:
 
 ## Stored shapes: one shape, no version, and no migrations
 
-There is no database in this app. What it keeps is two JSON files in `~/.muster` --
-the native workspace and the review round store -- and **neither carries a version
-number**. `SCHEMA_VERSION` and `schemaVersion` are gone from both, and the file's
-own shape is the contract: every field required, `deny_unknown_fields`, so a file
+The native workspace in `~/.muster` has no version number. Its shape is the contract: every field required, `deny_unknown_fields`, so a file
 this build cannot read simply fails to parse. This app is going out again and has
 no users but one, so there is no file written by an earlier build that anybody has a
 reason to keep working, and a number that could disagree with the shape is a second

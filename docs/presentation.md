@@ -63,24 +63,11 @@ it cannot, it says so rather than guessing.
 
 **Evidence:** `app/src/review.rs`, `core/src/review.rs`.
 
-### 4. Sending it back — and not losing it
+### 4. Sharing a review
 
-**Point:** Delivery is reconciled, not assumed.
+Copy the included notes or save Markdown. Show the exported excerpt and suggested replacement.
 
-**Show:** Send a round to an OpenCode session. Then kill and restart the app and show the round
-still accounted for.
-
-**Say:** Before the message goes out, Muster writes a round marker into the prompt and marks the
-notes as sent in the database. If anything dies in between, the next connection asks the session's own
-transcript whether that marker ever arrived — and either confirms the round or requeues it. A crash
-can neither fake a delivery nor hide one. The export alternative is Markdown, and it is compatible
-with CodeReview.nvim.
-
-**Honesty beat, and it strengthens the slide:** Muster never starts or stops an OpenCode service. It
-finds the one you already run, refuses any address that isn't loopback before it sends the password,
-and refuses to answer with anything that belongs to a different worktree.
-
-**Evidence:** `core/src/opencode/rounds.rs`, `core/src/opencode.rs`.
+**Evidence:** `core/src/review.rs`, `app/src/review.rs`.
 
 ### 5. It's a product, not a prototype
 
@@ -102,11 +89,7 @@ hash-checked. Nothing ships without that gate.
 **Point:** Draw the boundary yourself; it reads as confidence.
 
 **Say:** Muster is not an IDE — the editor is for quick changes. It is not an LLM harness: it calls
-no models and does not manage how agents run. It is not a GitHub client: notes go to OpenCode or to a
-Markdown file. Git itself is read-only apart from creating and removing worktrees; it does not stage,
-commit or push, and that is deliberate. OpenCode is the only harness with native integration; Codex,
-Claude Code and `pi` are specified in `docs/todo/` and not built. Any other CLI agent still works in
-the terminals, and Markdown export still carries its notes.
+no models and does not manage how agents run. It is not a GitHub client. Share the Markdown manually. Pi reports terminal activity.
 
 ---
 
@@ -122,9 +105,7 @@ the terminals, and Markdown export still carries its notes.
    writes into the idle shell. _45 s_ — this is the moment people go "oh".
 5. **Open Changes**, add a note on a range, resolve another, mark one outdated by touching the file.
    _60 s_
-6. **Send the round** to the session. Show the round counter. Restart the app and show the round is
-   still accounted for. _60 s_
-7. **Export the same notes as Markdown.** _15 s_
+6. **Copy the review** and show the Markdown. _60 s_
 
 If the demo dies, the fallback is the screenshot set plus `README.md` — but note that
 `docs/screanshot/` is currently untracked and `docs/demo-video/` is gitignored. Neither is in a
@@ -140,13 +121,10 @@ changed in each one, and what you already said about those lines. None of that s
 
 **"What if the agent moves the code while I'm reviewing?"**
 That is what the `outdated` flag is for. The note keeps a hash of the line it was written about, so a
-moved line surfaces as outdated instead of silently describing something else. The round that follows
-holds outdated notes back unless you explicitly include them.
+moved line surfaces as outdated. Exports exclude outdated notes unless explicitly included.
 
 **"Does it send my code anywhere?"**
-Muster has no telemetry and no cloud. The only outbound requests go to the OpenCode service running on
-your own machine — and Muster refuses any address that is not loopback before authenticating. What
-your agent sends to its model provider is your agent's decision, not Muster's.
+Muster has no telemetry. You decide where to share the Markdown.
 
 **"Does it commit my code?"**
 No. Git is read-only apart from worktree lifecycle. There is no stage, commit, stash, fetch or push.
@@ -159,10 +137,7 @@ database is not read and the workspace starts empty. That is the stated policy i
 (**Stored shapes: one shape, no version, and no migrations**), and it
 stops being acceptable at 1.0.
 
-**"Why only OpenCode?"**
-Because it is the one with a local API that can be queried and prompted. Codex, Claude Code and `pi`
-are written up in `docs/todo/` with the exact protocol each needs, and none of them are built. The
-Markdown export is the path that keeps every other agent usable today.
+**“How do I share a review?”** Copy or save the Markdown.
 
 ---
 

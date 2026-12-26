@@ -20,7 +20,7 @@ Keep the [Pi protocol and trust rules](../product.md), [parser](../../app/src/te
 
 **Intentional delta D03.** The current `pi_task_note` and `pi_row_state` deliberately leave Blocked neutral. [The test](../../app/src/sidebar_tests.rs) `a_pi_row_says_what_pi_is_doing` asserts an empty note. Prefer an explicit, compact presentation field from trusted task state rather than making the raw note string a state machine. Keep existing note wording for contexts that depend on it. If the product contract changes, document the visible slot, retain tests for failed/working/idle and add positive/negative coverage for Blocked without weakening parser or trust assertions. A status is informational, never a prompt to run an action.
 
-Use the same presentation in the sidebar and proposed switcher. Keep an urgent glyph and full accessible status at minimum width. Tests should transition Working → Blocked → Working → Done → unrelated process; add invalid, unconfirmed and progress-only input. Never persist these statuses, display raw OSC messages, restart a session or alter worktree protection. Keep OpenCode indicators and session checks separate.
+Use the same presentation in the sidebar and proposed switcher. Keep an urgent glyph and full accessible status at minimum width. Tests should transition Working → Blocked → Working → Done → unrelated process; add invalid, unconfirmed and progress-only input. Never persist these statuses, display raw OSC messages, restart a session or alter worktree protection.
 
 ## Keyboard arbitration
 

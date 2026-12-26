@@ -25,7 +25,7 @@ answers your question; do not read all three by default.
   design system, the sidebar and the workdir order, the Files panel, the
   window's own size, the document pane, the file tree, the delimited table, the
   diff origins and the diff header, the review composer and the review delivery
-  lifecycle, the Pi and OpenCode integrations, the preferences panel, the
+  lifecycle, the Pi integration, the preferences panel, the
   tooltip, terminal links, terminal images, the macOS bundle and distribution.
   Read it before changing anything a person sees.
 - **`docs/decisions.md`** — why the tree is the way it is: the motion-off
@@ -79,10 +79,7 @@ beside it.
 **Stored shapes** (`docs/rules.md` → Stored shapes: one shape, no version, and
 no migrations)
 
-- There is no database in this app. What it keeps is two JSON files in
-  `~/.muster` -- the native workspace and the review round store -- and
-  **neither carries a version number**. `SCHEMA_VERSION` and `schemaVersion` are
-  gone from both, and the file's own shape is the contract: every field
+- The native workspace in `~/.muster` carries no version number. The file’s own shape is the contract: every field
   required, `deny_unknown_fields`, so a file this build cannot read simply fails
   to parse.
 - **There is no ladder, because there is no number.** A stored shape is what it

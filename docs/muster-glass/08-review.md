@@ -35,7 +35,7 @@ When the inspector is short, keep Files/Changes and dock controls fixed; scroll 
 Before invoking an output:
 
 - Derive eligible counts from saved notes of the active diff checkout using the same `include_outdated` policy as the snapshot. Distinguish “3 saved · 2 included” from a total of three. If a draft is open, explain “Unsaved edits aren't included.” For an edit of an existing note the last saved version may still be eligible.
-- Disable duplicate invocation while exporting, changing destination or loading OpenCode. Recheck on activation even if the button looked enabled. No eligible notes means no output. Keep the current error path for stale callbacks or missing checkout/repository.
+- Disable duplicate invocation while exporting. Recheck on activation even if the button looked enabled. No eligible notes means no output. Keep the current error path for stale callbacks or missing checkout/repository.
 - Recommended helper text: “Copying completes the included notes. Other notes and drafts stay here.” Do not reproduce the overly broad warning in the screenshots. A successful copy is clipboard success, **not** confirmation that Pi received the review.
 
 | Existing operation | Effect on pending state |
@@ -43,10 +43,8 @@ Before invoking an output:
 | Copy note | One Markdown section, no review metadata, no completion. Outdated notes can be copied with the existing warning. |
 | Copy review | On clipboard success close just the captured, still-matching note snapshots. No path or destination change. |
 | Save as Markdown file | Existing new-file export and path rules. Finish only confirmed snapshots on success. No overwrite or directory-policy changes. |
-| Send to OpenCode | Preserve destination/session choices, existing draft/queue checks, immutable round history and reconciliation. Complete only confirmed delivery. |
-| Make Copy the default | Destination choice only; no clipboard, file or completion side effect. |
-| Failed, queued or uncertain result | Pending notes remain. Keep the actual operation state and recovery action; do not show success or auto-retry a send. |
+| Failed copy or export | Pending notes remain. |
 
 ### Required race test
 
-Start with A and B saved, C outdated and excluded. Begin copying A+B, edit B and save it, add D, then complete the copy. Only the captured A disappears. The edited B, excluded C and D remain. Repeat with A open in the composer: completion turns that edit into a new draft. A subsequent save cannot overwrite the completed note. Reopen the diff during round restore: an old callback cannot reinsert completed notes or clear the new loading state. Window-local suppression must not change unresolved round history in another window. See `complete_review_notes`, `review_note_key` and [inspector tests](../../app/src/inspector_tests.rs).
+Start with A and B saved, C outdated and excluded. Begin copying A+B, edit B and save it, add D, then complete the copy. Only the captured A disappears. The edited B, excluded C and D remain. Repeat with A open in the composer: completion turns that edit into a new draft. A subsequent save cannot overwrite the completed note.

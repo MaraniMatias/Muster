@@ -23,7 +23,7 @@ the reasons behind these shapes live in `docs/decisions.md`.
 - Terminal images
 - Terminal links
 - The Pi integration
-- The OpenCode integration
+
 - Creating a worktree
 - The preferences panel
 - The tooltip
@@ -257,8 +257,7 @@ before opening the lock or reading settings; without the flag it uses
 `~/.muster`. One instance of each profile may run simultaneously.
 Use `--` to end option parsing for a literal directory named `--dev`.
 
-Workspace, terminal restoration, geometry, preferences, logs, OpenCode
-rounds and cached exports belong to that profile. Checkout exports use
+Workspace, terminal restoration, geometry, preferences, logs and cached exports belong to that profile. Checkout exports use
 `.muster-dev/reviews/` in Dev. Removal checks include ignored review
 files from both profiles. Existing data is neither copied nor migrated.
 The project, Git metadata, shell home and external agent services are
@@ -595,11 +594,7 @@ The Notes header includes the saved and included counts. Collapsing notes
 restores the file list; reopening them scrolls the notes into view.
 
 The Changes footer offers Open review when the matching checkout has no
-open diff. With that diff open, Copy review is explicitly Markdown and
-leaves the default destination alone. The action is unavailable while busy
-or with no included notes. It completes only the included saved versions,
-not drafts or excluded notes. The diff toolbar still owns the destination
-menu and OpenCode recovery controls.
+open diff. Copy review copies Markdown and completes only included saved versions. It is unavailable while busy or when there are no included notes.
 Choosing a note opens the file's
 diff; it does not export or complete notes. The inline composer identifies
 unsaved text as a draft.
@@ -976,29 +971,9 @@ in that block. Old lines still export as negative numbers, for example
   The cross asks first. The dialog identifies the note by file, side and
   range and belongs to the window (`review.delete_confirmation`).
 
-**The diff's primary action is Copy by default.** It copies the same Markdown
-as Save as Markdown file, including outdated notes only when requested. It
-writes no file and changes neither the last saved path nor the destination.
-The menu offers Copy review, Save as Markdown file and Send to OpenCode.
-Choosing OpenCode exposes the session controls and makes Send to OpenCode the
-primary action. Copy review still works without changing that selection.
-Make Copy the default switches back without copying or completing any notes.
+**The diff's primary action is Copy.** The menu offers Copy review and Save as Markdown file. Both use the same Markdown, include outdated notes only on request and disable repeat invocation while busy. The toolbar explains when there are no eligible notes.
 
-**Saving a comment is not saving the review.** The composer's Save leaves a
-pending note in the diff. A successful full-review copy, file export or
-confirmed OpenCode delivery finishes its captured snapshots: their cards, sidebar
-rows, count and line-range mark disappear. Notes added or edited while that
-operation ran, excluded outdated notes and an open composer remain. An open
-edit of a completed note becomes a new draft, so its next Save cannot write into
-a note that is gone. A failed copy, export or send, a queue and an uncertain delivery
-keep the notes. Delivered snapshots remain in immutable OpenCode round history
-for reconciliation, but are never restored into the pending diff notes. This
-window remembers the snapshots it copied or exported, too, so reopening the diff
-cannot restore them from an unresolved round. That memory is window-local, like
-the notes: a new window can still restore an unresolved round. Exporting does not
-cancel, edit or settle its queued or uncertain delivery. A completion invalidates
-an in-flight restore and starts a fresh read; an old callback cannot restore notes
-or clear the new read's loading state.
+Saving a comment leaves a pending note in memory. A successful copy or file export completes only the captured snapshots still present and unchanged. Drafts, excluded notes and later edits survive. An edit of a completed note becomes a new draft. Failed operations do not complete notes.
 
 **Comment or suggested replacement.** A comment asks for a change in
 prose. Suggest code in an empty comment, or Suggest changes in the header,
@@ -1008,13 +983,7 @@ captured excerpt. Use comment clears the unchanged seed but keeps edited
 text. Empty or unchanged replacements cannot be saved. Saving adds the
 proposal to the review. It neither edits the file nor sends a message.
 
-Copy, Markdown export and the OpenCode prompt use the same rendering.
-A comment is a quote. A suggestion includes the original excerpt and
-a separate `suggestion` fence labelled with the side and line range.
-Replacement whitespace is preserved. The two kinds have distinct delivery
-identities even with identical text. In saved rounds, `content` is a
-string for comments or an object with a required `replacement` string
-for suggestions. Older builds cannot open rounds containing suggestions.
+Comments are quoted. A suggestion includes the original excerpt and a separate `suggestion` fence labelled with the side and line range. Whitespace is preserved. A comment and a replacement with identical text are distinct snapshots.
 
 ## Terminal images
 
@@ -1070,9 +1039,7 @@ The rules it depends on, each pinned by a test:
 
 ## The Pi integration
 
-Pi is an agent this app can watch in its terminals. It is not OpenCode
-and it does not work the same way, and the difference is worth naming.
-
+Muster monitors Pi running in its terminals.
 **What Pi says.** Pi reports through two escape sequences, and they are not
 the same claim. OSC 7501 is Pi's own: it names a state, and it is the only
 thing that can say *which* state. OSC 9;4 is the progress indicator every
@@ -1103,10 +1070,7 @@ the row uses a question glyph with the count, then omits the badge if the
 branch and Git controls would no longer fit. Closing sessions and unavailable
 worktrees contribute nothing.
 
-**Pi is not a review destination.** Reviews can be copied or saved as Markdown
-or sent to OpenCode. Pi's sidebar status and worktree protection stay independent.
-The round store no longer admits the `pi` destination spelling. A file holding
-that removed shape is refused by name and is never overwritten or deleted, like
+**Review output is manual.** Copy or save Markdown. Pi's sidebar status and worktree protection are independent of review output.
 any other shape this build cannot read. No compatibility reader or migration is
 kept.
 
@@ -1118,117 +1082,7 @@ worktree it might be in. The *identity* does not: a process the OS will not
 name is not counted as Pi at all, which is what the parked app does too and is
 not changed here.
 
-## The OpenCode integration
-
-OpenCode is a service a person starts, and this app is a client of it. It never
-starts one and never ends one: `core::opencode::discover` reads the registration
-and checks that the service answers there, and a service that is not running leaves
-the rows with no state, which is a state to wait in rather than a failure to report.
-
-**What is read.** `core::opencode::observe` is the reading layer: the sessions the
-service lists, the agent catalog, which sessions are running, and which are waiting
-for a question or a permission. Three things make it safe to draw.
-
-- The session list is read **without a directory**, because a session that moved to
-  another worktree is not listed by the directory it left, and the row that would say
-  so would draw nothing at all. The catalog and the pending lists answer for one
-  location, so each location is asked about on its own.
-- A pending list that **cannot be read** leaves its sessions *unknown* rather than
-  idle: a question this app could not see is not a question that was not asked.
-  Every location the service names is asked about, bounded by the observation's
-  deadline rather than by a count of locations: a location this app never asked
-  about is a different finding from one the service could not answer for, and
-  only the second of them is worth a warning. The pending read is given half of
-  what is left of the deadline, so the catalog that names the agents still has
-  the other half.
-- A colour the service gave is checked for being a colour before it is painted
-  (`theme::service_tint`), and the theme's own ink is what a row wears instead.
-
-**What a row says.** `app/src/agent_watch.rs` turns that reading into what a
-terminal row wears: a spinner while a turn runs, a question while it waits, the
-error ink after a failed turn, the agent's own name and colour, and how long ago the
-service last touched the session.
-
-**What the terminal says about itself.** The TUI reports through OSC 7501, the same
-escape sequence Pi uses and a different contract: `app/src/terminal/opencode_status.rs`
-reads the state it names and the session it is about. The report is written into the
-terminal that produced it, so it says what *this* terminal is doing -- the one thing
-the service cannot say, because the service has no way to know which of its sessions
-a terminal is showing. So the report is what the row draws, and the session it names
-is the session the row is about; the service is asked about the rest, which is how the
-last turn ended. A report is believed only while the operating system says OpenCode
-is what is in front of the shell, and it is forgotten the moment that stops being
-true, or the moment the shell runs something else.
-
-**A session that has no title yet.** The TUI writes the program's own name while the
-session it shows has no title, and a session earns its title by running: the turn a
-person wants to watch is often the one whose session cannot be named by the title.
-The report is what names it, and a session the service has not heard of yet is named
-by nothing, so the row draws the state without the agent's name and colour. This is
-more than Legacy did: Legacy named a session by its title only, so the first turn of
-a fresh session drew no state at all.
-
-**Where the reading happens.** The poll is on the background executor and comes back
-as a value, so a service that takes its time costs a tick of the panel and nothing
-else. Every answer carries the generation of the request it answered, and an answer
-from an earlier generation is dropped rather than drawn: a stale answer describes a
-world that is no longer on screen. The task belongs to the window, so it stops when
-the window goes.
-
-**The review round.** A review to OpenCode is a round in
-`~/.muster/opencode-rounds.json`, and the store is what makes a send safe to retry.
-A busy session is asked about rather than interrupted: *Send now*, *Queue* or *Not
-now*. A queued round is written down **before** anything is offered, with the exact
-message it will be sent with, so a round that waits is a round that provably was
-never taken. A turn that finishes settles only the rounds that were already delivered
-to that session: the round that was just flushed belongs to the turn that follows, and
-an acknowledgement is not a note being resolved. A send that may have landed is never
-re-offered on this app's own.
-
-A queue is offered only on a **fresh** reading of the service, and only to a session
-that is positively free: running, waiting for an answer, and a pending list that could
-not be read are all reasons to wait, and a round whose session is not in the checkout
-any more waits rather than holding up the rounds behind it. One reading answers the
-whole queue, so several waiting reviews do not spend a deadline each. An ordinary send
-reads the activity again before it offers anything, and claims nothing until it knows:
-a busy session is a question for the person, and an unknown pending state is a
-refusal.
-
-**Following the work.** `app/src/follow.rs` moves a terminal's **row** when the
-work it is doing moves to another worktree. The process, its scrollback and its
-window stay exactly where they are: nothing here writes to a terminal, feeds a
-directory to a shell, or tells a program in front of the shell where to go. Two
-questions are followed separately — the shell's own directory, and the agent's work —
-and the setting says which of them (`off`, `cd`, `agent`, `both`). Both is the
-default: a row says where the work is, and the work is the directory the shell is
-sitting in or the place an agent is working, so a row left under the worktree a
-terminal was opened in says where it was opened rather than where it is. A move
-needs a destination that is a registered checkout: the deepest registered root wins, a nested
-Git checkout this app does not know about is never folded into its parent, and two
-roots that are one directory are ambiguous. Exactly one terminal may be showing the
-session, and a move the person made by hand is not undone by an observation that is
-older than it.
-
-The **effective target** is kept, not just the cursor: no new tool work is not a
-return to the session's starting directory. A session's own directory is its origin,
-the baseline is the moment following was enabled, and work finished before that is
-not a relocation. One pass runs at a time, and a result that arrives after the facts
-it was computed from have changed is dropped rather than applied.
-
-**Removing a worktree.** The service is asked before anything is archived or
-deleted, because a session that was started outside this app has no terminal of this
-app's to look at. The read is fresh: a row that said "idle" a minute ago is not what
-the service says now, and the panel's own state is only a fallback. Three answers
-come out of it — nothing is working there, something is, or **nobody could say** — and
-the third one is a refusal, because an answer that could not be read is not an idle
-session. A service that is not running at all is not evidence of anything, so it only
-refuses when this app had already seen it working; that evidence survives a poll that
-could not be read, and only a positively idle session erases it. The removal is
-**reserved before** the network is waited on and **revalidated before** anything is
-archived or deleted, so a worktree that changed while the service was being asked is
-not removed on the strength of a stale answer.
-The Pi guard stays: the operating system's answer about Pi's processes is a separate
-claim, and neither one replaces the other.
+**Following the shell.** Only an idle shell's directory can move its row between registered worktrees. The process, scrollback and window stay where they are. Ambiguous roots and unknown nested repositories never cause a move. An older observation cannot override a manual move. The setting offers Off or Shell directory. Worktree protection still checks terminal activity and Pi.
 
 ## Creating a worktree
 
@@ -1306,23 +1160,15 @@ controls the blur radius.
 terminal retains its font, cursor, scrollback and grid. Cancel leaves the
 window and file alone.
 
-The Settings action in the title bar opens this panel, and the review storage,
-**Clear cached exports** and **Forget delivered reviews** moved into its
-Review notes section: they are one surface now, which is what `docs/product.md`'s
-**Settings → Forget delivered reviews…** had been claiming.
-
-**Review notes has one preference and two maintenance actions.**
+**Review notes** contains the export location and Clear cached exports.
 The export folder appears below its setting, with the complete path on hover.
 If the folder cannot be resolved, the warning wraps instead of truncating
-the error. The two maintenance buttons share a right-aligned row below the
-setting. A disabled action explains why on hover. Keyboard shortcuts includes
+the error. The right-aligned button explains why it is disabled. Keyboard shortcuts includes
 the keys for commenting on selected lines and moving either range endpoint.
 
 **Clearing the cache needs a checkout, not a diff open.** The default location
 is one folder, `~/.muster/tmp/reviews`, that every checkout writes to, so which
-diff is open is not what the action acts on. It used to be disabled in exactly
-the state the panel is opened in — the A08 failure the forget route had — and
-the confirmation says so, because clearing is now reachable from anywhere.
+diff is open is not what the action acts on. Clearing requires confirmation.
 
 ## The tooltip
 

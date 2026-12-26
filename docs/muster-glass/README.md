@@ -35,7 +35,7 @@ Optimize the everyday loop: watch Pi in one worktree, edit in Neovim in another,
 - If an image and a rule disagree, follow the rule. If a target conflicts with a current contract, use the [decision register](12-decisions.md). Keep the existing behavior until the change is approved. No screenshot grants permission to remove a control, change a shortcut, bypass a prompt or change a stored shape.
 - “Glass” means a dark, system-blurred surface with independently adjustable terminal, editor and diff backgrounds. It does not promise Apple's Liquid Glass framework. “Graphite” is the complete solid treatment, including on Macs with transparency reduced. Neither requires changing what a terminal program draws.
 - “Focus” names the existing panels-hidden arrangement, not a second layout model. “Sessions” searches live terminals, not Pi conversation history. “Review” means pending Muster annotations, not a Pi API integration.
-- Out of scope: a new editor, Neovim plugins or RPC, a replacement VT parser, text scraping, agent orchestration, direct send to Pi, background polling, automatic Git changes, a new persistence architecture, Windows redesign and packaging changes. Keep existing OpenCode support.
+- Out of scope: a new editor, Neovim plugins or RPC, a replacement VT parser, text scraping, agent orchestration, direct send to Pi, background polling, automatic Git changes, a new persistence architecture, Windows redesign and packaging changes.
 
 ## Expected end state
 
