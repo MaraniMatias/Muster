@@ -2185,11 +2185,8 @@ impl TerminalWindow {
         cx.notify();
     }
 
-    /// The two keys a draft answers, and nothing else.
-    ///
-    /// `⌘S` saves it and Escape throws it away, both only while there is a draft:
-    /// a document nobody has edited keeps the Escape that closes the pane and the
-    /// key that nobody asked for.
+    /// Save belongs to the document. Only plain Escape in its editor can
+    /// discard edits; the workspace also receives keys from the sidebar.
     pub(crate) fn document_edit_key(
         &mut self,
         key: &gpui_kit::Keystroke,
@@ -2218,11 +2215,22 @@ impl TerminalWindow {
         } else {
             key.modifiers.control && !key.modifiers.platform
         };
-        if app_modifier && !key.modifiers.alt && key.key.eq_ignore_ascii_case("s") {
+        if app_modifier
+            && !key.modifiers.alt
+            && !key.modifiers.shift
+            && key.key.eq_ignore_ascii_case("s")
+        {
             self.save_document(window, cx);
             return true;
         }
-        if key.key == "escape" {
+        if key.key == "escape"
+            && key.modifiers == gpui_kit::Modifiers::default()
+            && self
+                .document_pane
+                .document_view
+                .as_ref()
+                .is_some_and(|view| view.state.read(cx).focus_handle(cx).is_focused(window))
+        {
             self.cancel_document(window, cx);
             return true;
         }

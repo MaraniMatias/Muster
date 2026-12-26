@@ -5656,6 +5656,167 @@ async fn edit_test_buffer(
 }
 
 #[gpui_kit::test]
+async fn only_the_focused_editor_can_discard_with_plain_escape(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    let path = fixture.root.join("focus.rs");
+    std::fs::write(&path, "base").unwrap();
+    edit_test_buffer(&fixture, &fixture.checkout, "focus.rs", " draft", cx).await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-shift-escape"
+            } else {
+                "ctrl-shift-escape"
+            },
+            cx,
+        );
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-shift-s"
+            } else {
+                "ctrl-shift-s"
+            },
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(editor_text(&fixture, cx), "base draft");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "base");
+        assert!(fixture
+            .view
+            .read(cx)
+            .document_pane
+            .document_view
+            .as_ref()
+            .unwrap()
+            .is_dirty());
+        window.blur(cx);
+        window.focus_next(cx);
+        window.render_frame(cx);
+        let row = "select-item-focus.rs (edited)";
+        for _ in 0..40 {
+            if window.find(row).focused() == Some(true) {
+                break;
+            }
+            window.press("tab", cx);
+        }
+        assert_eq!(window.find(row).focused(), Some(true));
+        assert_eq!(
+            window.find(row).label(),
+            Some("unsaved edits in main: focus.rs (edited)")
+        );
+        assert_eq!(
+            window.find("close-view-focus.rs").label(),
+            Some("Close focus.rs")
+        );
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        assert_eq!(editor_text(&fixture, cx), "base draft");
+        click_editor(&fixture, window, cx);
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-shift-p"
+            } else {
+                "ctrl-shift-p"
+            },
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.has_active_dialog(cx));
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!window.has_active_dialog(cx));
+        let editor = &fixture
+            .view
+            .read(cx)
+            .document_pane
+            .document_view
+            .as_ref()
+            .unwrap()
+            .state;
+        assert!(editor.read(cx).focus_handle(cx).is_focused(window));
+        assert_eq!(editor_text(&fixture, cx), "base draft");
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, _, cx| {
+        assert_eq!(editor_text(&fixture, cx), "base");
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn a_hidden_or_collapsed_note_does_not_block_commands(cx: &mut TestAppContext) {
+    let fixture = open_lane(cx, "one\ntwo\nthree\n", false).await;
+    let command = if cfg!(target_os = "macos") {
+        "cmd-shift-p"
+    } else {
+        "ctrl-shift-p"
+    };
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.click(("review-new", 2usize), cx);
+        window.render_frame(cx);
+        window.input("Keep me", cx);
+        window.press(command, cx);
+        assert!(!window.has_active_dialog(cx));
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.find("resume-review-note").visible());
+        window.press(command, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.has_active_dialog(cx));
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        let app = fixture.view.read(cx);
+        assert!(app
+            .diff_pane
+            .diff_view
+            .as_ref()
+            .unwrap()
+            .state
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window));
+        window.press("alt-enter", cx);
+        window.render_frame(cx);
+        window.click("close-diff", cx);
+        window.render_frame(cx);
+        let draft = fixture.view.read(cx).review.composer.as_ref().unwrap();
+        assert!(!draft.collapsed);
+        assert_eq!(draft.input.read(cx).value().as_str(), "Keep me");
+        fixture
+            .view
+            .update(cx, |app, cx| assert!(app.commands_available(window, cx)));
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
 async fn quit_counts_all_worktrees_cancel_preserves_and_save_all_validates_each_path(
     cx: &mut TestAppContext,
 ) {

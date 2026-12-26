@@ -131,7 +131,10 @@ and accessible name. In the Files tab, the search button opens Find files
 directly when the current checkout is eligible. At side widths of 260 px or
 more the action shows its label; in narrower and stacked layouts it uses a
 named magnifier to keep room for files. Both buttons respect the
-same modal and editing exclusions as command shortcuts.
+same modal and editing exclusions as command shortcuts. A folded review
+draft or one retained outside the current diff does not block commands.
+Focus terminal is available only when the shell is visible. Closing the
+palette with Escape returns focus to the previous editor or diff.
 
 Find files uses 26 px rows with the file icon, basename, parent directory
 and an available Git marker. Search and confirmation use the full path,
@@ -617,7 +620,10 @@ A table reports displayed records and columns; truncated reads also say how
 many records exist. Hovering a preview row highlights it across columns.
 Diff rows keep their change colors instead.
 
-**Saving.** Cmd/Ctrl-S saves the current file. Ordinary navigation never
+**Saving.** Cmd/Ctrl-S saves the current file. Shift is not a save modifier.
+Plain Escape discards edits only with focus in the editor itself. Escape
+from the sidebar or a dialog does not discard the document, and the
+terminal focus shortcut cannot cancel edits. Ordinary navigation never
 writes or discards an edit. Each draft belongs to a checkout and relative
 path. Reopening restores its editor rather than reading over it. An
 in-flight save or format holds navigation until it finishes. Newer edits

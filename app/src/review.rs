@@ -233,7 +233,7 @@ impl ReviewComposer {
             .is_some_and(|source| source.current(app) && source.has_range(self.span()))
     }
 
-    fn in_open_diff(&self, app: &TerminalWindow) -> bool {
+    pub(crate) fn in_open_diff(&self, app: &TerminalWindow) -> bool {
         app.navigation.active_checkout.as_ref() == Some(&self.checkout_id)
             && app
                 .diff_pane

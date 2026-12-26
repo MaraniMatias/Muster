@@ -692,6 +692,12 @@ On macOS arm64, Rust 1.100.1, the mounted test reproduced a race on `aba6119`: a
 
 A second test moves a file before a three-file batch. The first successful write stays on disk, the missing file is not recreated, and later drafts survive. After restoring the original file, Save writes its draft without changing the other editor. These are isolated filesystem and headless UI checks, not native acceptance.
 
+### Keyboard and focus follow-up
+
+Mounted tests reproduced three failures on `d56bbd3`: the terminal focus shortcut could discard a dirty editor or focus a hidden shell, and a retained review draft could block Commands outside the composer. Only unmodified Escape in the focused editor now discards edits. The terminal shortcut and palette use the same visibility rule. Folded drafts and drafts outside the current diff no longer block Commands.
+
+Headless checks on macOS arm64 cover keyboard traversal to an edited row, accessible labels for the row and close action, the save modifiers, Escape and focus restoration in a document and diff, and resuming the same note. VoiceOver, physical keyboard traversal and system shortcut conflicts still need the native macOS pass before Linux.
+
 ## Technical debt and order of work
 
 | Priority | Evidence | Next change and regression check |

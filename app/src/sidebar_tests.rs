@@ -930,6 +930,50 @@ async fn a_file_on_screen_is_a_row_and_the_terminal_is_not(cx: &mut TestAppConte
     dispose(&fixture, cx);
 }
 
+#[gpui_kit::test]
+async fn focus_terminal_shortcut_does_not_focus_a_hidden_shell(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    std::fs::write(fixture.directory.path().join("active.txt"), "base").unwrap();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            let (repo, checkout) = app.document_source(&fixture.checkout).unwrap();
+            app.request_document(repo, checkout, "active.txt".into(), window, cx);
+        });
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture.view.read(cx).document_pane.open_document.is_some()
+    })
+    .await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let app = fixture.view.read(cx);
+        let editor = app
+            .document_pane
+            .document_view
+            .as_ref()
+            .unwrap()
+            .state
+            .read(cx)
+            .focus_handle(cx);
+        let terminal = app.terminal().unwrap().read(cx).focus_handle(cx);
+        assert!(editor.is_focused(window));
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-shift-escape"
+            } else {
+                "ctrl-shift-escape"
+            },
+            cx,
+        );
+        assert!(!terminal.is_focused(window));
+        assert!(editor.is_focused(window));
+    })
+    .unwrap();
+    dispose(&fixture, cx);
+}
+
 /// Opening different files keeps independent slots; selecting one must not reorder them.
 #[gpui_kit::test]
 async fn reading_through_files_preserves_their_opening_order(cx: &mut TestAppContext) {

@@ -3911,7 +3911,11 @@ impl TerminalWindow {
             && !self.document_pane.document_grammar_open
             && self.interaction.open_crumb.is_none()
             && self.interaction.open_repo_menu.is_none()
-            && self.review.composer.is_none()
+            && !self
+                .review
+                .composer
+                .as_ref()
+                .is_some_and(|draft| !draft.collapsed && draft.in_open_diff(self))
             && self.review.delete_confirmation.is_none()
             && !self.review.clear_confirmation
             && !window.has_active_dialog(cx)
@@ -3962,9 +3966,6 @@ impl TerminalWindow {
             cx.notify();
             return;
         }
-        // After the two Escapes above, because both of them are about something
-        // that is in front of the document: a drag in progress and a dialog are
-        // the person's Escape, and a draft is only what is left over.
         if self.document_edit_key(&event.keystroke, window, cx) {
             cx.stop_propagation();
             cx.notify();
@@ -3987,15 +3988,14 @@ impl TerminalWindow {
             return;
         }
         if shortcut == Shortcut::FocusTerminal {
-            let overlay_open = self.interaction.editing.is_some()
-                || self.dialogs.worktree.is_some()
-                || self.dialogs.worktree_removal.is_some()
-                || self.document_pane.document_grammar_open
-                || self.dialogs.command_palette.is_some();
-            let terminal_focused = self
-                .terminal()
-                .is_some_and(|terminal| terminal.read(cx).focus_handle(cx).is_focused(window));
-            if !overlay_open && !terminal_focused && self.terminal().is_some() {
+            if self.commands_available(window, cx)
+                && crate::command_palette::PaletteAction::FocusTerminal
+                    .target(self)
+                    .is_some()
+                && self
+                    .terminal()
+                    .is_some_and(|terminal| !terminal.read(cx).focus_handle(cx).is_focused(window))
+            {
                 self.focus_terminal(window, cx);
                 cx.stop_propagation();
                 cx.notify();
