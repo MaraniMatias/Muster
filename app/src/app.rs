@@ -2492,10 +2492,18 @@ impl TerminalWindow {
                 app.interaction.closing_sessions.remove(&id);
                 match result {
                     Ok(()) => {
+                        // The user can change focus while the worker closes the PTY.
+                        // Only transfer it if this shell still owns the keyboard.
+                        let transfer_focus = app.navigation.active_session.as_ref() == Some(&id)
+                            && app.terminal().is_some_and(|view| {
+                                view.read(cx).focus_handle(cx).is_focused(window)
+                            });
                         app.terminals_state.terminals.remove(&id);
                         app.navigation.remove_session(&id);
                         app.persist();
-                        app.focus_terminal(window, cx);
+                        if transfer_focus {
+                            app.focus_terminal(window, cx);
+                        }
                     }
                     Err(error) => app.push_error(error, cx),
                 }

@@ -6128,6 +6128,161 @@ fn command_palette_opens_all_changes_and_blocks_shortcuts_while_searching(cx: &m
     });
 }
 
+/// End the fixture's foreground cat with EOF, allowing the shell to exit
+/// naturally. Run the same cleanup tick as the live workspace, twice.
+async fn exit_shell(fixture: &Fixture, id: &str, cx: &mut TestAppContext) {
+    let session = fixture.view.read_with(cx, |app, _| {
+        app.terminals_state.terminals[id].shell.session.clone()
+    });
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, _| {
+        session.status().foreground.running
+    })
+    .await;
+    session.send_text("\x04").unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, _| {
+        matches!(session.status().shell, ShellState::Exited { .. })
+    })
+    .await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            app.close_exited_terminals(window, cx);
+            app.close_exited_terminals(window, cx);
+        });
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        !fixture
+            .view
+            .read(cx)
+            .terminals_state
+            .terminals
+            .contains_key(id)
+    })
+    .await;
+    assert!(fixture.backend.status(id).is_err());
+    fixture.view.read_with(cx, |app, _| {
+        assert!(!app.interaction.closing_sessions.contains(id));
+        assert!(app.navigation.session(id).is_none());
+    });
+}
+
+#[gpui_kit::test]
+async fn exiting_a_retained_shell_keeps_typing_in_the_editor(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    let file = fixture.directory.path().join("typing.txt");
+    std::fs::write(&file, "").unwrap();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            let (repo, checkout) = app.document_source(&fixture.checkout).unwrap();
+            app.request_document(repo, checkout, "typing.txt".into(), window, cx);
+        });
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture.view.read(cx).document_pane.open_document.is_some()
+    })
+    .await;
+    let editor = cx
+        .update_window(fixture.handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let state = fixture
+                .view
+                .read(cx)
+                .document_pane
+                .document_view
+                .as_ref()
+                .unwrap()
+                .state
+                .clone();
+            assert!(state.read(cx).focus_handle(cx).is_focused(window));
+            window.input("before", cx);
+            state
+        })
+        .unwrap();
+    exit_shell(&fixture, &fixture.sessions[1], cx).await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        let app = fixture.view.read(cx);
+        assert_eq!(
+            app.navigation.active_session.as_ref(),
+            Some(&fixture.sessions[0])
+        );
+        assert!(editor.read(cx).focus_handle(cx).is_focused(window));
+        window.input(" after", cx);
+        assert_eq!(editor.read(cx).text().to_string(), "before after");
+    })
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "");
+    dispose(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn background_exit_keeps_the_picker_focused(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.click("titlebar-commands", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let focus = cx
+        .update_window(fixture.handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.focused(cx).unwrap()
+        })
+        .unwrap();
+    exit_shell(&fixture, &fixture.sessions[0], cx).await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(focus.is_focused(window));
+        window.input("toggle panels", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let before = fixture
+        .view
+        .read_with(cx, |app, _| app.all_panels_visible());
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_ne!(
+        fixture
+            .view
+            .read_with(cx, |app, _| app.all_panels_visible()),
+        before
+    );
+    dispose(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn visible_shell_exit_routes_input_to_the_remaining_pty(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    exit_shell(&fixture, &fixture.sessions[1], cx).await;
+    let sibling = cx
+        .update_window(fixture.handle, |_, window, cx| {
+            window.render_frame(cx);
+            let app = fixture.view.read(cx);
+            let terminal = &app.terminals_state.terminals[&fixture.sessions[0]];
+            assert!(terminal.view.read(cx).focus_handle(cx).is_focused(window));
+            let sibling = terminal.shell.session.clone();
+            window.press("z", cx);
+            sibling
+        })
+        .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, _| {
+        sibling
+            .snapshot()
+            .rows
+            .iter()
+            .any(|row| row.cells.iter().any(|cell| cell.c == 'z'))
+    })
+    .await;
+    dispose(&fixture, cx);
+}
+
 #[gpui_kit::test]
 async fn closing_a_busy_terminal_requires_consent_and_keeps_its_sibling(cx: &mut TestAppContext) {
     let fixture = open(cx);

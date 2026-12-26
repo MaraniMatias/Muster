@@ -164,6 +164,12 @@ is checked again after an in-flight save or format. If it has closed,
 the editor and its edits stay in place. A successful session switch keeps
 the editor's unsaved changes in memory.
 
+When a shell exits, Muster removes its session. Only a terminal that
+still owns keyboard focus when cleanup finishes passes focus to the
+remaining terminal. Closing a background session leaves typing in the
+editor or command palette. A new terminal starts a new shell; it does
+not reconnect to an exited process.
+
 ## Where the Files panel sits
 
 With no usable checkout there is no inspector slot, regardless of the saved

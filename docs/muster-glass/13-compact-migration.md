@@ -223,8 +223,8 @@ same data. P05 keeps the existing close button and uses the title
   These measurements share a test PTY and exclude startup and GPU work.
   Visible row rendering is bounded, but the search still examines the
   full list. No speedup or native frame-rate claim.
-- Pending: interactive testing with real Pi and Neovim on this build,
-  VoiceOver, and status changes while the picker is already open.
+- Pending: interactive testing with real Pi and Neovim on this build
+  and status changes while the picker is already open.
 
 ## P06 · Files, search and Git changes
 
@@ -415,7 +415,7 @@ informational advisories for 911 queried versions. No new dependency.
 | Area | Verified locally | Still to verify |
 | --- | --- | --- |
 | A00/A02 | A new Dev process restored the selected checkout, stacked divider and maximized geometry while Standard remained locked. Invalid window geometry now reports its path without overwriting the bad file. | Window placement after a real quit and relaunch, cold launch and mixed-monitor transitions. |
-| A03/A04/A12 | Late accessibility activation exposed the terminal and Unicode text; the same PTY, grid and first key survived simulated scale 1 → 2 → 1. Output produced while hidden reached the accessibility tree after restoration. | Fullscreen, sleep/wake, native keyboard, IME and VoiceOver. |
+| A03/A04/A12 | Late accessibility activation exposed the terminal and Unicode text; the same PTY, grid and first key survived simulated scale 1 → 2 → 1. Output produced while hidden reached the accessibility tree after restoration. | Fullscreen, sleep/wake, native keyboard and IME. |
 | A10/A12 | Published control names, visible panels, selected segment and expanded state were checked. Settings file errors survive keyboard editing and Reset until Apply retries. | Native keyboard traversal, OS accessibility changes and screen-reader announcements. |
 | A11 | The Metal regression suite passed with automatic disposal of temporary captures. The local bundle's strict signature check passed; its executable UUID matches the release binary. | No native bundle launch, notification delivery, idle CPU/RSS or long interactive soak in this pass. |
 
@@ -641,7 +641,7 @@ and Glass on white, black and blue. Not every scene has every variant.
   in this run (P07c: 2.287 ms); this is a headless fixture, not frame latency.
 
 **Pending on macOS.** Use the [isolated Dev profile](00-isolation.md). Check
-the system folder picker, real window controls and menus, VoiceOver and
+the system folder picker, real window controls and menus,
 keyboard focus, Reduce Transparency, mixed-scale displays, panel resizing,
 fast trackpad scrolling, busy close, sleep/wake and relaunch. Check host
 permissions, notifications and external agent delivery separately. Fix
@@ -663,7 +663,7 @@ A complete single hunk already covers both snapshots. Skipping construction of a
 
 The [row](../../app/src/sidebar.rs) reserves its own close slot instead of creating a second layout container. Close glyphs use the same frame-local clipping as labels. The buttons themselves remain mounted; accessibility traversal keeps real descendants. The [long-checkout test](../../app/src/sidebar_tests.rs) checks the 20 px target, non-overlapping label, offscreen control and first-frame jump.
 
-On the same headless Release fixture, expanded redraw fell from **19.196 to 17.837 ms** (7.1%). The folded control went from **2.625 to 2.686 ms** (+0.061 ms); folded groups do not construct session rows. These are medians of six 40-frame means per build, alternating ABBA three times, A = `b077672`, B = this change. This does not establish a native frame rate. Check hover, keyboard traversal, VoiceOver and dragging on macOS before P12.
+On the same headless Release fixture, expanded redraw fell from **19.196 to 17.837 ms** (7.1%). The folded control went from **2.625 to 2.686 ms** (+0.061 ms); folded groups do not construct session rows. These are medians of six 40-frame means per build, alternating ABBA three times, A = `b077672`, B = this change. This does not establish a native frame rate. Check hover, keyboard traversal and dragging on macOS before P12.
 
 ### Files and session picker follow-up
 
@@ -696,13 +696,19 @@ A second test moves a file before a three-file batch. The first successful write
 
 Mounted tests reproduced three failures on `d56bbd3`: the terminal focus shortcut could discard a dirty editor or focus a hidden shell, and a retained review draft could block Commands outside the composer. Only unmodified Escape in the focused editor now discards edits. The terminal shortcut and palette use the same visibility rule. Folded drafts and drafts outside the current diff no longer block Commands.
 
-Headless checks on macOS arm64 cover keyboard traversal to an edited row, accessible labels for the row and close action, the save modifiers, Escape and focus restoration in a document and diff, and resuming the same note. VoiceOver, physical keyboard traversal and system shortcut conflicts still need the native macOS pass before Linux.
+Headless checks on macOS arm64 cover keyboard traversal to an edited row, accessible labels for the row and close action, the save modifiers, Escape and focus restoration in a document and diff, and resuming the same note. Physical keyboard traversal and system shortcut conflicts still need the native macOS pass before Linux.
 
 ### Workspace restoration follow-up
 
 On macOS arm64, Rust 1.100.1, a regression test on `d667a5c` reproduced an empty selection when Git recognized an archived launch directory but the saved checkout was unavailable. Home now takes over if neither selection succeeds. A valid persisted worktree still wins. No stored shape changed.
 
 Temporary-profile tests cover the last queued write at shutdown, panel sizes and layout, root order, a missing directory, an archived launch and a real linked worktree. They run the startup loader without reviving shell processes. A native quit and relaunch with real display geometry remains part of the macOS checks before Linux.
+
+### Terminal exit follow-up
+
+On macOS arm64, Rust 1.100.1, mounted tests on `82f7a4a` reproduced keyboard focus moving from the editor and the command palette to a shell during asynchronous cleanup. Recheck focus ownership when cleanup completes. The visible shell still hands input to its sibling when it exits. Three serial passes of the five focused tests succeeded. Separate PTY checks cover subsequent sessions, foreground process groups, reaper retry and shutdown. These checks use isolated shells, not a sleep/wake cycle.
+
+Keep existing native accessibility behavior. No dedicated VoiceOver integration or acceptance step is planned.
 
 ## Technical debt and order of work
 
