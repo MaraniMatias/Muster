@@ -47,6 +47,9 @@ row heights, panel geometry or the terminal grid. Glass also exposes the
 blurred backdrop behind the terminal canvas, source editor and code diff.
 It never attenuates text, explicit terminal colors, selections or controls.
 Empty states, menus, rendered documents and tables keep solid backgrounds.
+Like the terminal, the source editor and patch viewer fill their panes without
+outer padding. Their toolbars use the same surface and opacity as the code,
+with 2 px of edge padding. Keep the native gutters and button hit areas.
 
 The 32 px title bar keeps Toggle panels immediately after the platform's
 leading inset. The DEV badge stays beside that control. A folder, branch
@@ -151,9 +154,9 @@ offers Escape, not an invalid switch. The leading number distinguishes
 duplicates and stays fixed during filtering. Confirmation uses stable IDs,
 not the number. Missing,
 archived or removing checkouts and exited sessions are excluded. The target
-is checked before and after the ordinary unsaved-document decision. If
-the target closes while the prompt is up, Discard leaves the editor and
-draft in place. A successful Save still writes to the original file.
+is checked again after an in-flight save or format. If it has closed,
+the editor and its edits stay in place. A successful session switch keeps
+the editor's unsaved changes in memory.
 
 ## Where the Files panel sits
 
@@ -321,42 +324,33 @@ line totals. The close action keeps its own slot.
 
 ## The unfinished work in the sidebar
 
-A file being edited and a diff holding notes become rows of the workdir they
-belong to — under its terminals, above **New terminal**. `TerminalWindow::items_in`
-is what draws them, and it is a **read of live state, not a list kept in step
-with it**: there is no stored collection of open items, and nothing to add,
-forget or reconcile.
+The first edit fixes the document in its current slot. A visible dot marks
+unsaved changes and the accessible name includes “edited”. Switching
+to another file, diff, terminal or worktree keeps the editor and original
+disk baseline in memory. Saving or undoing back to the baseline removes
+the dot without turning the document back into a preview.
 
-- A **document** is a row while it is a draft — the document on screen holding
-  something the file does not, which is exactly the state the Save button is
-  drawn for. Typing makes the row; saving, discarding, or undoing back to what
-  the file holds takes it away. A file that is merely open, or merely read, is
-  not unfinished work, so clicking through ten files adds no row of unfinished
-  work: what the pane is on is a row of its own, and it is the next section.
-- A **diff** is a row while it holds a note, one row per file the notes are on,
-  from `ReviewState::noted_paths`. A whole change set is not a row of its own:
-  its notes belong to the files they were written on, and each of those is a row
-  a person can click back into. Outdated notes do not count, by the same rule the
-  diff's own count uses, so the panel and the pane cannot disagree.
+Review notes form a separate group at the end, above New terminal.
+`ReviewState::noted_paths` groups included notes by file. The same
+include-outdated setting applies to counts and review output. A note row
+is a jump to a saved annotation, not a duplicate of the diff's return
+action. The inspector can also select a specific outdated note without
+including it in review output.
 
 A row has one accessible label, such as `code.rs (edited)` or
 `notes.txt (2 notes)`. The visible marker has its own space, so a long
-filename can shorten without hiding the state. The whole row is the item, so it has
-no close button: a draft is finished in the editor (Save or Cancel) and a note is
-deleted where it was written, because a quiet X that threw away unsaved edits or
-a written note would be a destructive action wearing a neutral control's clothes.
+filename can shorten without hiding the state. Edited documents have
+a separate close control. A note is deleted where it was written.
 
 Three rules the rows depend on, each pinned by a test in
 `app/src/sidebar_tests.rs`:
 
 - **One open thing, one selected row.** The item row wears the selection, and
   the terminal row and the workdir row give it up: the workdir row stands in for
-  "this is what the pane is showing" only when nothing inside it is. `shown_by`
-  holds that the pane only shows an item while its own checkout is active, so a
-  row under any other workdir is never the selected one.
-- **Leaving a draft asks about the draft.** `request_open_item` goes through
-  `request_document_transition`, so jumping from a file being edited to a review
-  raises Save / Discard / Cancel exactly as going to a terminal does.
+  "this is what the pane is showing" only when nothing inside it is.
+- **Navigation preserves edits.** The Files tree, Changes list and workdir
+  rows use the same navigation path. An edited file opens its own retained
+  editor, including from a different worktree.
 - **A row is drawn only under a workdir the panel still shows.** Notes outlive
   the worktree row they belong to, so an archived or removed workdir takes its
   rows with it by simply not being drawn, and restoring it brings back the ones
@@ -464,43 +458,35 @@ The rules it depends on, each pinned by a test:
 
 ## The view the pane is on
 
-The centre pane shows a terminal, a file, or a change. A file is a **preview**
-and a change is a **diff**, and the sidebar says which one is on screen: one
-row under the workdir, below its terminals, that names it.
+The centre pane shows one terminal, preview or diff. Within each workdir,
+the sidebar and item breadcrumb interleave them in opening order. A terminal
+reserves its position when requested, not when the shell responds. Manual
+terminal reordering is still available. Selecting a view never reorders it.
+Open file from a diff keeps both destinations. The same path in another
+worktree is independent. All changes has a separate slot and retains its
+comparison picker.
 
-It is **one row, not one per file**. The pane shows one thing at a time, so
-clicking through ten files leaves one row that follows the file on screen. The
-row says the kind (`Preview`, `Diff`), wears the file's own icon, and names the
-file's path beside it.
+Each workdir has one temporary Files row and one temporary Changes row.
+A single click reuses that kind's italic row in place. Reading, scrolling,
+selecting and copying leave it temporary. Double-clicking the entry in the
+inspector or sidebar, or using Cmd/Ctrl-click, keeps it open. Editing a
+document or starting a note keeps the corresponding row even after undo,
+discard or cancel. Terminals and All changes never use a temporary slot.
+An existing kept destination is selected without consuming a preview.
+A row's × closes only that view. Closing an edited file asks about that
+file even in the background. Switching to a terminal keeps the rows.
+Returning to an editor or retained patch restores scroll and selection.
+An explicit note jump instead reveals the saved range after loading the
+patch. Grouped paths
+prefer the marked note if present. The inspector addresses notes by ID.
 
-It is a **pin**, and that is the one thing about it that is stored: a click on
-a terminal is a navigation and not a close, so the file that was open is still
-one click away and the row is the way back to it. The row's own close (`×`)
-forgets it, and closes the view too when the pane is showing it. The pin is
-window state, like the document itself, and is never written to disk.
-
-**One open thing, one selected row** now has three claimants — the terminal
-rows, the workdir row and this one — and the row that names what the pane is
-showing wears the selection while the others give it up. A terminal left marked
-while a file is being read says the pane is somewhere else, and that was the
-one thing in the panel that was plainly wrong.
-
-A row of unfinished work that names the same file is the pane's row already: a
-draft of the file being previewed, or notes on the file being diffed. Two rows
-for one file would say the same thing twice, so the view row is not drawn
-there, and the row that is drawn keeps the selection it always had.
-
-Four rules the row depends on, each pinned by a test in
-`app/src/sidebar_tests.rs`:
-
-- **A file on screen is a row and the terminal is not marked.**
-  `a_file_on_screen_is_a_row_and_the_terminal_is_not`.
-- **Reading through files leaves one row.**
-  `reading_through_files_leaves_one_row`.
-- **The row outlives the terminal that replaced it, and it is the way back.**
-  `the_view_row_outlives_the_terminal_that_replaced_it`.
-- **The row closes what it names.** `the_view_row_closes_what_it_names`, and
-  `a_change_set_is_a_diff_row` for the other kind.
+Views are local to the window. The app rereads files before reusing up to
+eight clean text editors. Unsaved buffers are separate from that cache
+and survive clean editor eviction. Pictures and discarded edits are not
+reused. Up to six inactive patch viewers share a 32 MiB source
+budget. After eviction or a patch revision change, a surviving source
+line can still anchor the viewport. A changed file does not inherit an
+old selection. See the [navigation checks](muster-glass/13-compact-migration.md#p07e-and-p07f--navigation-and-workdir-order).
 
 ## A delimited file read as a table
 
@@ -554,6 +540,18 @@ links, so the vendored copy carries a binding written against
 `tree-sitter-language`; `vendor/tree-sitter-csv-1.2.0/PATCHES.md` says so.
 
 ## The file tree
+
+Cmd-click and Ctrl-click on a file stay in Muster. Files opens the
+document; Changes opens the diff. They are separate workdir items even
+when the relative path is identical. Reopening either selects the existing
+item. A folder still toggles its tree branch.
+
+Right-click a file or folder for Copy relative path, Copy absolute path
+or Open externally. Copies use the path in the selected checkout, including
+the destination of a rename. They do not require the target to exist.
+Deleted changes disable external opening. For a live entry the existing
+checkout validation runs before the OS handles the path. Failures appear
+in the inspector. No editor preference is required.
 
 `app/src/inspector.rs` owns the Files tree: a scrolling box with a window of
 fixed-height rows built either side of the top and the rest of the tree accounted
@@ -621,11 +619,17 @@ A table reports displayed records and columns; truncated reads also say how
 many records exist. Hovering a preview row highlights it across columns.
 Diff rows keep their change colors instead.
 
-`app/src/document.rs` draws the file in place of the terminal, and it is an
-editor rather than a viewer: a typed character makes the document a draft, and a
-draft owns the pane's last row until it is saved or cancelled.
-
-Three rules it depends on, each pinned by a test:
+**Saving.** Cmd/Ctrl-S saves the current file. Ordinary navigation never
+writes or discards an edit. Each draft belongs to a checkout and relative
+path. Reopening restores its editor rather than reading over it. An
+in-flight save or format holds navigation until it finishes. Newer edits
+remain in memory. Closing an edited file offers Cancel, Save and Discard.
+Closing the window or quitting lists all pending paths, including those
+in other worktrees. Multiple files offer Cancel, Save all and Discard all.
+Writes are sequential, not transactional: on a failure the app stays
+open with unsaved work intact. Earlier successful writes remain on disk.
+The window does not persist drafts across a crash. A close or failed
+write is not permission to overwrite a changed disk file.
 
 - A **save compares before replacing**. `core::files::write_preview` compares
   against the text the document was opened with and rechecks target identity and
@@ -827,6 +831,11 @@ list: two elements with one id are one ambiguous target. **A namespace, not a
 suffix**: a suffix is a name a file can have, so the copy of `a.rs` and the
 row of `a.rs-pinned` would be one id.
 
+The individual diff title and both versions of each file header offer
+the path menu. Their copy buttons copy a checkout-relative path without
+opening or folding the file. The document header still copies an absolute
+path. All changes has no single path of its own.
+
 The pinned copy is drawn over the rows, and the pointer over it is over the
 copy: the wheel there scrolls the patch, and the row is the file's collapse
 control, as the row in the list is. The next file's header is on its way up to
@@ -843,6 +852,18 @@ reader's place inside it — is put back, so the diff does not go back to its
 first row and does not jump a row's height either. A patch that arrives under
 the reader does not scroll to the reviewer's selection either: the selection is
 the reader's own, and it stays where it is.
+
+**Context between changes.** An omitted block has arrows to reveal up to
+20 lines from either available end. Click the count to open the whole gap.
+Show all unchanged lines and Collapse unchanged lines in the toolbar affect
+loaded files without opening closed files. Source still opens the file.
+The viewer anchors reflow to the visible source row when it remains visible.
+
+Context comes from the two captured sides of the selected comparison. If
+the snapshots are absent, inconsistent or over the patch limits, keep the
+original Git view. Revealed lines can be read, selected and copied. Only
+lines from the original Git hunks have comment handles, and revealing
+context never extends a review anchor across a hunk boundary.
 
 **The reader's place is a file's own name and the source line it shows**, and
 not the place of either in the list: the place of a file in the list is not the
@@ -889,20 +910,33 @@ During a drag the toolbar previews the side and inclusive range or flags
 an invalid target without inserting a card. Release on a valid source row
 to open one focused composer below the last line. A release on a pinned
 header, gap, card or outside the patch cancels. Holding near an edge
-scrolls through valid source rows. Escape cancels a gesture first, then
-the draft.
+scrolls through valid source rows. Escape cancels an active drag before
+it affects the editor. With the editor focused, Escape closes a blank new
+note or an unchanged edit. If the text or range has changed, Escape or
+Collapse folds the editor into a row showing the range and the first
+nonblank line. Focus returns to the diff.
+
+Click Resume or press Option+Return (Alt+Enter) with the matching diff
+focused to restore the same input, caret and range. While folded, a draft
+cannot be resized, replaced by another note or filled with a suggestion.
+Cancel in the open editor discards the draft. Switching files or closing
+the diff keeps the single draft in window memory; closing the window
+does not persist it. Only saved notes contribute to review output.
 
 A drag that begins in code selects text, even across the comment column.
 The toolkit owns source and line selection, including Copy and Select All.
 The comment highlight is a decoration, never the clipboard selection.
 With the diff focused, use Shift+Up/Down to select lines and Option+Return
-(Alt+Enter) to explicitly start a comment.
+(Alt+Enter) to start a comment when no draft is folded.
 
 The editor starts at three lines, grows to six and caps its width at 680 px.
 Editing replaces the saved card in the diff until Save or Cancel. Review output
-still uses the saved version. Drag the endpoints in the + column or open the
-range label to adjust First line and Last line. Escape closes the range
-popover before it can cancel the draft. In the field, Ctrl+Alt+Up/Down moves the start;
+still uses the saved version. Click + to adjust the nearer endpoint (the
+first on a tie), or drag either handle. The range popover shows both line
+numbers. Its arrows, keyboard steps and handle drags cannot swap sides or
+cross the other endpoint. An explicit + click on a removed line above
+an addition can still select the removed block. Escape closes the range
+popover before it affects the draft. In the field, Ctrl+Alt+Up/Down moves the start;
 add Shift to move the end. Plain Return inserts a newline. The platform
 modifier+Return saves before the field can insert a newline.
 
@@ -966,11 +1000,21 @@ cancel, edit or settle its queued or uncertain delivery. A completion invalidate
 an in-flight restore and starts a fresh read; an old callback cannot restore notes
 or clear the new read's loading state.
 
-**Suggest changes is a helper for writing the comment.** The diff header's
-button and the inline Suggestion button fill an empty editor from the note's line
-range. Existing text is never overwritten, and the usual comment export is
-unchanged. This range highlight is not mouse text selection or clipboard
-copying; those interactions are separate work.
+**Comment or suggested replacement.** A comment asks for a change in
+prose. Suggest code in an empty comment, or Suggest changes in the header,
+starts a replacement using the anchored lines, not a clipboard selection.
+The code follows a range adjustment only while it still matches the
+captured excerpt. Use comment clears the unchanged seed but keeps edited
+text. Empty or unchanged replacements cannot be saved. Saving adds the
+proposal to the review. It neither edits the file nor sends a message.
+
+Copy, Markdown export and the OpenCode prompt use the same rendering.
+A comment is a quote. A suggestion includes the original excerpt and
+a separate `suggestion` fence labelled with the side and line range.
+Replacement whitespace is preserved. The two kinds have distinct delivery
+identities even with identical text. In saved rounds, `content` is a
+string for comments or an object with a required `replacement` string
+for suggestions. Older builds cannot open rounds containing suggestions.
 
 ## Terminal images
 

@@ -6,11 +6,78 @@
 
 ## Current work and queued requests
 
-- **[P07d · Inline note editor](14-diff-ux.md#p07d--inline-note-editor)** P07d.1 approved; P07d.2 and P07d.3 implemented locally. Next: agree on discard and resume rules before P07d.4. Escape still cancels a draft. Native macOS acceptance remains open.
-- **[P11b · Cross-screen review](#p11b--cross-screen-review)** implemented and compared. [Workspace](evidence/p11b-workspace.jpg) · [Dialogs](evidence/p11b-dialogs.jpg). After P07d, finish isolated macOS validation and address findings before P12.
+- **[P07f.2 · Multiple unsaved files](#p07e-and-p07f--navigation-and-workdir-order)** implemented locally after the preview pass. Native confirmation pending on the Drafts build. P07k, P07l and macOS sign-off remain ahead of Linux.
+- **[P07i · Range controls](14-diff-ux.md#p07i--range-controls)** implemented locally. Mouse and trackpad validation is still open.
+- **[P07g · Expand context](#p07g--expand-context)**, **[P07h · File actions](#p07h--file-actions)** and **[P07j · Review suggestions](#p07j--review-suggestions)** implemented locally. Next: P07k (review menu), then P07l (Glass overlays). Linux stays last.
+- **[P07d · Inline note editor](14-diff-ux.md#p07d--inline-note-editor)** implemented locally, including collapsible drafts. Manual follow-up on P07i and P07j is still open.
+- **[P11b · Cross-screen review](#p11b--cross-screen-review)** implemented and compared. [Workspace](evidence/p11b-workspace.jpg) · [Dialogs](evidence/p11b-dialogs.jpg). Complete the remaining native macOS checks after the feedback pass.
 - **[P07c · Diff polish and performance](#p07c--diff-polish-and-performance)** implemented and [visually compared](evidence/p07c-diff-polish.jpg) after [P07b](14-diff-ux.md).
 - **P11 · Terminal lifecycle:** automated pass complete. See [results and remaining manual checks](#terminal-lifecycle-and-recovery).
 - **Last · P12:** Linux desktop checks wait until all UI/UX work and native macOS validation are complete. Distribution is a separate decision.
+
+**Compact work surfaces · Local follow-up.** Removed the editor's outer inset and matched source and patch toolbars to their pane backgrounds with 2 px edge padding. At 900 and 1440 px, headless bounds and pixel checks cover Graphite and Glass. Compare the terminal, Files and Changes in the Compact DEV build before native sign-off.
+
+## P07e and P07f · Navigation and workdir order
+
+**P07e · Return to the same place.** A normal return restores the viewport and selection of an unchanged patch. A deliberate jump to a note waits for the relevant patch, then reveals its old/new anchor once. Missing anchors fall back to the file. An open draft retains its editor and caret; a folded draft stays folded. The editor rereads the file before reusing a clean view. Save, Discard and Cancel gate closing an edited file, not switching views. See [diff](../../app/src/diff.rs), [document](../../app/src/document.rs) and [tests](../../app/src/inspector_tests.rs).
+
+**P07f · Open views in each workdir.** Keep terminals, source files, individual diffs and All changes in opening order. Open file no longer replaces a diff. Reselecting an existing destination does not duplicate or move it. Closing a background row leaves the current view alone. The item breadcrumb follows the same order; included notes remain grouped by path last. The comparison picker keeps its separate job. See [navigation](../../app/src/navigation.rs), [sidebar](../../app/src/sidebar.rs) and [breadcrumb](../../app/src/titlebar.rs).
+
+**P07f follow-up · Temporary rows.** A single click reuses one italic row per kind and workdir. Double-click in the inspector or sidebar, Cmd/Ctrl-click, the first text edit or starting a diff note keeps that destination open. Merely reading, selecting, copying or scrolling does not. Mounted tests cover replacement, separate file/diff slots, promotion and unsaved-work decisions. Navigation tests check slot order and worktree isolation.
+
+**Manual check:** In Beacon → Files, alternate between route.txt and change.txt. Verify only the italic name changes. Double-click the sidebar row, then open src/stops.rs. Repeat in Changes and start a note. Confirm fixed rows survive, and switching worktrees does not replace them.
+
+**P07f.2 · Multiple unsaved files.** Edited documents stay in their slots with a dot. Switching to a terminal, worktree, another file or a diff does not prompt. Closing an edited row asks only about that document. Window close and Quit collect remaining drafts across worktrees. Save all checks each original baseline and stops at the first failure. No autosave or crash recovery. Tests cover same-named files in different worktrees, retaining edits beyond the clean cache, conflict refusal, cancel, discard and background close.
+
+**Manual check:** In Beacon, edit route.txt and change.txt. Visit a terminal, open the diff and return. Verify both markers, cursor and text. Close one background row and cancel. Save one file, check its dot clears, then edit again and quit. Check that the dialog lists both paths; cancel and confirm both drafts remain.
+
+**Bounds.** Window memory only. Dirty editors do not count against the eight clean editor slots. Six inactive diff viewers share a 32 MiB source budget. A cold clean editor opens fresh. For a changed or evicted patch, try its former top source line if available. Do not restore a line selection against a changed revision. Changing the comparison resets parked patches. No persistence changes.
+
+**Automated coverage.** On macOS arm64, Rust 1.100.1, local changes over `84c6a50`: mounted return from diff to source and back (pixel position, focus and selection), expanded All changes, background close, sidebar and breadcrumb navigation to a note on line 350 in another worktree. Navigation tests include out-of-order shell starts, duplicate opens, session removal and launch failure. These tests do not replace interactive acceptance.
+
+**Manual macOS recheck** (pending on a fresh isolated DEV build):
+
+1. Open Terminal A → a long diff → Terminal B → Open file from the same diff. Check the row order and confirm that repeated selection adds no duplicate. Close an inactive row and check the current view.
+2. Scroll to a distinctive line, select text, then switch via the sidebar and breadcrumb. Repeat with another file, another worktree, All changes (folded and expanded files), mouse and trackpad.
+3. Save a note far below the top, visit a terminal, then click the grouped note. Check the visible card, not just the filename. Repeat with an open draft, a folded draft and the inspector's exact note. Check Save / Discard / Cancel with an edited source.
+4. Change a file on disk while away. Check new content, stale anchors and selection. Record build, window size, route and any unexpected scroll or focus movement.
+
+## P07g · Expand context
+
+The [core](../../core/src/navigation/changes.rs) validates omitted rows against both captured snapshots, then supplies a continuous display patch to the [viewer](../../app/src/diff.rs). Native gap arrows reveal 20 lines at a time. The count opens the gap. Toolbar actions show or collapse all loaded context. The original patch remains authoritative for counts, review ranges and output. A missing snapshot, mismatch, truncated parse or limit violation keeps the original patch.
+
+Automated on macOS arm64, Rust 1.100.1 over `84c6a50` + local changes: staged vs working tree, both arrows, whole gap, full context, collapse, copying a revealed line, source-row position, original note coordinates and toolbar bounds at 900 and 1440 px. Manual acceptance pending. In the isolated Stations fixture, select Staged → road.txt. Compare the changes at 50 and 185. Reveal line 110: it should say `station 110`, not `only on disk`. Try both edges, the count, both toolbar controls, Open file and return. Repeat in All changes with the trackpad.
+
+## P07h · File actions
+
+**Implemented locally.** Files opens a document and Changes opens its diff. Cmd/Ctrl-click stays in Muster. Existing destinations reuse their workdir slot. The [context menu](../../app/src/inspector.rs) copies the checkout-relative or absolute path without navigation. Open externally uses the existing validated system opener. The [diff](../../app/src/diff.rs) has the same menu on individual titles and both header variants in All changes. Copy buttons use the relative path. Deleted entries keep both copy actions with external opening disabled.
+
+**Automated checks:** macOS arm64, Rust 1.100.1, local code over `84c6a50`. Mounted tests cover both modifiers, an existing slot, a filename with spaces, deleted and disappearing files, clipboard contents and pinned headers without folding. The capture suite checks menu placement in Files and Changes. No system app was opened by the tests.
+
+**Manual check pending:** in Beacon → main, Cmd-click `src/stops.rs` in Files and Changes. Confirm separate source and diff rows. Right-click and compare both copied paths, then open `route.txt` externally. Repeat on feat/detour: the relative path stays the same; the absolute path changes. Check both the normal and pinned headers in All changes.
+
+## P07j · Review suggestions
+
+**Implemented locally.** [Suggest code](../../app/src/review.rs) switches an empty comment to a monospaced replacement. Edit before saving. The input follows range changes until edited. Use comment keeps edited text. Neither saving nor copying applies code. The [Markdown renderer](../../core/src/review.rs) keeps comments as quotes. It emits the original fenced excerpt, side, range and a separate suggestion fence for replacements. Existing string comments retain their serialized form and delivery identity. A round with a replacement object needs a build that understands suggestions.
+
+**Automated checks:** macOS arm64, Rust 1.100.1, local code over `84c6a50`. Mounted tests cover a mixed review, edits, draft folding, range changes, no-op protection and mode switching. The [local OpenCode fixture](../../core/src/opencode/rounds/tests.rs) checks the exact prompt and reopens the stored round. No live model was contacted. Gallery checks cover the proposal controls at both widths.
+
+**Manual check pending:** in Beacon → Changes → src/stops.rs, add one ordinary comment and one suggestion. Compare both cards. Copy the review and inspect the original excerpt and proposed code. Do not send to a live session. Check the file is unchanged. A successful review copy completes included notes.
+
+## P07g to P07l · Manual feedback
+
+P07g through P07j are implemented locally. The remaining rows are queued.
+
+| Point | Scope and acceptance |
+| --- | --- |
+| [P07g · Expand context](#p07g--expand-context) | Implemented locally. Verify trackpad scrolling and changing comparisons in the native build. |
+| [P07h · File actions](#p07h--file-actions) | Implemented locally. Verify native secondary clicks and the system file association. No editor preference. |
+| [P07i · Range controls](14-diff-ux.md#p07i--range-controls) | Implemented locally. A click chooses the nearest end. Dragging and stepping stay on the same side. Both line numbers update in the popover. Verify native pointer precision and tooltip placement before sign-off. |
+| [P07j · Review suggestions](#p07j--review-suggestions) | Implemented locally. Verify that a reviewer can distinguish text from replacement code in the editor and copied Markdown. |
+| P07k · Review menu | Remove Send to OpenCode from this menu. Keep Copy and Save as Markdown. Explain disabled actions for no included notes, outdated-only notes and busy states. Do not remove unrelated integrations. |
+| P07l · Glass overlays | Apply Glass consistently to modals, alerts, confirmations, menus, dropdowns, popovers and pickers. Keep the terminal, editor and diff main surfaces unchanged. Check contrast and reduced transparency. |
+
+Finish native macOS acceptance before P12. **Linux is last.**
 
 ## P01 · What is on screen
 

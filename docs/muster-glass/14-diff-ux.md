@@ -2,7 +2,7 @@
 
 ## P07d · Inline note editor
 
-**P07d.1–3 complete locally.** [Action plan](13-compact-migration.md#current-work-and-queued-requests). Headless macOS captures passed at both sizes, including in-place editing. Manual interaction remains unverified. P07d.4 is a proposal only.
+**P07d.1–4 implemented locally.** [Action plan](13-compact-migration.md#current-work-and-queued-requests). Headless macOS captures cover in-place editing and collapsed drafts at both sizes. Native interaction remains unverified.
 
 **Keep:** click or drag in the + lane, immediate focus below the range, draggable endpoints, independent source selection and copy, keyboard access, and separate Save and Send actions. Preserve old/new coordinates, hunk and byte limits, stale-anchor protection and delivery rules.
 
@@ -10,10 +10,10 @@
 
 ### Resume in small steps
 
-1. **P07d.1 · Approved mockups.** [900 × 600](evidence/p07d-notes-900.png) · [1440 × 884](evidence/p07d-notes-1440.png). The collapsed state is not implemented.
+1. **P07d.1 · Approved mockups.** [900 × 600](evidence/p07d-notes-900.png) · [1440 × 884](evidence/p07d-notes-1440.png).
 2. **P07d.2 · Implemented.** Three lines growing to six, one focus border and a 680 px cap. The range opens First line and Last line controls. Direct dragging and keyboard shortcuts remain available. Suggestion fills only an empty editor. Cancel, the shortcut and Save sit beside it.
 3. **P07d.3 · Implemented.** Only the edited note's saved card is hidden. Review output uses the saved version until Save. Cancel restores the original card. Tests compare the top edges of the editor and saved note, not their different vertical centers.
-4. **P07d.4 · Decide draft behavior separately.** Today Escape cancels the gesture first, then discards the draft. Proposed: Escape during a drag still restores the previous range; otherwise collapse a nonempty draft to its first line. Reopen with click or keyboard, retaining text, caret and range. Agree on explicit discard, switching files, a second draft, stale patches and closing the window first. Cross-restart autosave is not approved. Do not change stored shapes in the visual pass.
+4. **P07d.4 · Implemented.** Escape cancels a drag or dismisses the range popover first. In the editor, it folds a changed draft and closes an empty new note or unchanged edit. The folded row shows a preview and the original side and range. Click Resume or press Option+Return in the diff to continue. Cancel explicitly discards changes. The single draft survives a diff switch in memory, not window closure. A stale draft retains its text and existing save restrictions. See the [interaction contract](../product.md#the-review-composer).
 
 Suggested layout, not final copy:
 
@@ -31,6 +31,14 @@ Suggestion                Cancel   Save ⌘↵
 
 **Acceptance after implementation:** [mounted tests](../../app/src/inspector_tests.rs) for new/edit/cancel, Enter vs Cmd+Return, Escape, focus, copying, resize and stale changes. [Compare captures](../../app/src/workspace_visual_tests.rs) with both sidebars visible, including multiline text near the viewport bottom. Check the new minimum height against existing geometry tests and scroll-to-editor behavior. Verify with a real macOS mouse/trackpad before declaring native acceptance. Linux remains last.
 
+## P07i · Range controls
+
+**Implemented locally.** In a 2–8 draft, clicking + at 7 used to leave 7–8. It now leaves 2–7. The comparison uses patch row positions, not old vs new line numbers. The midpoint adjusts the first line. Dragging a handle fixes the other end. Crossing it, crossing a hunk or dragging onto the opposite side leaves the committed excerpt alone. An explicit + click on a removal above an addition still selects the removed block.
+
+The range popover shows both endpoint numbers. A captured drag dismisses the marker tooltip and suppresses new ones until release. The toolbar distinguishes an opposite-side target from an unloaded gap. The editor and code selection stay independent.
+
+**Checks:** on macOS arm64, Rust 1.100.1, local changes over `84c6a50`, mounted tests cover the 2–8 case, crossing, keyboard and arrow controls, preview, saved excerpt and hash, tooltip bounds and hiding during drag. The gallery checks the open menu at 900 × 600 and 1440 × 884. Manual: repeat with mouse and trackpad near both edges, release over removed code, press Escape mid-drag and verify the saved lines. Native acceptance remains open.
+
 ## P07b and P07c · Direct selection for diff comments
 
 **Implemented locally.** [P07c results and timings](13-compact-migration.md#p07c--diff-polish-and-performance) · [P07c comparison](evidence/p07c-diff-polish.jpg) · [Reference 05](images/05-review.jpg) · [Contract](../product.md#the-review-composer). Native macOS pointer acceptance remains open.
@@ -45,8 +53,8 @@ The place where the pointer goes down decides what the drag means. Only the narr
 | --- | --- | --- |
 | Comment column | Click + on line 48 | Open and focus one inline draft for line 48. No second click or start-line picker. |
 | Comment column | Drag 48 → 52, or 52 → 48 | Preview the inclusive range in the toolbar without moving the source. Release to open one focused draft below line 52. Invalid targets show a warning. |
-| Active comment range | Drag a handle or click + above or below the range | Adjust one end. Clicking below moves the end, above moves the start. Keep the input, caret, focus and suggestions. Escape during a resize restores the last range. A single-line handle extends either way. |
-| Composer | Use the arrows before or after the range | Step the start or end one valid row. The + column holds the draggable handles; four buttons would not fit a single source row. |
+| Active comment range | Drag a handle or click + | Move the nearest end on click, first on a tie. A single-line handle extends either way. Keep input, caret and focus. Escape during resize restores the previous range. |
+| Composer | Open the range label | The popover shows the first and last line numbers. Use its arrows to step one valid row without changing sides. |
 | Code | Click and drag part of a line or several lines, then Copy | Copy exactly the selected source characters, preserving indentation and line breaks. No diff prefixes, line numbers or card text. No composer, review completion, terminal input or implicit paste. |
 | Code with a note already open | Select text across a highlighted line | Text selection stays independent of the note mark. Copy uses the text selection. Keep the existing draft and range. |
 
