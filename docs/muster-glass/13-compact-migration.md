@@ -665,6 +665,19 @@ The [row](../../app/src/sidebar.rs) reserves its own close slot instead of creat
 
 On the same headless Release fixture, expanded redraw fell from **19.196 to 17.837 ms** (7.1%). The folded control went from **2.625 to 2.686 ms** (+0.061 ms); folded groups do not construct session rows. These are medians of six 40-frame means per build, alternating ABBA three times, A = `b077672`, B = this change. This does not establish a native frame rate. Check hover, keyboard traversal, VoiceOver and dragging on macOS before P12.
 
+### Files and session picker follow-up
+
+The [Files tree](../../app/src/inspector.rs) now formats signed counts once per Git status response. Width measurement and drawing share the same labels. The index holds the formatted labels until the next response, so this moves work out of redraw rather than making Git reads faster.
+
+On the same macOS arm64 Release setup, the medians of ten 2,000-iteration warm preparation means per build (ABBA × 5, A = `1fb90c8`) were:
+
+| Tree | Before | After |
+| --- | ---: | ---: |
+| 74 rows | 9.61 µs | 8.58 µs |
+| 908 rows | 99.61 µs | 83.52 µs |
+
+The [session picker](../../app/src/command_palette/sessions.rs) stayed unchanged. Reusing the previous query's matches and, separately, reusing command items did not consistently improve the 64- and 1,024-session all → none → all layout probe. Neither experiment shipped. Profile command measurement separately before reconsidering caching.
+
 ## Technical debt and order of work
 
 | Priority | Evidence | Next change and regression check |

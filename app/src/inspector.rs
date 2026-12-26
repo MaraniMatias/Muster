@@ -116,7 +116,7 @@ fn row_width(
     window: &gpui_kit::Window,
     depth: usize,
     name: &str,
-    status: FileStatus,
+    status: &FileStatus,
     gap: f32,
 ) -> f32 {
     let mut width = tree_inset(depth) + FOLD_SLOT + ICON + 2. * gap;
@@ -125,12 +125,12 @@ fn row_width(
         width += gap + measured_width(widths, window, status.marker, STATUS_TEXT_PX);
     }
     let mut spacing = gap;
-    for (sign, count) in [("+", status.additions), ("−", status.deletions)] {
-        if let Some(count) = count.filter(|n| *n != 0) {
-            width +=
-                spacing + measured_width(widths, window, &format!("{sign}{count}"), COUNT_SIZE);
-            spacing = COUNT_GAP;
-        }
+    for label in [status.additions.as_ref(), status.deletions.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        width += spacing + measured_width(widths, window, label, COUNT_SIZE);
+        spacing = COUNT_GAP;
     }
     width + INSET
 }
@@ -398,12 +398,8 @@ pub(crate) fn status_chip(key: &str, marker: &str, roles: Roles) -> impl IntoEle
 }
 
 /// Signed counts use the same secondary size as Changes.
-fn count_chips(
-    key: &str,
-    (added, removed): (Option<u64>, Option<u64>),
-    roles: Roles,
-) -> impl IntoElement + use<> {
-    let count = |kind: &str, text: String, ink: gpui_kit::Hsla| {
+fn count_chips(key: &str, status: &FileStatus, roles: Roles) -> impl IntoElement + use<> {
+    let count = |kind: &str, text: gpui_kit::SharedString, ink: gpui_kit::Hsla| {
         div()
             .id(format!("row-{key}-{kind}"))
             .test_support()
@@ -417,11 +413,11 @@ fn count_chips(
         .flex_shrink_0()
         .items_center()
         .gap(px(COUNT_GAP))
-        .when_some(added.filter(|n| *n != 0), |tail, n| {
-            tail.child(count("add", format!("+{n}"), roles.status.success))
+        .when_some(status.additions.clone(), |tail, text| {
+            tail.child(count("add", text, roles.status.success))
         })
-        .when_some(removed.filter(|n| *n != 0), |tail, n| {
-            tail.child(count("del", format!("−{n}"), roles.status.danger_text))
+        .when_some(status.deletions.clone(), |tail, text| {
+            tail.child(count("del", text, roles.status.danger_text))
         })
 }
 
@@ -680,12 +676,14 @@ pub(crate) enum TreeRow<'a> {
 /// The letter is already [`file_marker`]'s answer: turning a porcelain code into a
 /// letter is a drawing decision, and it is made once for an answer rather than once
 /// for every row of every render.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct FileStatus {
     /// Empty for a path Git said nothing about, which is a row with no marker.
     pub(crate) marker: &'static str,
-    pub(crate) additions: Option<u64>,
-    pub(crate) deletions: Option<u64>,
+    // Prepare once per status response. The width pass and the visible row
+    // must use exactly the same labels, including the typographic minus.
+    additions: Option<gpui_kit::SharedString>,
+    deletions: Option<gpui_kit::SharedString>,
 }
 
 /// One checkout's changed files, by path.
@@ -705,20 +703,31 @@ pub(crate) fn status_index(status: &muster_core::navigation::GitStatus) -> Statu
                 file.path.clone(),
                 FileStatus {
                     marker: file_marker(&file.status),
-                    additions: file.additions,
-                    deletions: file.deletions,
+                    additions: file
+                        .additions
+                        .filter(|&n| n > 0)
+                        .map(|n| format!("+{n}").into()),
+                    deletions: file
+                        .deletions
+                        .filter(|&n| n > 0)
+                        .map(|n| format!("−{n}").into()),
                 },
             )
         })
         .collect()
 }
 
-/// What Git did to `path`, or the empty answer for a path it said nothing about.
-fn status_of(index: Option<&StatusIndex>, path: &str) -> FileStatus {
+/// Paths absent from the index and non-file tree rows need no labels.
+const NO_CHANGE: FileStatus = FileStatus {
+    marker: "",
+    additions: None,
+    deletions: None,
+};
+
+fn status_of<'a>(index: Option<&'a StatusIndex>, path: &str) -> &'a FileStatus {
     index
         .and_then(|index| index.get(path))
-        .copied()
-        .unwrap_or_default()
+        .unwrap_or(&NO_CHANGE)
 }
 
 /// The folders open above the first row on screen, oldest first.
@@ -1155,7 +1164,7 @@ pub(crate) fn prepare_tree<'a>(
                     entry.name.as_str(),
                     status_of(source.statuses, &entry.path),
                 ),
-                TreeRow::Note { message, depth, .. } => (*depth, *message, FileStatus::default()),
+                TreeRow::Note { message, depth, .. } => (*depth, *message, &NO_CHANGE),
             };
             row_width(widths, window, depth, name, status, gap)
         })
@@ -2418,12 +2427,8 @@ impl TerminalWindow {
         let key = (checkout.id.clone(), path.clone());
         let open = self.files_panel.expanded_files.contains(&key);
         let empty = directory && listed_directory_is_empty(&self.files_panel.file_entries, &key);
-        let FileStatus {
-            marker,
-            additions,
-            deletions,
-        } = status_of(prepared.statuses, &path);
-        let (added, removed) = (additions, deletions);
+        let status = status_of(prepared.statuses, &path);
+        let marker = status.marker;
         let selected = selected_path == Some(path.as_str());
         // A dotfile is quieted rather than recoloured: a colour of
         // its own would win over the one the row hands down.
@@ -2487,9 +2492,10 @@ impl TerminalWindow {
                 .when(!marker.is_empty(), |row| {
                     row.child(status_chip(&path, marker, roles))
                 })
-                .when(added.unwrap_or(0) > 0 || removed.unwrap_or(0) > 0, |row| {
-                    row.child(count_chips(&path, (added, removed), roles))
-                })
+                .when(
+                    status.additions.is_some() || status.deletions.is_some(),
+                    |row| row.child(count_chips(&path, status, roles)),
+                )
                 .child(row_control(
                     format!("file-control:{path}"),
                     path.clone(),
@@ -3019,6 +3025,33 @@ mod tests {
             change_label(&file),
             "src/old.rs → src/new.rs  +18446744073709551615  −0"
         );
+    }
+
+    #[test]
+    fn tree_labels_use_the_latest_status_and_skip_zero_and_unknown_counts() {
+        use muster_core::navigation::{DiffOrigin, GitStatus};
+        let mut status = GitStatus {
+            branch: None,
+            head: None,
+            default_branch: "main".into(),
+            requested_origin: DiffOrigin::WorkingTree,
+            origin: DiffOrigin::WorkingTree,
+            ahead_count: None,
+            files: vec![changed_file("lib.rs")],
+        };
+        status.files[0].additions = Some(u64::MAX);
+        status.files[0].deletions = Some(0);
+        let first = status_index(&status);
+        let row = status_of(Some(&first), "lib.rs");
+        assert_eq!(row.additions.as_deref(), Some("+18446744073709551615"));
+        assert!(row.deletions.is_none());
+        status.files[0].additions = None;
+        status.files[0].deletions = Some(12);
+        let refreshed = status_index(&status);
+        let row = status_of(Some(&refreshed), "lib.rs");
+        assert!(row.additions.is_none());
+        assert_eq!(row.deletions.as_deref(), Some("−12"));
+        assert!(status_of(Some(&refreshed), "absent").deletions.is_none());
     }
 
     #[test]
