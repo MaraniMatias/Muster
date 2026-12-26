@@ -480,10 +480,7 @@ impl TerminalWindow {
             ViewKind::Preview => self.document_pane.parked.retain(|((id, path), _)| {
                 id != &pin.checkout_id || Some(path) != pin.path.as_ref()
             }),
-            ViewKind::Diff => self
-                .diff_pane
-                .parked
-                .retain(|parked| parked.owner.0 != pin.checkout_id || parked.owner.1 != pin.path),
+            ViewKind::Diff => self.diff_pane.forget_diff(pin),
         }
     }
 

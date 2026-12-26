@@ -119,6 +119,28 @@ async fn membership_removal_prunes_status_and_index_even_during_a_sweep(cx: &mut
     close(&fixture, cx);
 }
 
+#[gpui_kit::test]
+fn checkout_release_invalidates_only_its_own_diff_reads(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    fixture.view.update(cx, |app, _| {
+        let removed = ("gone".to_owned(), "file.rs".to_owned());
+        let retained = (fixture.checkout.clone(), "file.rs".to_owned());
+        let files = &mut app.files_panel;
+        for key in [&removed, &retained] {
+            files.git_diff_request.insert(key.clone(), 124);
+            files
+                .git_diff_errors
+                .insert(key.clone(), "unavailable".into());
+        }
+        files.release_checkout(&removed.0);
+        assert!(!files.git_diff_request.contains_key(&removed));
+        assert!(!files.git_diff_errors.contains_key(&removed));
+        assert_eq!(files.git_diff_request.get(&retained), Some(&124));
+        assert!(files.git_diff_errors.contains_key(&retained));
+    });
+    close(&fixture, cx);
+}
+
 #[test]
 fn change_status_keeps_uncommon_git_codes_visible() {
     for status in ["R", "C", "T", "??", "!!", "X"] {
@@ -4548,6 +4570,23 @@ async fn a_delimited_files_change_is_read_as_a_table_and_as_its_patch(cx: &mut T
         assert!(
             window.try_find("diff-table").is_none(),
             "and the patch is still the other reading"
+        );
+        let table = std::sync::Arc::downgrade(
+            &fixture
+                .view
+                .read(cx)
+                .diff_pane
+                .diff_table_comparison
+                .as_ref()
+                .unwrap()
+                .1,
+        );
+        window.click("close-diff", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            table.upgrade().is_none(),
+            "closing a patch kept its CSV comparison alive"
         );
     })
     .unwrap();

@@ -689,13 +689,13 @@ pub(crate) struct DiffPane {
     /// reads as a wall of wrapped text in which no column lines up. The path is
     /// here rather than a flag because a flag would follow the pane from one file
     /// to the next, and a file that is not a table has no table to show.
-    pub(crate) diff_table_preview: Option<String>,
+    pub(crate) diff_table_preview: Option<(String, String)>,
     /// The grid the table diff keeps its offsets and measured widths in.
     pub(crate) diff_table_grid: crate::table::Grid,
     /// What the grid and the comparison below were built for, so a newer change
     /// set starts a fresh grid rather than scrolling one that describes another
     /// file.
-    pub(crate) diff_table_key: String,
+    pub(crate) diff_table_key: Option<(String, String, String)>,
     /// The comparison the table diff draws, and the columns it draws it under.
     ///
     /// Aligning two tables is the expensive part of reading a change as a table,
@@ -1340,7 +1340,7 @@ impl TerminalWindow {
                 expanded_diffs: HashSet::new(),
                 diff_table_preview: None,
                 diff_table_grid: crate::table::Grid::new(),
-                diff_table_key: String::new(),
+                diff_table_key: None,
                 diff_table_comparison: None,
                 diff_view: None,
                 parked: Vec::new(),
@@ -2292,6 +2292,35 @@ impl TerminalWindow {
                 }
             }
         }));
+    }
+
+    /// Called only after a checkout leaves the workspace, never on tab
+    /// changes or archive. Drop request tokens before late reads can publish.
+    fn release_checkout(&mut self, id: &str, cx: &mut gpui_kit::App) {
+        if self
+            .document_pane
+            .document_target
+            .as_ref()
+            .is_some_and(|(owner, _)| owner == id)
+        {
+            self.clear_document(cx);
+        }
+        if self
+            .diff_pane
+            .open_diff
+            .as_ref()
+            .is_some_and(|(owner, _)| owner == id)
+        {
+            self.close_diff();
+        }
+        self.files_panel.release_checkout(id);
+        self.diff_pane.release_checkout(id);
+        self.review
+            .anchor_hashes
+            .retain(|(owner, _), _| owner != id);
+        self.document_pane
+            .document_errors
+            .retain(|(owner, _), _| owner != id);
     }
 
     /// Count the line changes in every checkout this window can see.
@@ -3350,7 +3379,7 @@ impl TerminalWindow {
         } else {
             match self.navigation.dismiss_missing_checkout(checkout_id) {
                 Ok(()) => {
-                    self.files_panel.diff_totals.remove(checkout_id);
+                    self.release_checkout(checkout_id, cx);
                     self.membership_revision += 1;
                     self.persist();
                     self.refresh_diff_totals(cx);
@@ -3682,7 +3711,7 @@ impl TerminalWindow {
                             {
                                 app.dialogs.worktree_removal = None;
                             }
-                            app.files_panel.diff_totals.remove(&id);
+                            app.release_checkout(&id, cx);
                             app.membership_revision += 1;
                             app.persist();
                             app.refresh_diff_totals(cx);
@@ -3852,7 +3881,10 @@ impl TerminalWindow {
                     };
                     for session in &sessions { app.close_terminal(session, window, cx); }
                     app.navigation.repos.retain(|repo| repo.id != id);
-                    for checkout in &removed { app.navigation.archived.remove(checkout); }
+                    for checkout in &removed {
+                        app.navigation.archived.remove(checkout);
+                        app.release_checkout(checkout, cx);
+                    }
                     if app.navigation.active_checkout.as_ref().is_some_and(|checkout| removed.contains(checkout)) {
                         app.navigation.active_checkout = None; app.navigation.active_session = None;
                     }

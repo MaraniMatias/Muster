@@ -678,6 +678,14 @@ On the same macOS arm64 Release setup, the medians of ten 2,000-iteration warm p
 
 The [session picker](../../app/src/command_palette/sessions.rs) stayed unchanged. Reusing the previous query's matches and, separately, reusing command items did not consistently improve the 64- and 1,024-session all → none → all layout probe. Neither experiment shipped. Profile command measurement separately before reconsidering caching.
 
+### Resource lifecycle follow-up
+
+On macOS arm64, Rust 1.100.1, local changes over `1bcaf91`, two regressions reproduced before the fix: checkout removal retained directory listings and closing a CSV diff retained the parsed comparison. Removal now drops the checkout's inspector caches, queued diff reads, stale tokens and expanded rows. Closing the owning view releases its comparison and grid. Switching views is not removal. A second checkout with identical relative paths retains its state.
+
+Five independent Release runs of seven targeted checks passed (35/35): terminal shutdown races, worker release, input after close, inactive drafts under cache pressure, checkout removal, queued read invalidation and CSV comparison release. The CSV check verifies the comparison no longer has a strong reference.
+
+In a separate headless Release run, six idle PTYs recorded zero pending wakes and unchanged output/wake counters for 10 seconds. The test process reported 13,615,104 bytes peak RSS and 0.204 s CPU including startup and shutdown. This is not a desktop memory measurement or a long-running leak test. Native soak, sleep/wake and display changes remain for the macOS pass before Linux.
+
 ## Technical debt and order of work
 
 | Priority | Evidence | Next change and regression check |

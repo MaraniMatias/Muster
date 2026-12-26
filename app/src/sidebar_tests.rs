@@ -6351,9 +6351,25 @@ async fn a_plain_folder_with_a_running_terminal_still_leaves_the_panel(cx: &mut 
             .is_some()
     })
     .await;
-    // What TerminalWindow::new does on every launch: the active workdir, which is
-    // the directory just opened, gets a shell.
+    // Include a second checkout with the same path to catch over-broad cleanup.
+    let key = (checkout.clone(), String::new());
+    let retained = (fixture.checkout.clone(), String::new());
     fixture.view.update(cx, |app, _| {
+        let files = &mut app.files_panel;
+        for owner in [&key, &retained] {
+            files.file_entries.insert(owner.clone(), Vec::new());
+            files.file_request.insert(owner.clone(), 123);
+            files.file_loading.insert(owner.clone());
+            files.file_errors.insert(owner.clone(), "failed".into());
+            files.expanded_files.insert(owner.clone());
+            files
+                .selected_file
+                .insert(owner.0.clone(), "example.rs".into());
+            files
+                .external_notices
+                .insert(owner.clone(), "unavailable".into());
+            app.diff_pane.expanded_diffs.insert(owner.clone());
+        }
         assert!(app.navigation.add_session(
             Session {
                 id: "plain-folder-terminal".into(),
@@ -6402,7 +6418,17 @@ async fn a_plain_folder_with_a_running_terminal_still_leaves_the_panel(cx: &mut 
     fixture.view.read_with(cx, |app, _| {
         assert!(app.navigation.active_checkout.is_none());
         assert!(app.navigation.active_session.is_none());
-        // The rest of the panel is untouched, and nothing complained.
+        let files = &app.files_panel;
+        for (entry, present) in [(&key, false), (&retained, true)] {
+            assert_eq!(files.file_entries.contains_key(entry), present);
+            assert_eq!(files.file_request.contains_key(entry), present);
+            assert_eq!(files.file_loading.contains(entry), present);
+            assert_eq!(files.file_errors.contains_key(entry), present);
+            assert_eq!(files.expanded_files.contains(entry), present);
+            assert_eq!(files.selected_file.contains_key(&entry.0), present);
+            assert_eq!(files.external_notices.contains_key(entry), present);
+            assert_eq!(app.diff_pane.expanded_diffs.contains(entry), present);
+        }
         assert_eq!(app.navigation.repos.len(), 1);
         assert!(app.interaction.toasts.latest_error().is_none());
     });

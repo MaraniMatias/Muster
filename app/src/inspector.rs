@@ -1179,6 +1179,24 @@ pub(crate) fn prepare_tree<'a>(
     }
 }
 
+impl crate::app::FilesPanel {
+    pub(crate) fn release_checkout(&mut self, id: &str) {
+        self.diff_totals.remove(id);
+        self.file_request.retain(|(owner, _), _| owner != id);
+        self.file_entries.retain(|(owner, _), _| owner != id);
+        self.file_loading.retain(|(owner, _)| owner != id);
+        self.file_errors.retain(|(owner, _), _| owner != id);
+        self.expanded_files.retain(|(owner, _)| owner != id);
+        self.external_notices.retain(|(owner, _), _| owner != id);
+        self.selected_file.remove(id);
+        self.git_diff_request.retain(|(owner, _), _| owner != id);
+        self.git_diff.retain(|(owner, _), _| owner != id);
+        self.git_diff_errors.retain(|(owner, _), _| owner != id);
+        // Running workers still own their slots until they report back.
+        self.diff_queue.waiting.retain(|work| work.key.0 != id);
+    }
+}
+
 impl TerminalWindow {
     pub(super) fn request_directory(
         &mut self,
@@ -1539,7 +1557,9 @@ impl TerminalWindow {
         cx.spawn_in(window, async move |view, cx| {
             let result = worker.await;
             let _ = view.update_in(cx, |app, _, cx| {
-                if let Err(error) = result {
+                if let Err(error) = result
+                    && app.navigation.checkout(&notice.0).is_some()
+                {
                     app.files_panel.external_notices.insert(notice, error);
                 }
                 cx.notify();

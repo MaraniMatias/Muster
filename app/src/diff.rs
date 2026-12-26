@@ -1767,6 +1767,43 @@ fn review_secondary_row(
 }
 
 impl DiffPane {
+    pub(crate) fn release_checkout(&mut self, id: &str) {
+        self.expanded_diffs.retain(|(owner, _)| owner != id);
+        if self
+            .pending_row_choice
+            .as_ref()
+            .is_some_and(|choice| choice.checkout == id)
+        {
+            self.pending_row_choice = None;
+        }
+        if self
+            .diff_table_key
+            .as_ref()
+            .is_some_and(|(owner, _, _)| owner == id)
+        {
+            self.release_table();
+        }
+    }
+
+    pub(crate) fn forget_diff(&mut self, pin: &ViewPin) {
+        self.parked
+            .retain(|parked| parked.owner.0 != pin.checkout_id || parked.owner.1 != pin.path);
+        if self
+            .diff_table_key
+            .as_ref()
+            .is_some_and(|(id, path, _)| id == &pin.checkout_id && Some(path) == pin.path.as_ref())
+        {
+            self.release_table();
+        }
+    }
+
+    fn release_table(&mut self) {
+        self.diff_table_key = None;
+        self.diff_table_preview = None;
+        self.diff_table_comparison = None;
+        self.diff_table_grid = Grid::new();
+    }
+
     /// A file in the change set is closed again, which forgets its diff and the
     /// queue slot that was reading it.
     pub(crate) fn collapse_diff_file(
@@ -2055,7 +2092,7 @@ impl TerminalWindow {
     ) -> Option<AnyElement> {
         let target = self.diff_pane.table_diff_target(&self.files_panel);
         let showing = match (&self.diff_pane.diff_table_preview, &target) {
-            (Some(current), Some((_, path, _))) => current == path,
+            (Some((id, current)), Some((checkout, path, _))) => id == checkout && current == path,
             _ => false,
         };
         if showing {
@@ -2133,7 +2170,10 @@ impl TerminalWindow {
                         app.diff_pane.diff_table_preview = if showing_table {
                             None
                         } else {
-                            Some(path.clone())
+                            app.diff_pane
+                                .open_diff
+                                .as_ref()
+                                .map(|(id, _)| (id.clone(), path.clone()))
                         };
                         cx.notify();
                     })),
@@ -2158,8 +2198,10 @@ impl TerminalWindow {
             .get(&(checkout.to_owned(), path.to_owned()))
             .map(|diff| diff.revision.clone())
             .unwrap_or_default();
-        let key = format!("{checkout}\0{path}\0{revision}");
-        if self.diff_pane.diff_table_key != key || self.diff_pane.diff_table_comparison.is_none() {
+        let key = (checkout.to_owned(), path.to_owned(), revision);
+        if self.diff_pane.diff_table_key.as_ref() != Some(&key)
+            || self.diff_pane.diff_table_comparison.is_none()
+        {
             let hint = csv::Delimiter::from_extension(
                 path.rsplit(['/', '\\'])
                     .next()
@@ -2176,7 +2218,7 @@ impl TerminalWindow {
             };
             self.diff_pane.diff_table_comparison =
                 Some((columns, std::sync::Arc::new(csv::diff(&old, &new))));
-            self.diff_pane.diff_table_key = key;
+            self.diff_pane.diff_table_key = Some(key);
             self.diff_pane.diff_table_grid = Grid::new();
         }
         let Some((columns, compared)) = &self.diff_pane.diff_table_comparison else {
