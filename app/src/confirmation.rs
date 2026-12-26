@@ -42,7 +42,11 @@ pub(crate) fn ask(
     let long_title = title.contains('\n') || title.chars().nth(96).is_some();
     let long_detail = detail.contains('\n') || detail.chars().nth(240).is_some();
     let answer = Rc::new(RefCell::new(Some(answer)));
-    window.open_alert_dialog(cx, move |dialog, _, _| {
+    window.open_alert_dialog(cx, move |dialog, _, cx| {
+        let roles = crate::theme::Roles::of(cx);
+        let dialog = dialog
+            .bg(roles.surface_raised)
+            .border_color(roles.border_strong);
         let cancel = answer.clone();
         let dialog = if long_title {
             dialog.title(long_text(

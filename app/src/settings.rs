@@ -1352,8 +1352,11 @@ impl TerminalWindow {
                     .label("Keyboard shortcuts")
                     .disabled(draft.saving)
                     .on_click(|_, window, cx| {
-                        window.open_dialog(cx, |dialog, _, _| {
+                        window.open_dialog(cx, |dialog, _, cx| {
+                            let roles = Roles::of(cx);
                             dialog
+                                .bg(roles.surface_raised)
+                                .border_color(roles.border_strong)
                                 .title("Keyboard shortcuts")
                                 .content(|content, _, cx| {
                                     content.child(settings_shortcuts(Roles::of(cx)))

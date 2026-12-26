@@ -46,7 +46,10 @@ opaque Graphite in place. Other platforms use Graphite. Neither choice changes
 row heights, panel geometry or the terminal grid. Glass also exposes the
 blurred backdrop behind the terminal canvas, source editor and code diff.
 It never attenuates text, explicit terminal colors, selections or controls.
-Empty states, menus, rendered documents and tables keep solid backgrounds.
+In Glass, dialogs, alerts, context menus, select lists, popovers and
+notifications use a darker translucent tint over the workspace. Only
+their backing is translucent. Graphite and accessibility overrides restore
+opaque surfaces. Empty states, rendered documents and tables stay solid.
 Like the terminal, the source editor and patch viewer fill their panes without
 outer padding. Their toolbars use the same surface and opacity as the code,
 with 2 px of edge padding. Keep the native gutters and button hit areas.

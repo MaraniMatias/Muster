@@ -8,6 +8,7 @@ use muster_core::review::{review_anchor_hash, ReviewNote, ReviewSide};
 fn workspace(material: Material, narrow: bool, cx: &mut Context<TerminalWindow>) -> TerminalWindow {
     // No startup, login shell, services, state writer or Git discovery.
     let mut app = TerminalWindow::empty(Arc::new(TerminalBackend::default()), true, cx);
+    crate::theme::apply_overlay_material(material, cx);
     app.frame.system_material = material;
     app.frame.material = material;
     let id = String::from("checkout");
@@ -378,6 +379,7 @@ fn start_gallery(cx: &mut HeadlessAppContext, directory: &std::path::Path) {
         .open_window(size(px(900.), px(600.)), |window, cx| {
             let app = cx.new(|cx| {
                 let mut app = TerminalWindow::empty(Arc::new(TerminalBackend::default()), true, cx);
+                crate::theme::apply_overlay_material(Material::Glass, cx);
                 app.frame.material = Material::Glass;
                 app
             });
@@ -1647,7 +1649,9 @@ fn capture_workspace_surfaces() {
                 .unwrap();
                 let panel = pixel(12, 310);
                 assert_eq!(pixel(width / 2, 15), panel, "title and sidebar disagree");
-                if name == "graphite" && matches!(state, "files" | "changes") {
+                if matches!(name, "graphite" | "glass-white")
+                    && matches!(state, "files" | "changes")
+                {
                     let row = if state == "files" {
                         "file-control:src/navigation.rs"
                     } else {
@@ -1682,7 +1686,7 @@ fn capture_workspace_surfaces() {
                     .unwrap();
                     cx.run_until_parked();
                 }
-                if state == "files" && name == "graphite" {
+                if state == "files" && matches!(name, "graphite" | "glass-white") {
                     cx.update_window(handle, |_, window, cx| window.click("document-grammar", cx))
                         .unwrap();
                     capture_frame(

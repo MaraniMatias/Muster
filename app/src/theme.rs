@@ -64,6 +64,8 @@ pub(crate) mod compact {
 }
 
 const GLASS_TINT: u32 = 0x090f1fd1;
+// More opaque than the panels: menus can sit directly over bright code or a selection.
+const GLASS_OVERLAY: u32 = 0x141d2df0;
 const TEXT_DISABLED: u32 = 0x565b67;
 const BORDER_STRONG: u32 = 0x3a404c;
 /// The edge a control wears: a field's border, an ordinary button's, and the
@@ -484,6 +486,24 @@ pub fn install(cx: &mut App) {
         }
     });
     install_palette(cx, crate::settings::preferences().editor.font_size as f32);
+}
+
+/// The workspace owns the toolkit palette. Menus, select lists, tooltips
+/// and alerts share these tokens, not the background of the work surface.
+pub(crate) fn apply_overlay_material(material: crate::material::Material, cx: &mut App) {
+    use crate::material::Material;
+    let theme = Theme::global(cx);
+    let (surface, scrim) = match material {
+        Material::Graphite => (theme.muted, theme.background.alpha(0.8)),
+        Material::Glass => (rgba(GLASS_OVERLAY).into(), rgba(0x080e1a88).into()),
+    };
+    if theme.popover == surface && theme.overlay == scrim {
+        return;
+    }
+    Theme::update(cx, |theme| {
+        theme.popover = surface;
+        theme.overlay = scrim;
+    });
 }
 
 /// Install just the visual theme, without loading a user profile or registering grammars.
@@ -1407,11 +1427,36 @@ mod tests {
 
     /// A control's own edge is visible on the surface it stands on.
     ///
-    /// The toolkit paints a field's border, an ordinary button's and an
-    /// unchecked checkbox's box with the theme's `input` token, so that token
-    /// is the edge the person is looking at. At the value the overlays are
-    /// closed with it is the surface it is drawn on, and the control
-    /// disappears into it.
+    #[gpui_kit::test]
+    fn overlay_material_follows_accessibility_without_recoloring_work_surfaces(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::material::Material;
+        let solid = dark(cx);
+        cx.update(|cx| {
+            apply_overlay_material(Material::Glass, cx);
+            let glass = Roles::of(cx);
+            let theme = Theme::global(cx);
+            assert_eq!(theme.tokens.popover, glass.surface_raised.into());
+            assert!(glass.surface_raised.a < 1.);
+            assert_eq!(glass.content, solid.content);
+            assert_eq!(glass.surface_base, solid.surface_base);
+            assert_eq!(glass.surface, solid.surface);
+            assert_eq!(glass.text, solid.text);
+            assert_eq!(glass.selected, solid.selected);
+            for backdrop in [0x000000, 0xffffff, 0x216bff] {
+                let surface = over(rgb(backdrop).into(), glass.surface_raised);
+                assert!(contrast(glass.text_muted, surface) >= 4.5);
+                assert!(contrast(glass.focus, surface) >= 3.);
+            }
+            apply_overlay_material(Material::Graphite, cx);
+            let restored = Theme::global(cx);
+            assert_eq!(restored.tokens.popover, solid.surface_raised.into());
+            assert_eq!(restored.overlay, solid.surface_base.alpha(0.8));
+        });
+    }
+
+    /// Fields, ordinary buttons and unchecked checkboxes use the input token.
     #[gpui_kit::test]
     fn a_control_edge_is_visible_on_the_surface_it_stands_on(cx: &mut TestAppContext) {
         let roles = dark(cx);

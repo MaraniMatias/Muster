@@ -285,12 +285,12 @@ fn crumb_menu(
                         .border_color(if selected {
                             roles.selected
                         } else {
-                            roles.surface_raised
+                            gpui_kit::transparent_black()
                         })
                         .bg(if selected && !disabled {
                             roles.selected
                         } else {
-                            roles.surface_raised
+                            gpui_kit::transparent_black()
                         })
                         .items_center()
                         .gap(px(16.))
@@ -365,7 +365,7 @@ fn crumb_menu(
         .font_family(UI_FONT_FAMILY)
         .text_size(px(13.))
         .line_height(px(18.))
-        .bg(roles.surface_raised)
+        .bg(gpui_kit::transparent_black())
         .text_color(roles.text)
         .group(CommandGroup::new().label(group).items(items));
     menu = match action {
@@ -704,7 +704,7 @@ impl TerminalWindow {
                     .text_center()
                     .text_size(px(11.))
                     .text_color(roles.status.warning)
-                    .bg(roles.surface_raised)
+                    .bg(gpui_kit::component::Theme::global(cx).muted)
                     .rounded(px(4.))
                     .child("DEV")
                     .into_any_element(),

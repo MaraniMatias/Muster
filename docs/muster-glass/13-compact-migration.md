@@ -9,7 +9,7 @@
 - **[P07f.2 · Multiple unsaved files](#p07e-and-p07f--navigation-and-workdir-order)** implemented locally after the preview pass. Native confirmation pending on the Drafts build.
 - **[P07i · Range controls](14-diff-ux.md#p07i--range-controls)** implemented locally. Mouse and trackpad validation is still open.
 - **[P07g · Expand context](#p07g--expand-context)**, **[P07h · File actions](#p07h--file-actions)** and **[P07j · Review suggestions](#p07j--review-suggestions)** committed locally through `77299b1`.
-- **P07k · Review menu** implemented locally. Next: P07l (Glass overlays), then native macOS sign-off. Linux stays last.
+- **P07k · Review menu** committed locally through `a5794f9`. **P07l · Glass overlays** implemented locally. Next: native macOS sign-off. Linux stays last.
 - **[P07d · Inline note editor](14-diff-ux.md#p07d--inline-note-editor)** implemented locally, including collapsible drafts. Manual follow-up on P07i and P07j is still open.
 - **[P11b · Cross-screen review](#p11b--cross-screen-review)** implemented and compared. [Workspace](evidence/p11b-workspace.jpg) · [Dialogs](evidence/p11b-dialogs.jpg). Complete the remaining native macOS checks after the feedback pass.
 - **[P07c · Diff polish and performance](#p07c--diff-polish-and-performance)** implemented and [visually compared](evidence/p07c-diff-polish.jpg) after [P07b](14-diff-ux.md).
@@ -65,7 +65,7 @@ Automated on macOS arm64, Rust 1.100.1 over `84c6a50` + local changes: staged vs
 
 ## P07g to P07l · Manual feedback
 
-P07g through P07k are implemented locally. P07l is queued.
+P07g through P07l are implemented locally. Native acceptance remains open.
 
 | Point | Scope and acceptance |
 | --- | --- |
@@ -74,7 +74,9 @@ P07g through P07k are implemented locally. P07l is queued.
 | [P07i · Range controls](14-diff-ux.md#p07i--range-controls) | Implemented locally. A click chooses the nearest end. Dragging and stepping stay on the same side. Both line numbers update in the popover. Verify native pointer precision and tooltip placement before sign-off. |
 | [P07j · Review suggestions](#p07j--review-suggestions) | Implemented locally. Verify that a reviewer can distinguish text from replacement code in the editor and copied Markdown. |
 | P07k · Review menu | Copy review and Save as Markdown file only. No delivery provider, saved destination, service discovery or automatic sending. Pi remains available. Old local data is untouched. |
-| P07l · Glass overlays | Apply Glass consistently to modals, alerts, confirmations, menus, dropdowns, popovers and pickers. Keep the terminal, editor and diff main surfaces unchanged. Check contrast and reduced transparency. |
+| P07l · Glass overlays | The shared popup palette and modal scrim follow the effective material. Headless checks cover Glass/Graphite transitions, contrast on three backdrops, menus and pickers at 900 and 1440 px, and unchanged terminal, editor and diff surfaces. |
+
+**Manual macOS check:** compare Settings, keyboard shortcuts, folder and worktree dialogs, the language picker, alerts and file context menus. Check focus and legibility over light and dark content. Enable Reduce Transparency or Increase Contrast and confirm open menus and dialogs turn opaque. The tint composites over the existing window; it does not create a second native blur layer.
 
 Finish native macOS acceptance before P12. **Linux is last.**
 

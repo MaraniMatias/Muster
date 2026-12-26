@@ -2432,13 +2432,20 @@ fn accessibility_and_user_overrides_do_not_replace_each_other(cx: &mut TestAppCo
             Material::Graphite.apply(app, window, cx);
             app.apply_appearance(request, window, cx);
             assert_eq!(app.frame.material, Material::Graphite);
+            let solid = crate::theme::Roles::of(cx);
+            assert_eq!(solid.surface_raised.a, 1.);
             Material::Glass.apply(app, window, cx);
             assert_eq!(app.frame.material, Material::Glass);
+            assert!(crate::theme::Roles::of(cx).surface_raised.a < 1.);
             request.mode = PanelAppearance::Graphite;
             app.apply_appearance(request, window, cx);
             Material::Graphite.apply(app, window, cx);
             Material::Glass.apply(app, window, cx);
             assert_eq!(app.frame.material, Material::Graphite);
+            assert_eq!(
+                crate::theme::Roles::of(cx).surface_raised,
+                solid.surface_raised
+            );
             assert_eq!(app.frame.appearance, request);
             request.mode = PanelAppearance::Automatic;
             app.apply_appearance(request, window, cx);

@@ -1103,7 +1103,6 @@ fn grammar_menu(
     div()
         .flex()
         .flex_col()
-        .bg(roles.surface_raised)
         .on_key_down({
             let view = view.clone();
             let query = query.clone();

@@ -469,7 +469,7 @@ pub(crate) fn grid_element(
         .flex_none()
         .flex()
         .h(px(height))
-        .bg(roles.surface_raised)
+        .bg(gpui_kit::component::Theme::global(cx).muted)
         .font_family(UI_FONT_FAMILY)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(roles.text)

@@ -64,6 +64,7 @@ impl Material {
         // An opacity edit can leave the effective material unchanged.
         cx.notify();
         let next = self.requested(app.frame.appearance);
+        crate::theme::apply_overlay_material(next, cx);
         if app.frame.material != next {
             app.frame.material = next;
             window.set_background_appearance(next.appearance());
@@ -107,6 +108,7 @@ pub fn open_workspace(
     let system = Material::Graphite;
     let preferences = crate::settings::preferences();
     let initial = system.requested(preferences.appearance);
+    crate::theme::apply_overlay_material(initial, cx);
 
     let mut options = app::window_bounds(geometry, cx);
     options.window_background = initial.appearance();
