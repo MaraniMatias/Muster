@@ -686,6 +686,12 @@ Five independent Release runs of seven targeted checks passed (35/35): terminal 
 
 In a separate headless Release run, six idle PTYs recorded zero pending wakes and unchanged output/wake counters for 10 seconds. The test process reported 13,615,104 bytes peak RSS and 0.204 s CPU including startup and shutdown. This is not a desktop memory measurement or a long-running leak test. Native soak, sleep/wake and display changes remain for the macOS pass before Linux.
 
+### Save all and recovery follow-up
+
+On macOS arm64, Rust 1.100.1, the mounted test reproduced a race on `aba6119`: an edit made after Save all but before a background write completed went to disk without confirmation. The active buffer is now compared with its confirmed snapshot before saving. The test checks that Cancel retains the later edit and does not close the window.
+
+A second test moves a file before a three-file batch. The first successful write stays on disk, the missing file is not recreated, and later drafts survive. After restoring the original file, Save writes its draft without changing the other editor. These are isolated filesystem and headless UI checks, not native acceptance.
+
 ## Technical debt and order of work
 
 | Priority | Evidence | Next change and regression check |

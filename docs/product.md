@@ -624,8 +624,13 @@ in-flight save or format holds navigation until it finishes. Newer edits
 remain in memory. Closing an edited file offers Cancel, Save and Discard.
 Closing the window or quitting lists all pending paths, including those
 in other worktrees. Multiple files offer Cancel, Save all and Discard all.
+Save all covers the text confirmed in the dialog. If you keep typing
+while another file saves, Muster asks again before writing the changed
+editor. Undoing back to the saved version needs no write.
 Writes are sequential, not transactional: on a failure the app stays
 open with unsaved work intact. Earlier successful writes remain on disk.
+If a file moved, Muster does not recreate the old path. Restoring the
+original file there lets you retry against the original baseline.
 The window does not persist drafts across a crash. A close or failed
 write is not permission to overwrite a changed disk file.
 

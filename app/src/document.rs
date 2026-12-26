@@ -1644,7 +1644,15 @@ impl TerminalWindow {
                 let _ = view.update(cx, |app, cx| {
                     app.document_pane.document_transition_prompted = false;
                     match answer {
-                        1 => app.save_decision_targets(targets, window, cx),
+                        1 => {
+                            // Only the visible buffer can change while earlier writes run.
+                            let approved = app
+                                .document_pane
+                                .document_view
+                                .as_ref()
+                                .map(|view| view.state.read(cx).text().clone());
+                            app.save_decision_targets(targets, approved, window, cx);
+                        }
                         2 => {
                             let transition = app.document_pane.finish_transition();
                             for key in targets {
@@ -1674,6 +1682,7 @@ impl TerminalWindow {
     fn save_decision_targets(
         &mut self,
         mut targets: Vec<(String, String)>,
+        approved: Option<gpui_kit::component::Rope>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1692,10 +1701,13 @@ impl TerminalWindow {
                 .document_pane
                 .document_view
                 .as_ref()
-                .is_some_and(|v| v.dirty)
+                .is_some_and(|view| {
+                    view.dirty && approved.as_ref() == Some(view.state.read(cx).text())
+                })
             {
                 self.save_document(window, cx);
             } else {
+                // Prompt again for later edits; an undo to clean needs no write.
                 self.continue_document_transition(window, cx);
             }
             return;
@@ -1750,7 +1762,7 @@ impl TerminalWindow {
                 app.files_panel.git_diff_request.remove(&key);
                 app.request_git_status(&key.0, cx);
                 cx.notify();
-                app.save_decision_targets(targets, window, cx);
+                app.save_decision_targets(targets, approved, window, cx);
             });
         })
         .detach();

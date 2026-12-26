@@ -5750,6 +5750,159 @@ async fn quit_counts_all_worktrees_cancel_preserves_and_save_all_validates_each_
 }
 
 #[gpui_kit::test]
+async fn save_all_rechecks_edits_made_while_another_file_is_being_written(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    for name in ["background.txt", "active.txt"] {
+        std::fs::write(fixture.root.join(name), "base").unwrap();
+        edit_test_buffer(&fixture, &fixture.checkout, name, " draft", cx).await;
+    }
+    let completed = Rc::new(std::cell::Cell::new(false));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        let done = completed.clone();
+        fixture.view.update(cx, |app, cx| {
+            app.request_document_decision(
+                crate::document::Decision::All,
+                Box::new(move |_, _, _| done.set(true)),
+                window,
+                cx,
+            );
+        });
+    })
+    .unwrap();
+    assert_eq!(
+        confirmation_labels(&fixture, cx),
+        ["Cancel", "Save all", "Discard all"]
+    );
+    cx.update_window(fixture.handle, |_, window, cx| {
+        // Deliver the edit in this turn, before the worker can report its result.
+        window
+            .within("dialog")
+            .click(("confirmation-choice", 1usize), cx);
+        let editor = fixture
+            .view
+            .read(cx)
+            .document_pane
+            .document_view
+            .as_ref()
+            .unwrap()
+            .state
+            .clone();
+        editor.update(cx, |editor, cx| {
+            editor.replace_all("base draft plus more".to_owned(), window, cx)
+        });
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        let pane = &fixture.view.read(cx).document_pane;
+        pane.drafts.is_empty()
+            && (pane.pending_document_transition.is_none() || pane.document_transition_prompted)
+    })
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join("background.txt")).unwrap(),
+        "base draft"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join("active.txt")).unwrap(),
+        "base"
+    );
+    assert!(!completed.get());
+    assert_eq!(
+        confirmation_labels(&fixture, cx),
+        ["Cancel", "Save", "Discard"]
+    );
+    answer_confirmation(fixture.handle, "Cancel", cx);
+    cx.run_until_parked();
+    fixture.view.read_with(cx, |app, cx| {
+        let editor = app.document_pane.document_view.as_ref().unwrap();
+        assert!(editor.is_dirty());
+        assert_eq!(
+            editor.state.read(cx).text().to_string(),
+            "base draft plus more"
+        );
+    });
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn save_all_stops_on_a_missing_file_and_retains_the_unwritten_buffers(
+    cx: &mut TestAppContext,
+) {
+    let fixture = open_git(cx);
+    // Inactive files save in reverse key order, followed by the visible one.
+    for name in ["z.txt", "b.txt", "a.txt"] {
+        std::fs::write(fixture.root.join(name), "base").unwrap();
+        edit_test_buffer(&fixture, &fixture.checkout, name, " draft", cx).await;
+    }
+    let missing = fixture.root.join("b.txt");
+    let moved = fixture.root.join("moved.txt");
+    std::fs::rename(&missing, &moved).unwrap();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture
+            .view
+            .update(cx, |app, cx| app.request_window_close(window, cx));
+    })
+    .unwrap();
+    answer_confirmation(fixture.handle, "Save all", cx);
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture
+            .view
+            .read(cx)
+            .document_pane
+            .pending_document_transition
+            .is_none()
+    })
+    .await;
+    assert!(!missing.exists());
+    assert_eq!(std::fs::read_to_string(&moved).unwrap(), "base");
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join("z.txt")).unwrap(),
+        "base draft"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join("a.txt")).unwrap(),
+        "base"
+    );
+    fixture.view.read_with(cx, |app, _| {
+        assert!(!app.interaction.closing);
+        assert!(app.document_pane.has_drafts_in(&fixture.checkout));
+        assert_eq!(app.document_pane.drafts.len(), 1);
+        assert!(app
+            .interaction
+            .toasts
+            .latest_error()
+            .unwrap()
+            .contains("b.txt"));
+    });
+    open(cx, &fixture, "b.txt").await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(editor_text(&fixture, cx), "base draft");
+        std::fs::rename(&moved, &missing).unwrap();
+        window.click("save-document", cx);
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture
+            .view
+            .read(cx)
+            .document_pane
+            .document_view
+            .as_ref()
+            .is_some_and(|view| !view.saving && !view.is_dirty())
+    })
+    .await;
+    assert_eq!(std::fs::read_to_string(&missing).unwrap(), "base draft");
+    open(cx, &fixture, "a.txt").await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(editor_text(&fixture, cx), "base draft");
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
 async fn a_background_close_can_save_with_an_unrelated_dirty_editor_and_no_extra_prompt(
     cx: &mut TestAppContext,
 ) {
