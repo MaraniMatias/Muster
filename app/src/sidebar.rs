@@ -30,7 +30,6 @@ use gpui_kit::{
 };
 use muster_core::workspace::{Checkout, Repo, RepoKind, Session};
 
-use crate::agent_watch::AgentRowState;
 use crate::app::{
     baseline_from_bottom, sidebar_faint_ink, sidebar_name, sidebar_repo_path, sidebar_row_focus,
     sidebar_text_width, toggle, ButtonA11y, TerminalWindow, ViewKind, ViewOpen, ViewPin,
@@ -143,10 +142,6 @@ pub(crate) fn foreground_program_icon(
     color: Hsla,
 ) -> AnyElement {
     match program {
-        ForegroundProgram::OpenCode => Icon::new(IconName::Sparkles)
-            .size(size)
-            .text_color(color)
-            .into_any_element(),
         ForegroundProgram::Pi => div()
             .flex()
             .flex_shrink_0()
@@ -198,46 +193,9 @@ pub(crate) fn session_glyph(
     )
 }
 
-/// The ink an OpenCode row's glyph wears.
-///
-/// The agent's own colour on every state that is the agent's: idle, working and
-/// waiting. A question is the agent at work, so the question wears the agent's
-/// colour too rather than the panel's warning: the glyph says what happened and
-/// the colour says who. A failed turn keeps the error ink, because that one is
-/// the row's own news, and a state nobody could read keeps the warning one.
-pub(crate) fn agent_row_ink(roles: &Roles, state: Option<&AgentRowState>) -> Hsla {
-    match state {
-        Some(state) if state.failed => roles.status.danger_text,
-        Some(state) if state.unavailable => roles.status.warning,
-        Some(state) => state
-            .tint
-            .as_deref()
-            .and_then(crate::theme::service_tint)
-            .unwrap_or(roles.text_muted),
-        None => roles.text_muted,
-    }
-}
-
-/// What a terminal row announces.
-///
-/// The name, the agent's name and how long ago the service last touched the
-/// session, and the state in words: the state is drawn as a colour on a glyph,
-/// and a colour is not something a screen reader reads, so it is spelled out
-/// here. The words are the ones the row shows, so the row and the name it
-/// announces cannot disagree about what the session is doing.
-pub(crate) fn session_row_label(
-    title: &str,
-    agent_suffix: Option<&str>,
-    state_note: &str,
-) -> String {
-    let mut said = format!("Terminal session: {title}");
-    if let Some(suffix) = agent_suffix.filter(|suffix| !suffix.is_empty()) {
-        said.push_str(", ");
-        said.push_str(suffix);
-    }
-    said.push_str(", ");
-    said.push_str(state_note);
-    said
+/// Announce the state in words as well as showing it on the glyph.
+pub(crate) fn session_row_label(title: &str, state_note: &str) -> String {
+    format!("Terminal session: {title}, {state_note}")
 }
 
 /// A short status for verified Pi sessions. Never infer why a turn is blocked.
@@ -2003,35 +1961,7 @@ impl TerminalWindow {
         let busy = status.foreground.running;
         let unknown = status.poll_error.is_some() || status.shell == ShellState::Unknown;
         let program = crate::navigation::foreground_program(status.foreground.app.as_deref());
-        let agent = program == Some(ForegroundProgram::OpenCode);
-        // Only OpenCode uses the OSC title. Share one read between the
-        // display label and the fallback when no session ID is reported.
-        let osc_title = agent.then(|| terminal.shell.session.title()).flatten();
-        let title = session_title(
-            &session.name,
-            status.foreground.app.as_deref(),
-            osc_title.as_deref(),
-        );
-        let agent_state = agent.then(|| {
-            self.opencode_row_state(
-                &session.checkout_id,
-                osc_title.as_deref(),
-                status.opencode.as_ref(),
-            )
-        });
-        // The agent's name and how long ago the service last touched the
-        // session, in the row's trailing slot.
-        let agent_suffix = agent_state.as_ref().and_then(|state| {
-            let mut parts: Vec<String> = Vec::new();
-            if let Some(label) = state.label.as_ref() {
-                parts.push(label.clone());
-            }
-            let elapsed = crate::agent_watch::elapsed_label(state.elapsed);
-            if !elapsed.is_empty() {
-                parts.push(elapsed);
-            }
-            (!parts.is_empty()).then(|| parts.join(" · "))
-        });
+        let title = session_title(&session.name, status.foreground.app.as_deref());
         let badge = pi_badge(&status);
         let blocked = badge.is_some() && status.pi_task == Some(PiTaskState::Blocked);
         // Pi's own state, read only while Pi is what is in front of
@@ -2041,8 +1971,7 @@ impl TerminalWindow {
         let pi_task = badge.and(status.pi_task);
         let pi_state = pi_row_state(pi_task);
         let pi_note = pi_state.note;
-        let failed = !agent
-            && !pi
+        let failed = !pi
             && matches!(status.shell, ShellState::Running)
             && terminal
                 .shell
@@ -2063,14 +1992,12 @@ impl TerminalWindow {
             "blocked"
         } else if !pi_note.is_empty() {
             pi_note
-        } else if let Some(state) = agent_state.as_ref() {
-            state.note.as_str()
         } else if busy {
             "process running"
         } else {
             "idle"
         };
-        let state_label = session_row_label(&title, agent_suffix.as_deref(), state_note);
+        let state_label = session_row_label(&title, state_note);
         let content = if let Some(editing) = self
             .interaction
             .editing
@@ -2114,8 +2041,6 @@ impl TerminalWindow {
                 } else {
                     roles.text_muted
                 }
-            } else if agent {
-                agent_row_ink(&roles, agent_state.as_ref())
             } else if failed {
                 roles.status.danger_text
             } else if busy {
@@ -2123,17 +2048,14 @@ impl TerminalWindow {
             } else {
                 roles.text_muted
             };
-            let working =
-                (pi && pi_state.working) || agent_state.as_ref().is_some_and(|state| state.working);
-            let asking = blocked || agent_state.as_ref().is_some_and(|state| state.asking);
+            let working = pi && pi_state.working;
             let id = id.clone();
             let label = title.clone();
-            let suffix = badge.map(str::to_owned).or(agent_suffix);
             let label_room = self.navigation.sidebar_width - CHILD_TEXT - INSET - CLOSE_SLOT;
             let render = move |window: &Window| {
                 let suffix_limit = (label_room - ROW_GAP - 48.).max(0.);
                 let name_room = label_room
-                    - suffix.as_deref().map_or(0., |text| {
+                    - badge.map_or(0., |text| {
                         sidebar_text_width(window, text, STATE_TEXT)
                             .as_f32()
                             .min(suffix_limit)
@@ -2146,7 +2068,7 @@ impl TerminalWindow {
                     .w_full()
                     .min_w_0()
                     .gap(px(ROW_GAP))
-                    .child(session_glyph(program, working, asking, px(ICON), color))
+                    .child(session_glyph(program, working, blocked, px(ICON), color))
                     .child(
                         div()
                             .id(format!("session-name-{id}"))
@@ -2162,7 +2084,7 @@ impl TerminalWindow {
                             .whitespace_nowrap()
                             .child(sidebar_name(window, &label, name_room)),
                     )
-                    .when_some(suffix, |row, suffix| {
+                    .when_some(badge, |row, suffix| {
                         row.child(
                             div()
                                 .id(SharedString::from(format!("session-agent-{id}")))
@@ -2768,14 +2690,7 @@ impl TerminalWindow {
                             .get(&session.id)
                             .map(|terminal| {
                                 let status = terminal.shell.session.status();
-                                // The title alone: a full snapshot would build the
-                                // whole visible grid to read one string the grid
-                                // already holds.
-                                session_title(
-                                    &session.name,
-                                    status.foreground.app.as_deref(),
-                                    terminal.shell.session.title().as_deref(),
-                                )
+                                session_title(&session.name, status.foreground.app.as_deref())
                             })
                             .unwrap_or_else(|| session.name.clone())
                     }

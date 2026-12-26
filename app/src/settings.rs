@@ -197,20 +197,13 @@ fn storage_row(storage: ReviewStorage) -> usize {
 
 /// Which row of the follow picker a setting is on.
 fn follow_row(mode: FollowWorktree) -> usize {
-    match mode {
-        FollowWorktree::Off => 0,
-        FollowWorktree::Cd => 1,
-        FollowWorktree::Agent => 2,
-        FollowWorktree::Both => 3,
-    }
+    usize::from(mode.follows_cd())
 }
 
 /// The follow mode a row of [`FOLLOW_WORDS`] stands for.
 fn follow_for_row(row: usize) -> FollowWorktree {
     match row {
         1 => FollowWorktree::Cd,
-        2 => FollowWorktree::Agent,
-        3 => FollowWorktree::Both,
         _ => FollowWorktree::Off,
     }
 }
@@ -274,7 +267,7 @@ const SCROLLBAR_WORDS: [&str; 3] = ["Hidden", "While scrolling", "Always"];
 const INDENT_WORDS: [&str; 2] = ["Spaces", "Tabs"];
 const STORAGE_WORDS: [&str; 2] = ["App cache", "This checkout"];
 /// The words a follow setting is chosen with.
-const FOLLOW_WORDS: [&str; 4] = ["Off", "Shell directory", "Agent work", "Both"];
+const FOLLOW_WORDS: [&str; 2] = ["Off", "Shell directory"];
 
 /// The draft this window's panel is editing, if it has one open.
 pub(crate) struct SettingsDraft {
@@ -286,7 +279,7 @@ pub(crate) struct SettingsDraft {
     pub(crate) path: PathBuf,
     /// Everything a control reported. The four sizes are not here; see the module note.
     pub(crate) draft: AppSettings,
-    /// Where an exported review round is written.
+    /// Where an exported review is written.
     ///
     /// A draft field even though `core::navigation` is what persists it, because it is chosen
     /// in this dialog like every other preference and must not take effect before Apply.
@@ -1591,7 +1584,7 @@ impl TerminalWindow {
             ],
             _ => {
                 let storage = draft.review_storage;
-                // Where a round would be written for the mode this row is showing, which is not
+                // Where a review would be written for the mode this row is showing, which is not
                 // necessarily the one on file yet: it is a draft, and the row answers for the draft.
                 let folder = self
                     .diff_pane.open_diff
@@ -1612,14 +1605,12 @@ impl TerminalWindow {
                 // different reasons, and a person who cannot press it has no other way to ask.
                 let clear_reason = match (storage, can_clear) {
                     (ReviewStorage::Workdir, _) => {
-                        "Rounds are written inside the checkout, so there is no cache to clear."
+                        "Reviews are saved in the checkout, so there is no cache to clear."
                     }
                     (_, false) => "Select a checkout first.",
                     _ => "",
                 };
-                let can_forget = !self.review.forgetting;
                 let clear = cx.weak_entity();
-                let forget = cx.weak_entity();
                 vec![
                     select_row(
                         "settings-review-storage",
@@ -1631,8 +1622,8 @@ impl TerminalWindow {
                         saving,
                     ),
                     settings_actions(
-                        "Stored rounds",
-                        "Manage cached files and the history of delivered reviews separately.",
+                        "Cached exports",
+                        "Clear Markdown files from the default review cache.",
                         roles,
                         vec![
                             Button::new("settings-review-clear")
@@ -1645,19 +1636,6 @@ impl TerminalWindow {
                                 .on_click(move |_, _, cx| {
                                     let _ = clear.update(cx, |app, cx| {
                                         app.open_review_clear_confirmation(cx)
-                                    });
-                                })
-                                .into_any_element(),
-                            Button::new("settings-review-forget")
-                                .small()
-                                .label("Forget delivered reviews")
-                                .disabled(!can_forget)
-                                .when(!can_forget, |button| {
-                                    button.resting_tooltip("Forgetting delivered reviews…")
-                                })
-                                .on_click(move |_, _, cx| {
-                                    let _ = forget.update(cx, |app, cx| {
-                                        app.open_opencode_forget_confirmation(cx)
                                     });
                                 })
                                 .into_any_element(),

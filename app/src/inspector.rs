@@ -2100,9 +2100,7 @@ impl TerminalWindow {
         {
             help.push_str(" Unsaved edits aren’t included.");
         }
-        if self.review.opencode_selected() && !busy && included > 0 {
-            help.push_str(" OpenCode stays selected.");
-        }
+
         div()
             .id("changes-review-output")
             .test_support()

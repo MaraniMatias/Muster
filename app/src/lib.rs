@@ -51,7 +51,7 @@ pub mod open_directory;
 /// The worktree creation and removal dialogs.
 pub mod worktree_dialog;
 
-/// What the OpenCode service says, read in the background and drawn in the panel.
+/// Periodic shell directory checks for worktree following.
 pub mod agent_watch;
 
 /// Following the work a terminal is doing into another worktree.

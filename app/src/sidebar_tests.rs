@@ -97,270 +97,23 @@ fn git_repository(base: &Path) -> PathBuf {
     root
 }
 
-/// A session the service reported protects a worktree that has no terminal of its own.
-///
-/// The session may have been started outside this app: the service is the only thing
-/// that knows about it, and where a foreground program was started is not where an
-/// agent is working.
-#[gpui_kit::test]
-fn a_session_the_service_reported_protects_a_worktree_with_no_terminal_of_its_own(
-    cx: &mut TestAppContext,
-) {
-    use muster_core::opencode::observe::AgentSession;
-    let fixture = open_git(cx);
-    let (id, _path) = add_worktree(&fixture, cx);
-    fixture.view.update(cx, |app, _| {
-        let directory = app
-            .navigation
-            .checkout(&id)
-            .expect("the worktree is registered")
-            .canonical_path
-            .clone();
-        app.agent_watch.agent.sessions = vec![AgentSession {
-            id: "ses_a".into(),
-            title: "work".into(),
-            running: true,
-            awaiting_reply: Some(false),
-            directory: Some(PathBuf::from(directory)),
-            ..AgentSession::default()
-        }];
-    });
-    fixture.view.read_with(cx, |app, _| {
-        assert!(
-            app.knows_active_opencode_session(&id),
-            "a session started outside this app protects the worktree"
-        );
-    });
-    close(&fixture, cx);
-}
-
-/// A terminal running OpenCode says what its session is doing, and who is doing it.
-///
-/// The row is a read of what the service says, and the three states it can be in are
-/// the ones the panel has a shape for: working, waiting for an answer, and failed.
-#[gpui_kit::test]
-fn an_opencode_row_says_what_its_session_is_doing(cx: &mut TestAppContext) {
-    use muster_core::opencode::observe::{AgentAgent, AgentSession};
-    let fixture = open_git(cx);
-    add_terminal(&fixture, cx);
-    fixture.view.update(cx, |app, _| {
-        app.agent_watch.agent.sessions = vec![AgentSession {
-            id: "ses_a".into(),
-            title: "work".into(),
-            agent: Some("build".into()),
-            running: true,
-            awaiting_reply: Some(false),
-            updated_at: 1_000,
-            ..AgentSession::default()
-        }];
-        app.agent_watch.agent.catalogs.insert(
-            fixture.checkout.clone(),
-            vec![AgentAgent {
-                id: "build".into(),
-                name: "Build".into(),
-                mode: "primary".into(),
-                color: Some("#5c7cfa".into()),
-                hidden: false,
-            }],
-        );
-    });
-    fixture.view.read_with(cx, |app, _| {
-        let state = app.opencode_row_state(&fixture.checkout, Some("OC | work"), None);
-        assert!(
-            state.working,
-            "a turn that is running is the state that moves"
-        );
-        assert_eq!(state.label.as_deref(), Some("Build"));
-        assert_eq!(state.tint.as_deref(), Some("#5c7cfa"));
-        assert_eq!(state.note, "working");
-        assert_eq!(
-            state.elapsed,
-            Some(((muster_core::opencode::now_millis() - 1_000).max(0) / 1000) as u64)
-        );
-    });
-
-    // A title that names two sessions names neither of them.
-    fixture.view.update(cx, |app, _| {
-        app.agent_watch
-            .agent
-            .sessions
-            .push(muster_core::opencode::observe::AgentSession {
-                id: "ses_b".into(),
-                title: "work".into(),
-                awaiting_reply: Some(false),
-                ..Default::default()
-            });
-    });
-    fixture.view.read_with(cx, |app, _| {
-        let state = app.opencode_row_state(&fixture.checkout, Some("OC | work"), None);
-        assert!(state.unavailable);
-        assert_eq!(state.note, "several sessions with this name");
-        assert!(!state.working);
-    });
-    close(&fixture, cx);
-}
-
-/// A terminal says what its own session is doing, and the report is the one that counts.
-///
-/// The terminal knows which of the service's sessions it is showing and what that
-/// session is doing, and the service does not: a session earns its title by running,
-/// so the turn a person wants to watch is often one whose session cannot be named
-/// from the title. The report is about this terminal, so it is what the row draws.
-#[gpui_kit::test]
-fn an_opencode_row_draws_what_its_terminal_reported(cx: &mut TestAppContext) {
-    use crate::terminal::{OpenCodeReport, OpenCodeState};
-    use muster_core::opencode::observe::{AgentAgent, AgentSession};
-    let fixture = open_git(cx);
-    add_terminal(&fixture, cx);
-    fixture.view.update(cx, |app, _| {
-        // The checkouts the watch asked about, so the catalog is read for this one.
-        app.agent_watch
-            .agent
-            .request(vec![(fixture.checkout.clone(), fixture.root.clone())]);
-        app.agent_watch.agent.sessions = vec![AgentSession {
-            id: "ses_a".into(),
-            title: String::new(),
-            agent: Some("build".into()),
-            running: true,
-            awaiting_reply: Some(false),
-            updated_at: 1_000,
-            directory: Some(fixture.root.clone()),
-            ..Default::default()
-        }];
-        app.agent_watch.agent.catalogs.insert(
-            fixture.checkout.clone(),
-            vec![AgentAgent {
-                id: "build".into(),
-                name: "Build".into(),
-                mode: "primary".into(),
-                color: Some("#5c7cfa".into()),
-                hidden: false,
-            }],
-        );
-    });
-    fixture.view.read_with(cx, |app, _| {
-        // The TUI's own title is the program, because the session has no title
-        // yet, and the report names the session it is showing.
-        let report = OpenCodeReport {
-            state: OpenCodeState::Working,
-            session: Some("ses_a".into()),
-        };
-        let state = app.opencode_row_state(&fixture.checkout, Some("OpenCode"), Some(&report));
-        assert!(state.working, "the row is the one state that moves");
-        assert_eq!(state.note, "working");
-        assert_eq!(state.label.as_deref(), Some("Build"));
-        assert_eq!(state.tint.as_deref(), Some("#5c7cfa"));
-    });
-    close(&fixture, cx);
-}
-
-/// A terminal at OpenCode's home screen is not waiting for an answer.
-///
-/// The service says a session in this checkout is waiting, and it is: it is
-/// another terminal's session. The row is about this terminal, and this terminal
-/// said it is doing nothing.
-#[gpui_kit::test]
-fn an_opencode_row_does_not_borrow_another_terminal_s_state(cx: &mut TestAppContext) {
-    use crate::terminal::{OpenCodeReport, OpenCodeState};
-    use muster_core::opencode::observe::AgentSession;
-    let fixture = open_git(cx);
-    add_terminal(&fixture, cx);
-    fixture.view.update(cx, |app, _| {
-        app.agent_watch.agent.sessions = vec![AgentSession {
-            id: "ses_a".into(),
-            title: String::new(),
-            agent: Some("build".into()),
-            running: false,
-            awaiting_reply: Some(true),
-            updated_at: 1_000,
-            directory: Some(fixture.root.clone()),
-            ..Default::default()
-        }];
-    });
-    fixture.view.read_with(cx, |app, _| {
-        // The report of a terminal that is at the home screen: a state, and no
-        // session at all.
-        let report = OpenCodeReport {
-            state: OpenCodeState::Idle,
-            session: None,
-        };
-        let state = app.opencode_row_state(&fixture.checkout, Some("OpenCode"), Some(&report));
-        assert!(
-            !state.asking,
-            "this terminal is not the one that is waiting"
-        );
-        assert!(!state.working);
-        assert_eq!(state.note, "idle");
-    });
-    close(&fixture, cx);
-}
-
-/// An OpenCode row wears the colour of its own agent.
-///
-/// The colour belongs to the agent: a question is the agent at work, so the question
-/// wears the agent's colour too, and the warning ink is left for a state nobody could
-/// read. A failed turn keeps the error ink, because that one is the row's own news.
-#[gpui_kit::test]
-fn an_opencode_row_wears_the_colour_of_its_agent(cx: &mut TestAppContext) {
-    use crate::agent_watch::AgentRowState;
-    use crate::sidebar::agent_row_ink;
-    use crate::theme::{service_tint, Roles};
-    let fixture = open_git(cx);
-    let roles = fixture.view.read_with(cx, |_, cx| Roles::of(cx));
-    let tint = "#5c7cfa";
-    let state = |working, asking, failed, unavailable| AgentRowState {
-        note: String::new(),
-        label: Some("Build".into()),
-        tint: Some(tint.into()),
-        working,
-        failed,
-        asking,
-        unavailable,
-        elapsed: None,
-    };
-    let agent_ink = service_tint(tint).unwrap();
-    for (working, asking) in [(false, false), (true, false), (false, true)] {
-        assert_eq!(
-            agent_row_ink(&roles, Some(&state(working, asking, false, false))),
-            agent_ink,
-            "the agent's colour wears while it is idle, working and waiting"
-        );
-    }
-    assert_eq!(
-        agent_row_ink(&roles, Some(&state(false, false, true, false))),
-        roles.status.danger_text
-    );
-    assert_eq!(
-        agent_row_ink(&roles, Some(&state(false, false, false, true))),
-        roles.status.warning
-    );
-    // A session nobody could name is not the agent's colour either.
-    assert_eq!(agent_row_ink(&roles, None), roles.text_muted);
-    close(&fixture, cx);
-}
-
-/// The row announces what it shows: the name, the agent and the state in words.
+/// The row announces the session name and state in words.
 ///
 /// The state is drawn as a colour on a glyph, and a colour is not something a
 /// screen reader reads, so the words beside the name are the ones that carry it.
 #[test]
-fn a_terminal_row_announces_the_agent_and_the_state_it_draws() {
+fn a_terminal_row_announces_the_state_it_draws() {
     use crate::sidebar::session_row_label;
     assert_eq!(
-        session_row_label("work", None, "working"),
+        session_row_label("work", "working"),
         "Terminal session: work, working"
     );
     assert_eq!(
-        session_row_label("work", Some("Build · 2m"), "working"),
-        "Terminal session: work, Build · 2m, working"
-    );
-    assert_eq!(
-        session_row_label("work", Some(""), "idle"),
+        session_row_label("work", "idle"),
         "Terminal session: work, idle"
     );
 }
 
-/// A terminal running OpenCode says what its session is doing, and who is doing it.
 #[test]
 fn a_task_name_suggests_a_branch_only_while_the_person_has_not_edited_it() {
     assert_eq!(TerminalWindow::slug_for("Fix login"), "Fix-login");
@@ -663,7 +416,7 @@ fn a_worktree_name_that_does_not_fit_stays_on_one_line(cx: &mut TestAppContext) 
             .clone()
     });
     let opened =
-        navigation::create_worktree(&repo, "native-opencode", "feat/native-opencode", "").unwrap();
+        navigation::create_worktree(&repo, "native-terminal", "feat/native-terminal", "").unwrap();
     let worktree = opened.checkout_id.clone();
     fixture
         .view
@@ -5079,9 +4832,7 @@ fn removal_attempt(
 }
 
 #[gpui_kit::test]
-fn removal_reserves_before_waiting_and_rechecks_pending_navigation_pi_and_identity(
-    cx: &mut TestAppContext,
-) {
+fn removal_reserves_and_rechecks_pending_navigation_pi_and_identity(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
     let (id, path) = add_worktree(&fixture, cx);
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -5094,7 +4845,7 @@ fn removal_reserves_before_waiting_and_rechecks_pending_navigation_pi_and_identi
                 .pending
                 .values()
                 .any(|checkout| checkout == &id));
-            // A pending request accepted before the reservation can complete during HTTP.
+            // A pending request can predate the reservation.
             app.navigation
                 .pending
                 .insert("earlier-shell".into(), id.clone());
@@ -5168,7 +4919,7 @@ fn removal_reserves_before_waiting_and_rechecks_pending_navigation_pi_and_identi
 }
 
 #[gpui_kit::test]
-fn delete_completion_rechecks_activity_that_arrived_during_network_wait(cx: &mut TestAppContext) {
+fn delete_rechecks_activity_after_reservation(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
     let (id, path) = add_worktree(&fixture, cx);
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -5218,84 +4969,6 @@ fn delete_completion_rechecks_activity_that_arrived_during_network_wait(cx: &mut
         path.join(".git").exists(),
         "Git deletion must never start after failed revalidation"
     );
-    close(&fixture, cx);
-}
-
-/// A worktree whose OpenCode activity cannot be read is not archived.
-///
-/// The service is asked before anything is archived, and an answer that could not be
-/// read is not an idle session: the worktree waits for the person instead.
-#[gpui_kit::test]
-fn a_worktree_whose_opencode_activity_cannot_be_read_is_not_archived(cx: &mut TestAppContext) {
-    let fixture = open_git(cx);
-    let (id, _path) = add_worktree(&fixture, cx);
-    // A service that lists a session for the worktree but cannot read the pending
-    // lists: nothing says whether that session is working.
-    let mock = crate::agent_watch::mock::Mock::start(|request| {
-        let directory = request.query_param("directory").unwrap_or_default();
-        let (status, data) = match request.path.as_str() {
-            "/api/session" => (
-                200,
-                serde_json::json!([{ "id": "ses_external", "location": { "directory": directory } }]),
-            ),
-            "/api/form" | "/api/permission/request" => (500, serde_json::json!({})),
-            _ => (200, serde_json::json!({})),
-        };
-        crate::agent_watch::mock::reply(
-            status,
-            serde_json::json!({ "data": data, "location": { "directory": directory } }),
-        )
-    });
-    let home = tempfile::tempdir().unwrap();
-    let state = home.path().join(".local/state/opencode");
-    std::fs::create_dir_all(&state).unwrap();
-    std::fs::write(
-        state.join("service.json"),
-        serde_json::json!({
-            "url": format!("http://127.0.0.1:{}", mock.port()),
-            "password": "secret",
-            "version": "2.0.22",
-        })
-        .to_string(),
-    )
-    .unwrap();
-
-    cx.update_window(fixture.handle, |_, _window, cx| {
-        fixture.view.update(cx, |app, cx| {
-            app.agent_watch.service_home = Some(home.path().to_path_buf());
-            app.dialogs.worktree_removal = Some(WorktreeRemovalDraft {
-                request_id: NEXT_SESSION.fetch_add(1, Ordering::Relaxed),
-                repo_id: fixture.repo_id.clone(),
-                checkout_id: id.clone(),
-                info: None,
-                loading: false,
-                busy: false,
-                dirty_confirmed: false,
-                unmerged_confirmed: false,
-                delete_branch: false,
-                error: None,
-            });
-            app.submit_worktree_archive(cx);
-        });
-    })
-    .unwrap();
-    cx.run_until_parked();
-    fixture.view.read_with(cx, |app, _| {
-        assert!(
-            !app.navigation.archived.contains(&id),
-            "a worktree whose activity could not be read was archived"
-        );
-        let error = app
-            .dialogs
-            .worktree_removal
-            .as_ref()
-            .and_then(|draft| draft.error.as_deref())
-            .unwrap_or_default();
-        assert!(
-            error.contains("could not be verified"),
-            "the refusal says why: {error}"
-        );
-    });
     close(&fixture, cx);
 }
 

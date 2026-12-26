@@ -10,42 +10,6 @@ use serde::{Deserialize, Serialize};
 pub const MAX_NOTE_CONTENT_BYTES: usize = 8 * 1024;
 pub const MAX_NOTE_CODE_BYTES: usize = 8 * 1024;
 pub const MAX_REVIEW_NOTES: usize = 1000;
-/// A review round ships at most this many notes, and the prompt that carries them.
-pub const MAX_ROUND_NOTES: usize = 1000;
-/// A round goes out as one message, so it cannot be larger than one message.
-pub const MAX_ROUND_PROMPT_BYTES: usize = 512 * 1024;
-/// The prefix of the marker embedded in every review prompt.
-pub const ROUND_MARKER_PREFIX: &str = "muster-review";
-/// The fixed instructions every review message starts with.
-pub const AGENT_PROMPT_PREFIX: &str = "You are receiving a code review of this checkout, over the current working tree.\nFix directly what the comments make clear;\nask before touching anything you are unsure about.\n";
-
-/// Builds the marker a round is recognized by. Short, opaque, and unique per round.
-///
-/// It is the deduplication key: it is embedded in the prompt *before* the send is
-/// attempted, so a send whose outcome is unknown can be looked for in the session's
-/// messages instead of guessed at.
-pub fn review_round_marker(round_id: &str) -> String {
-    format!("{ROUND_MARKER_PREFIX}:{round_id}")
-}
-
-/// Builds the prompt for a round: the fixed instructions, the round marker, and the notes.
-///
-/// `marker` already carries the `muster-review:` prefix, so it is embedded verbatim:
-/// the deduplication key must be exactly what the session will hold.
-pub fn build_round_prompt(review_markdown: &str, marker: &str) -> String {
-    format!("{AGENT_PROMPT_PREFIX}\n[{marker}]\n{review_markdown}")
-}
-
-/// Rejects a prompt that cannot be delivered as one message.
-pub fn check_round_prompt(prompt: &str) -> Result<(), String> {
-    if prompt.trim().is_empty() {
-        return Err("a review round cannot be empty".into());
-    }
-    if prompt.len() > MAX_ROUND_PROMPT_BYTES {
-        return Err("the review is too large to send to the agent in one message".into());
-    }
-    Ok(())
-}
 
 /// Where exported review markdown is saved.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,16 +118,13 @@ pub enum AnchorOutcome {
     Unknown,
 }
 
-/// Detect drift at the first line of a range. This is not a content identifier:
-/// use [`review_note_key`] for delivery, which includes the entire captured range.
+/// Detect drift at the first line of a range. Use [`review_note_key`] to compare
+/// the entire captured range.
 pub fn review_anchor_hash(code: &str) -> String {
     digest_text(code.split('\n').next().unwrap_or_default())
 }
 
-/// Every byte of `text`, as one digest.
-///
-/// FNV-1a over the whole string rather than its first line. It answers whether a line
-/// has drifted; it is not used for persistent review deduplication.
+/// FNV-1a over the whole string, used to detect drift rather than identify notes.
 pub fn digest_text(text: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in text.as_bytes() {
@@ -173,13 +134,10 @@ pub fn digest_text(text: &str) -> String {
     format!("{hash:016x}")
 }
 
-/// A note as one canonical string: what a round that carried it claimed about it.
+/// A canonical snapshot of the note's identity and content.
 ///
-/// Only what would be **delivered** is in it — the id, the checkout, the file, the side,
-/// the line range, the comment and the code it was captured with. Drift bookkeeping is
-/// deliberately left out: `outdated` flips because the working tree moved and
-/// `code_hash` is the anchor's own fingerprint, so carrying either would report a comment
-/// that was already delivered as a new one and put it on the wire a second time.
+/// Drift bookkeeping is excluded: changes to `outdated` or `code_hash` do not
+/// mean the user edited the note while it was being copied or exported.
 ///
 /// Each field writes its own byte length first, so a comment that contains the separator
 /// cannot be spelled the same as a path that ends with it, and what comes back is the
@@ -192,7 +150,7 @@ pub fn review_note_snapshot(note: &ReviewNote) -> String {
         .map(|line| line.to_string())
         .unwrap_or_default();
     let mut snapshot = String::new();
-    // A suggestion cannot settle a comment with identical text, or vice versa.
+    // A suggestion and a comment with identical text are distinct notes.
     if note.content.is_suggestion() {
         snapshot.push_str("suggestion:");
     }
@@ -214,17 +172,8 @@ pub fn review_note_snapshot(note: &ReviewNote) -> String {
     snapshot
 }
 
-/// What a round that claimed `note` keeps about it.
-///
-/// The note's id and a digest of the canonical string above, which is equality
-/// compressed: what a duplicate send is decided against is whether two notes are the
-/// same note, and a key carries that without carrying the comment and the captured
-/// source the note is made of. That is the whole difference between a store that can
-/// give bytes back and one that cannot: the canonical string is unbounded per note, so
-/// keeping it per round is keeping the reviews themselves forever.
-///
-/// The canonical snapshot is hashed with SHA-256: unlike a short drift fingerprint,
-/// this key is used to decide whether a persistent user review may be sent again.
+/// The note id and SHA-256 digest of its snapshot. Completion of a copy or
+/// export must not remove a note edited after that snapshot was taken.
 pub fn review_note_key(note: &ReviewNote) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(review_note_snapshot(note).as_bytes());
@@ -238,16 +187,8 @@ pub fn review_note_key(note: &ReviewNote) -> String {
     format!("{}:{hex}", note.id)
 }
 
-/// Refuses a note that could not be delivered as a comment about a line.
-///
-/// Asked where a note becomes durable and where the review goes on the wire, so a note
-/// assembled from a stale or forged source cannot become part of a round: an empty
-/// comment, a file that is not inside the checkout, a range no diff line has, or a body
-/// too big to send as one message.
+/// Validate the note's identity, checkout-relative path, range and content limits.
 pub fn check_review_note(note: &ReviewNote) -> Result<(), String> {
-    // The id is one line of one field in the store: a round's claim is its ids beside
-    // their digests, one per line, and an id with a line break in it would split a key
-    // in half and leave a delivered note looking unsent.
     if note.id.trim().is_empty() || note.id.len() > 256 || note.id.chars().any(char::is_control) {
         return Err("a review note needs an identifier".into());
     }
@@ -756,9 +697,7 @@ mod tests {
             assert_ne!(review_note_key(&other), review_note_key(&note), "{other:?}");
         }
 
-        // The point of a key rather than the canonical string: it does not grow with
-        // the note it stands for, which is what lets a round that has given its notes
-        // up still be judged by them.
+        // The key does not grow with the comment or captured code.
         let base = ReviewNote {
             content: ReviewContent::Comment("c".repeat(MAX_NOTE_CONTENT_BYTES)),
             code: "x".repeat(MAX_NOTE_CODE_BYTES),

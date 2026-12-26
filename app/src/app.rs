@@ -465,7 +465,6 @@ impl ButtonA11y for Button {
 #[derive(PartialEq, Eq)]
 struct TerminalRowStatus {
     status: crate::terminal::SessionStatus,
-    title: Option<String>,
     last_exit: Option<i32>,
 }
 
@@ -674,11 +673,9 @@ pub(crate) struct TerminalsState {
     pub(crate) follow_worktree: FollowWorktree,
     /// What the follow logic remembers about each terminal.
     pub(crate) follow_states: HashMap<String, crate::follow::FollowState>,
-    /// The completion cursor of each session the follow logic has read.
-    pub(crate) follow_cursors: HashMap<String, crate::follow::SessionFollow>,
     pub(crate) follow_revision: u64,
-    pub(crate) follow_enabled_at: i64,
-    pub(crate) follow_task: Option<crate::follow::FollowTask>,
+    pub(crate) follow_task: Option<Task<()>>,
+    pub(crate) follow_watch: Option<Task<()>>,
     pub(crate) owner: Arc<SessionOwner>,
     pub(crate) latest_terminal_request: Option<String>,
 }
@@ -804,23 +801,6 @@ pub(crate) struct WindowFrame {
     viewport: Size<Pixels>,
 }
 
-pub(crate) struct AgentWatch {
-    /// What the OpenCode service says about its sessions and agents.
-    ///
-    /// Read in the background and drawn in the panel: a row says what its session is
-    /// doing, and a review round is sent to one of the sessions this names.
-    pub(crate) agent: crate::agent_watch::AgentState,
-    /// The watch that reads the OpenCode service, for this window's life.
-    pub(crate) _agent_watch: Option<Task<()>>,
-    /// Where the OpenCode service registers itself, which is where the removal guard
-    /// looks for it.
-    ///
-    /// The same home the service watch reads, resolved once when the window opens: a
-    /// test may point it at another home so the guard can be driven against a service
-    /// of its own.
-    pub(crate) service_home: Option<PathBuf>,
-}
-
 pub struct TerminalWindow {
     pub(crate) navigation: Navigation,
     pub(crate) document_pane: DocumentPane,
@@ -829,7 +809,6 @@ pub struct TerminalWindow {
     pub(crate) diff_pane: DiffPane,
     pub(crate) interaction: Interaction,
     pub(crate) review: crate::review::ReviewState,
-    pub(crate) agent_watch: AgentWatch,
     pub(crate) dialogs: Dialogs,
     pub(crate) membership_revision: u64,
     /// What the person last said this window should show.
@@ -1138,7 +1117,7 @@ impl LiveTerminal {
 }
 
 impl TerminalsState {
-    /// Inactive shells can change their title or exit status without waking the window.
+    /// Inactive shells can change their status without waking the window.
     fn rows_changed(&self, previous: &mut HashMap<String, TerminalRowStatus>) -> bool {
         let terminals = &self.terminals;
         let mut changed = previous.len() != terminals.len();
@@ -1147,7 +1126,6 @@ impl TerminalsState {
             let session = &terminal.shell.session;
             let current = TerminalRowStatus {
                 status: session.status(),
-                title: session.title(),
                 last_exit: session.last_command_exit(),
             };
             if previous.get(id) != Some(&current) {
@@ -1214,17 +1192,6 @@ impl TerminalsState {
         processes.iter().any(|(_, directory)| {
             muster_core::pi::protects_checkout(directory.as_deref(), checkout)
         })
-    }
-}
-
-impl AgentWatch {
-    /// Whether this app has already seen an OpenCode session working in this directory.
-    ///
-    /// The record of what the last read said, and what makes an unreadable service a
-    /// refusal rather than a stale "idle": a session that was working a moment ago may
-    /// still be working now, and nothing has said otherwise.
-    fn protects_checkout(&self, checkout: &Path) -> bool {
-        self.agent.protects_directory(checkout)
     }
 }
 
@@ -1314,10 +1281,9 @@ impl TerminalWindow {
                 terminals: HashMap::new(),
                 follow_worktree: FollowWorktree::default(),
                 follow_states: HashMap::new(),
-                follow_cursors: HashMap::new(),
                 follow_revision: 0,
-                follow_enabled_at: muster_core::opencode::now_millis(),
                 follow_task: None,
+                follow_watch: None,
                 owner: SessionOwner::new(backend, owns_backend),
                 latest_terminal_request: None,
             },
@@ -1385,11 +1351,6 @@ impl TerminalWindow {
                 pending_row_choice: None,
             },
             review: crate::review::ReviewState::default(),
-            agent_watch: AgentWatch {
-                agent: crate::agent_watch::AgentState::default(),
-                _agent_watch: None,
-                service_home: crate::agent_watch::home_directory(),
-            },
             interaction: Interaction {
                 toasts: crate::toast::ToastStack::default(),
                 opening: false,
@@ -1480,8 +1441,8 @@ impl TerminalWindow {
         })
         .detach();
         app.start_maintenance(cx);
-        app.start_agent_watch(cx);
         app.terminals_state.follow_worktree = follow_setting();
+        app.start_follow_watch(cx);
         app
     }
 
@@ -2938,44 +2899,6 @@ impl TerminalWindow {
             .checkout_has_running_pi(Path::new(&checkout.canonical_path))
     }
 
-    /// Whether an OpenCode session is working in this checkout, as the service says.
-    ///
-    /// The service is asked, not the operating system: a session that was started
-    /// outside this app has no process of this app's to look at, and where a
-    /// foreground program was started is not where an agent is working.
-    ///
-    /// The read is off the window's thread: a service that takes its time must not
-    /// hold the panel while somebody waits for an answer about a worktree.
-    fn opencode_activity_read(
-        &self,
-        checkout_id: &str,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<Option<bool>, String>> {
-        let directory = self
-            .navigation
-            .checkout(checkout_id)
-            .map(|checkout| PathBuf::from(&checkout.canonical_path));
-        let home = self.agent_watch.service_home.clone();
-        cx.background_executor().spawn(async move {
-            let home = home.ok_or("The home directory is unavailable.")?;
-            let directory = directory.ok_or("The worktree is no longer available.")?;
-            crate::agent_watch::read_activity(&home, &directory)
-        })
-    }
-
-    /// Whether this app has already seen an OpenCode session working in this checkout.
-    ///
-    /// The record of what the last read said, and what makes an unreadable service a
-    /// refusal rather than a stale "idle": a session that was working a moment ago may
-    /// still be working now, and nothing has said otherwise.
-    pub(crate) fn knows_active_opencode_session(&self, checkout_id: &str) -> bool {
-        let Some(checkout) = self.navigation.checkout(checkout_id) else {
-            return false;
-        };
-        self.agent_watch
-            .protects_checkout(Path::new(&checkout.canonical_path))
-    }
-
     /// Follow the task name into the branch, until the person takes the branch
     /// over by typing in it. Editing it is not reversible here: a rename would
     /// silently move a branch the person had already chosen.
@@ -3357,7 +3280,7 @@ impl TerminalWindow {
         } else {
             // A move the person made by hand is not undone by an observation that is
             // older than it.
-            let now = muster_core::opencode::now_millis();
+            let now = std::time::Instant::now();
             let state = self
                 .terminals_state
                 .follow_states
@@ -3442,8 +3365,7 @@ impl TerminalWindow {
         cx.notify();
     }
 
-    /// Reserve before yielding to the network. Every opening/moving path consults
-    /// this set; the final check still distrusts facts captured before the yield.
+    /// Reserve the checkout against new terminals and moves until removal finishes.
     fn reserve_worktree_removal(
         &mut self,
         id: &str,
@@ -3568,45 +3490,10 @@ impl TerminalWindow {
             );
             return;
         }
-        // The service is asked before anything is archived: an OpenCode session that
-        // was started outside this app has no terminal of this app's to look at, and
-        // archiving a worktree somebody is working in loses their work.
         let Some(check) = self.reserve_worktree_removal(&id, request_id, cx) else {
             return;
         };
-        let previously_active = self.knows_active_opencode_session(&id);
-        let read = self.opencode_activity_read(&id, cx);
-        cx.notify();
-        cx.spawn(async move |view, cx| {
-            let outcome = read.await;
-            let _ = view.update(cx, |app, cx| {
-                let previously_active = previously_active || app.knows_active_opencode_session(&id);
-                let message = match &outcome {
-                    Err(error) => Some(error.clone()),
-                    _ => None,
-                };
-                match crate::agent_watch::activity_verdict(outcome, previously_active) {
-                    crate::agent_watch::ActivityVerdict::Busy => app.worktree_removal_error(
-                        request_id,
-                        "An OpenCode session is working in this worktree. Stop it before archiving this worktree."
-                            .into(),
-                        cx,
-                    ),
-                    crate::agent_watch::ActivityVerdict::Unreadable => app.worktree_removal_error(
-                        request_id,
-                        format!(
-                            "{} OpenCode activity could not be verified, so this worktree is not archived.",
-                            message.unwrap_or_default()
-                        ),
-                        cx,
-                    ),
-                    crate::agent_watch::ActivityVerdict::Clear => {
-                        app.archive_worktree(check, cx)
-                    }
-                }
-            });
-        })
-        .detach();
+        self.archive_worktree(check, cx);
     }
 
     /// The worktree is archived, once nothing is working in it.
@@ -3754,44 +3641,11 @@ impl TerminalWindow {
             confirm_unmerged,
             delete_branch,
         };
-        // The service is asked before anything is deleted, for the same reason it is
-        // asked before anything is archived.
         let Some(check) = self.reserve_worktree_removal(&id, request_id, cx) else {
             return;
         };
-        let previously_active = self.knows_active_opencode_session(&id);
-        let read = self.opencode_activity_read(&id, cx);
         cx.notify();
-        cx.spawn_in(window, async move |view, cx| {
-            let outcome = read.await;
-            let _ = view.update_in(cx, |app, window, cx| {
-                let previously_active = previously_active || app.knows_active_opencode_session(&id);
-                let message = match &outcome {
-                    Err(error) => Some(error.clone()),
-                    _ => None,
-                };
-                match crate::agent_watch::activity_verdict(outcome, previously_active) {
-                    crate::agent_watch::ActivityVerdict::Busy => app.worktree_removal_error(
-                        request_id,
-                        "An OpenCode session is working in this worktree. Stop it before deleting this worktree."
-                            .into(),
-                        cx,
-                    ),
-                    crate::agent_watch::ActivityVerdict::Unreadable => app.worktree_removal_error(
-                        request_id,
-                        format!(
-                            "{} OpenCode activity could not be verified, so this worktree is not deleted.",
-                            message.unwrap_or_default()
-                        ),
-                        cx,
-                    ),
-                    crate::agent_watch::ActivityVerdict::Clear => app.remove_worktree_now(
-                        repo, checkout, confirmation, check, window, cx,
-                    ),
-                }
-            });
-        })
-        .detach();
+        self.remove_worktree_now(repo, checkout, confirmation, check, window, cx);
     }
 
     /// The worktree is deleted, once nothing is working in it.
@@ -4028,8 +3882,6 @@ impl TerminalWindow {
             && self.review.composer.is_none()
             && self.review.delete_confirmation.is_none()
             && !self.review.clear_confirmation
-            && !self.review.forget_confirmation
-            && self.review.opencode_choice.is_none()
             && !window.has_active_dialog(cx)
             && !window.has_active_sheet(cx)
     }
@@ -4208,10 +4060,7 @@ impl TerminalWindow {
         let status = terminal.status();
         let app = status.foreground.app.as_deref();
         let program = foreground_program(app);
-        let title = (program == Some(ForegroundProgram::OpenCode))
-            .then(|| terminal.title())
-            .flatten();
-        Some((session_title(&session.name, app, title.as_deref()), program))
+        Some((session_title(&session.name, app), program))
     }
 }
 
@@ -4334,8 +4183,6 @@ impl Render for TerminalWindow {
                     .map(|draft| self.worktree_removal_dialog(draft, cx))
             })
             .or_else(|| self.review_clear_dialog(cx))
-            .or_else(|| self.opencode_choice_dialog(cx))
-            .or_else(|| self.opencode_forget_dialog(cx))
             .or_else(|| self.review_delete_dialog(cx))
             .or_else(|| {
                 self.dialogs

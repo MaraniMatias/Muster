@@ -10,7 +10,7 @@ use gpui_kit::{
 use muster_core::workspace::{Checkout, Repo, RepoKind, Session};
 
 use super::{dismiss, open_search_dialog};
-use crate::app::{LiveTerminal, TerminalWindow};
+use crate::app::TerminalWindow;
 use crate::navigation::{checkout_title, foreground_program, session_title, ForegroundProgram};
 use crate::sidebar::{pi_badge, session_glyph};
 use crate::terminal::{PiTaskState, SessionStatus, ShellState};
@@ -39,10 +39,7 @@ fn candidates(app: &TerminalWindow) -> impl Iterator<Item = (&Repo, &Checkout, &
     })
 }
 
-fn live<'a>(
-    app: &'a TerminalWindow,
-    session: &Session,
-) -> Option<(&'a LiveTerminal, SessionStatus)> {
+fn live(app: &TerminalWindow, session: &Session) -> Option<SessionStatus> {
     let terminal = app.terminals_state.terminals.get(&session.id)?;
     if terminal.checkout_id != session.checkout_id
         || app.interaction.closing_sessions.contains(&session.id)
@@ -50,7 +47,7 @@ fn live<'a>(
         return None;
     }
     let status = terminal.shell.session.status();
-    (!matches!(status.shell, ShellState::Exited { .. })).then_some((terminal, status))
+    (!matches!(status.shell, ShellState::Exited { .. })).then_some(status)
 }
 
 pub(super) fn available(app: &TerminalWindow) -> bool {
@@ -394,18 +391,11 @@ pub(super) fn open(
 ) {
     let mut rows = Vec::new();
     for (repo, checkout, session) in candidates(app) {
-        let Some((terminal, status)) = live(app, session) else {
+        let Some(status) = live(app, session) else {
             continue;
         };
         let program = foreground_program(status.foreground.app.as_deref());
-        let title = (program == Some(ForegroundProgram::OpenCode))
-            .then(|| terminal.shell.session.title())
-            .flatten();
-        let name = session_title(
-            &session.name,
-            status.foreground.app.as_deref(),
-            title.as_deref(),
-        );
+        let name = session_title(&session.name, status.foreground.app.as_deref());
         // A plain directory has no branch. A Git branch can legitimately
         // have the same name as its repository; keep both in that case.
         let branch = if repo.kind == RepoKind::Plain && checkout.branch.is_none() {

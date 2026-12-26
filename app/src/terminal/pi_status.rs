@@ -331,7 +331,7 @@ mod tests {
         assert_eq!(parse_program_status("state=working:kind=question"), None);
         assert_eq!(parse_program_status("state=blocked:kind=elsewhere"), None);
         // A program that names itself as something else.
-        assert_eq!(parse_program_status("state=working:app=opencode"), None);
+        assert_eq!(parse_program_status("state=working:app=other"), None);
         // A message that is not base64.
         assert_eq!(parse_program_status("state=working:msg=not base64!"), None);
         // A payload past the bound.

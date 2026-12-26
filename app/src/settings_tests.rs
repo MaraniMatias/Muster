@@ -101,11 +101,7 @@ const SECTIONS: [(&str, &[&str]); 4] = [
     ),
     (
         "settings-section-review",
-        &[
-            "settings-review-storage",
-            "settings-review-clear",
-            "settings-review-forget",
-        ],
+        &["settings-review-storage", "settings-review-clear"],
     ),
 ];
 
@@ -1198,29 +1194,21 @@ fn graphite_preserves_independent_opacities_and_reset_can_be_canceled(cx: &mut T
     dispose(&panel.fixture, cx);
 }
 
-/// The two maintenance actions share one line and are no wider than they read.
-///
-/// They used to be rows of their own, which stretched each of them across the whole
-/// panel: two full-width bars with a label centred in each, the width a toolbar is
-/// drawn at and the place a maintenance command must not be given.
 #[gpui_kit::test]
-fn the_review_actions_share_a_line_and_are_not_the_width_of_the_panel(cx: &mut TestAppContext) {
+fn review_cache_action_is_compact_and_right_aligned(cx: &mut TestAppContext) {
     let panel = open_panel(cx);
     select_section(cx, &panel, 3);
     cx.update_window(panel.fixture.handle, |_, window, _| {
         let row = window.find("settings-review-storage").bounds();
         let clear = window.find("settings-review-clear").bounds();
-        let forget = window.find("settings-review-forget").bounds();
+        let content = window.find("settings-content").bounds();
         assert!(
-            (clear.origin.y - forget.origin.y).abs() < px(1.),
-            "the two actions are one line: {clear:?} {forget:?}"
+            clear.size.width < content.size.width / 2.,
+            "{clear:?} {content:?}"
         );
-        // Right-aligned to the row's own edge, with only the gap between them
-        // left over: that is what two buttons as wide as they read look like.
-        let content_right = row.origin.x + row.size.width;
         assert!(
-            clear.origin.x + clear.size.width + px(8.) + forget.size.width - content_right < px(1.),
-            "neither action was stretched across the panel: {clear:?} {forget:?} {row:?}"
+            (clear.right() - row.right()).abs() < px(1.),
+            "{clear:?} {row:?}"
         );
     })
     .unwrap();

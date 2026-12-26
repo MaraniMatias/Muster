@@ -672,27 +672,15 @@ pub(crate) fn checkout_title(repo: &Repo, checkout: &Checkout) -> String {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ForegroundProgram {
-    OpenCode,
     Pi,
 }
 
 pub(crate) fn foreground_program(app: Option<&str>) -> Option<ForegroundProgram> {
-    match app {
-        Some(app) if app.eq_ignore_ascii_case("opencode") => Some(ForegroundProgram::OpenCode),
-        Some(app) if app.eq_ignore_ascii_case("pi") => Some(ForegroundProgram::Pi),
-        _ => None,
-    }
+    app.filter(|app| muster_core::pi::is_pi(app))
+        .map(|_| ForegroundProgram::Pi)
 }
 
-pub(crate) fn session_title(name: &str, app: Option<&str>, title: Option<&str>) -> String {
-    if foreground_program(app) == Some(ForegroundProgram::OpenCode)
-        && let Some(title) = title
-            .and_then(|title| title.strip_prefix("OC | "))
-            .map(str::trim)
-            .filter(|title| !title.is_empty() && *title != "OpenCode")
-    {
-        return title.into();
-    }
+pub(crate) fn session_title(name: &str, app: Option<&str>) -> String {
     // The name the operating system gives is the program's own, and a row that
     // said `pi` where the program says `Pi` would be the only place in the
     // panel that spells a name differently from the thing it names.
@@ -1276,29 +1264,13 @@ mod tests {
     }
 
     #[test]
-    fn process_identity_gates_agent_title_and_program_icon() {
-        assert_eq!(session_title("renamed", None, Some("OC | old")), "renamed");
-        assert_eq!(session_title("sh", Some("nvim"), Some("OC | old")), "nvim");
-        assert_eq!(
-            foreground_program(Some("opencode")),
-            Some(ForegroundProgram::OpenCode)
-        );
-        assert_eq!(
-            foreground_program(Some("OpenCode")),
-            Some(ForegroundProgram::OpenCode)
-        );
+    fn process_identity_gates_the_title_and_program_icon() {
+        assert_eq!(session_title("renamed", None), "renamed");
+        assert_eq!(session_title("sh", Some("nvim")), "nvim");
         assert_eq!(foreground_program(Some("pi")), Some(ForegroundProgram::Pi));
+        assert_eq!(foreground_program(Some("Pi")), Some(ForegroundProgram::Pi));
         assert_eq!(foreground_program(Some("bash")), None);
-        assert_eq!(
-            session_title("sh", Some("opencode"), Some("OC | OC | nested")),
-            "OC | nested"
-        );
-        assert_eq!(
-            session_title("sh", Some("opencode"), Some("OC | OpenCode")),
-            "opencode"
-        );
-        // Pi is the program, and the row says the program's own name for it.
-        assert_eq!(session_title("sh", Some("pi"), None), "Pi");
+        assert_eq!(session_title("sh", Some("pi")), "Pi");
     }
     #[test]
     fn a_header_path_gives_up_segments_and_not_its_tail() {

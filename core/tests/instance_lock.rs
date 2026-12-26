@@ -32,7 +32,6 @@ fn lock_child() {
         use muster_core::{
             files::{clear_review_exports, export_review_markdown},
             navigation::PanelLayout,
-            opencode::{Destination, RoundStore},
             profile::Profile,
             review::ReviewStorage,
             settings, window,
@@ -70,11 +69,6 @@ fn lock_child() {
         save(&state, &workspace).unwrap();
         settings::save(&prefs, &settings::AppSettings::default()).unwrap();
         window::save(&frame, &geometry).unwrap();
-        let store = RoundStore::open(directory).unwrap();
-        assert_eq!(store.path(), root.join("opencode-rounds.json"));
-        store
-            .set_destination("test", Destination::Markdown)
-            .unwrap();
         for (storage, folder) in [
             (ReviewStorage::Default, root.join("tmp/reviews")),
             (

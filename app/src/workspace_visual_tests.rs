@@ -8,7 +8,6 @@ use muster_core::review::{review_anchor_hash, ReviewNote, ReviewSide};
 fn workspace(material: Material, narrow: bool, cx: &mut Context<TerminalWindow>) -> TerminalWindow {
     // No startup, login shell, services, state writer or Git discovery.
     let mut app = TerminalWindow::empty(Arc::new(TerminalBackend::default()), true, cx);
-    app.agent_watch.service_home = None;
     app.frame.system_material = material;
     app.frame.material = material;
     let id = String::from("checkout");
@@ -1195,27 +1194,7 @@ fn review_gallery(cx: &mut HeadlessAppContext, directory: &std::path::Path) {
             window.render_frame(cx);
             view.update(cx, |app, cx| {
                 assert_eq!(app.review.notes_for("checkout", None), 1);
-                // No transport: render the choice for a synthetic snapshot,
-                // then use Cancel without starting a round.
-                app.review.opencode_choice = Some(crate::review::OpenCodeReview {
-                    checkout: app.navigation.checkout("checkout").unwrap().clone(),
-                    session_id: None,
-                    notes: app.review.notes["checkout"].clone(),
-                    markdown: "Example review".into(),
-                    title: "Example review".into(),
-                });
-                cx.notify();
-            });
-        })
-        .unwrap();
-        capture_frame(cx, handle, directory, &prefix, "send-choice");
-        cx.update_window(handle, |_, window, cx| {
-            assert!(window.find("queue-opencode-send").visible());
-            window.click("cancel-opencode-send", cx);
-            window.render_frame(cx);
-            view.update(cx, |app, cx| {
-                assert!(app.review.opencode_choice.is_none());
-                assert_eq!(app.review.notes_for("checkout", None), 1);
+
                 app.files_panel
                     .git_status
                     .get_mut("checkout")
@@ -1309,7 +1288,6 @@ fn file_gallery(cx: &mut HeadlessAppContext, output: &std::path::Path) {
         .open_window(size(px(900.), px(600.)), |window, cx| {
             let app = cx.new(|cx| {
                 let mut app = TerminalWindow::empty(Default::default(), true, cx);
-                app.agent_watch.service_home = None;
                 app.navigation.merge(
                     navigation::OpenedDirectory {
                         repo,

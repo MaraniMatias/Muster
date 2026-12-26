@@ -41,7 +41,6 @@ pub(crate) enum PaletteAction {
     NewWorktree,
     CloseTerminal,
     ExportReview,
-    SendReview,
 }
 
 const ACTIONS: &[(PaletteAction, &str)] = &[
@@ -56,7 +55,6 @@ const ACTIONS: &[(PaletteAction, &str)] = &[
     (PaletteAction::NewWorktree, "New worktree…"),
     (PaletteAction::CloseTerminal, "Close terminal"),
     (PaletteAction::ExportReview, "Export review as Markdown"),
-    (PaletteAction::SendReview, "Send review to OpenCode"),
 ];
 
 fn new_terminal_checkout(app: &TerminalWindow) -> Option<&str> {
@@ -119,8 +117,7 @@ impl PaletteAction {
             | Self::FindFiles
             | Self::SwitchSession
             | Self::CloseTerminal
-            | Self::ExportReview
-            | Self::SendReview => None,
+            | Self::ExportReview => None,
         }
     }
 
@@ -157,20 +154,12 @@ impl PaletteAction {
                     .any(|c| c.is_primary && !c.is_missing)
                     .then_some(&repo.id)
             }
-            Self::ExportReview | Self::SendReview => {
+            Self::ExportReview => {
                 let (_, checkout) = git_source()?;
                 let review = &app.review;
                 if app.diff_pane.open_diff.as_ref()?.0 != checkout.id
+                    || review.output_busy()
                     || review.notes_for(&checkout.id, None) == 0
-                    || review.exporting
-                    || review.destination_busy
-                    || review.opencode_loading
-                {
-                    return None;
-                }
-                if self == Self::SendReview
-                    && (!review.opencode_selected()
-                        || !crate::review::can_start_opencode_round(&review.opencode_rounds))
                 {
                     return None;
                 }
@@ -205,7 +194,6 @@ impl PaletteAction {
             Self::NewWorktree => app.open_worktree_dialog(target, window, cx),
             Self::CloseTerminal => app.request_close_terminal(target, window, cx),
             Self::ExportReview => app.export_review(window, cx),
-            Self::SendReview => app.send_review_to_opencode(window, cx),
         }
     }
 

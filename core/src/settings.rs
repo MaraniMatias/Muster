@@ -7,11 +7,11 @@
 //!
 //! ## Why no version
 //!
-//! The two stores this crate keeps beside it refuse a file this build cannot read,
-//! because each holds someone's work: checkouts they registered, rounds that owe a
-//! service a decision. So each is one shape with every field required, and a shape
-//! that changes is changed in place -- there is no number to move. A preference
-//! holds no work: re-picking a font size costs nothing, and no preference can be
+//! The workspace file holds registered checkouts, so this crate refuses a file it
+//! cannot read. Every field is required, and the shape changes in place without a
+//! version number.
+//!
+//! A preference holds no work: re-picking a font size costs nothing. No preference can be
 //! half-read into a wrong state, since every field here is either a number inside a
 //! documented range or a closed set of spellings. So every field defaults, an
 //! unknown key is a key this build ignores, and this file is the one document in
@@ -94,35 +94,20 @@ pub enum TerminalScrollbarMode {
 /// process's working directory or feeds a directory to a program in front of the
 /// shell: a row is a row, and where it is filed says which worktree the person is
 /// looking at.
-///
-/// Both is the default, and the reason is that a row's job is to say where the work
-/// is: the work is the directory the shell is sitting in, or the place an agent
-/// session is working, and a row that stays under the worktree a terminal was opened
-/// in says where it was opened rather than where it is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FollowWorktree {
-    /// Follow neither a shell's working directory nor an agent's work.
+    /// Keep the row in its current worktree.
     Off,
-    /// Follow the directory the shell is in, when that is another registered worktree.
-    Cd,
-    /// Follow the work an agent session is doing, when that is another registered
-    /// worktree.
-    Agent,
-    /// Follow both.
+    /// Follow the shell directory across registered worktrees.
     #[default]
-    Both,
+    Cd,
 }
 
 impl FollowWorktree {
     /// Whether a shell's working directory is followed.
     pub fn follows_cd(self) -> bool {
-        matches!(self, Self::Cd | Self::Both)
-    }
-
-    /// Whether an agent session's work is followed.
-    pub fn follows_agent(self) -> bool {
-        matches!(self, Self::Agent | Self::Both)
+        matches!(self, Self::Cd)
     }
 }
 
@@ -486,15 +471,12 @@ mod tests {
 
     /// A terminal's row follows the work it is doing out of the box.
     ///
-    /// The shell's own directory and the agent's work are the two halves of the same
-    /// question, and Legacy followed both: a row under the worktree a terminal was
-    /// opened in says where it was opened, not where it is.
+    /// Shell directory tracking is enabled by default.
     #[test]
     fn the_follow_is_on_by_default() {
         let follow = AppSettings::default().terminal.follow_worktree;
-        assert_eq!(follow, FollowWorktree::Both);
+        assert_eq!(follow, FollowWorktree::Cd);
         assert!(follow.follows_cd());
-        assert!(follow.follows_agent());
     }
 
     #[test]
@@ -520,7 +502,7 @@ mod tests {
                 selection_copy: false,
                 scrollbar: TerminalScrollbarMode::Always,
                 shell_integration: false,
-                follow_worktree: FollowWorktree::Both,
+                follow_worktree: FollowWorktree::Cd,
             },
             editor: EditorSettings {
                 font_size: 15.0,

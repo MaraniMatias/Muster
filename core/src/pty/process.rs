@@ -1,9 +1,8 @@
 //! The name of the program sitting in front of a terminal, read from the OS.
 //!
-//! Muster only ever launches a login shell, so every other program in a terminal is one the
-//! user typed: `opencode`, `nvim`, `vim`. The PTY knows which process group holds the
-//! foreground, and the OS knows what that group is running, so the two together name the
-//! program without reading a single byte of terminal output.
+//! The PTY identifies the foreground process group and the OS names the program
+//! it runs, so Muster can identify a shell's foreground job without reading
+//! terminal output.
 //!
 //! The same two questions are asked about the shell behind it: where it is. That is a
 //! `chdir` away from telling which worktree a terminal is working in without asking the shell
@@ -298,8 +297,8 @@ mod tests {
     #[test]
     fn only_the_last_component_of_a_path_is_a_program_name() {
         assert_eq!(
-            file_name("/Users/matiasmarani/.opencode/bin/opencode").as_deref(),
-            Some("opencode")
+            file_name("/Users/example/.local/bin/pi").as_deref(),
+            Some("pi")
         );
         assert_eq!(file_name("/bin/zsh").as_deref(), Some("zsh"));
         // A kernel that reports a bare name, and a path with nothing left to name.

@@ -37,10 +37,6 @@ pub mod settings;
 /// Review notes anchored to source lines in diffs.
 pub mod review;
 
-/// A client for the OpenCode service a person started, and the durable rounds that
-/// make sending a review to it safe to retry.
-pub mod opencode;
-
 /// Pi process identity and the worktrees its live work protects.
 pub mod pi;
 

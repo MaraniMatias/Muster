@@ -2173,89 +2173,6 @@ async fn clearing_review_exports_requires_confirmation(cx: &mut TestAppContext) 
     close(&fixture, cx);
 }
 
-/// Forgetting delivered reviews is a person's decision, so it is asked for before it
-/// happens and it is not on offer where there is nothing to forget.
-#[gpui_kit::test]
-async fn forgetting_delivered_reviews_asks_first_and_says_what_it_costs(cx: &mut TestAppContext) {
-    let fixture = open_git(cx);
-
-    // Reachable with no diff open: the store is one file for the whole workspace, and a
-    // person who has to open a diff to get its delivered reviews back is a person whose
-    // store stays full.
-    fixture
-        .view
-        .update(cx, |app, cx| app.open_opencode_forget_confirmation(cx));
-    cx.update_window(fixture.handle, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(
-            window.try_find("confirm-forget-opencode-reviews").is_some(),
-            "the decision is asked for without a diff open"
-        );
-        assert!(
-            window.try_find("confirm-reset-opencode-reviews").is_some(),
-            "the last-resort duplicate-scope reset is available"
-        );
-        window.click("cancel-forget-opencode-reviews", cx);
-        window.render_frame(cx);
-        assert!(
-            window.try_find("confirm-forget-opencode-reviews").is_none(),
-            "and cancelling removes it"
-        );
-    })
-    .unwrap();
-
-    std::fs::write(fixture.root.join("change.txt"), "review\n").unwrap();
-    fixture.view.update(cx, |app, cx| {
-        app.open_changes(&fixture.checkout, Some("change.txt".into()), cx)
-    });
-    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
-        fixture
-            .view
-            .read(cx)
-            .files_panel
-            .git_diff
-            .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
-    })
-    .await;
-
-    fixture.view.update(cx, |app, _| {
-        app.review.opencode_rounds = vec![muster_core::opencode::ReviewRound {
-            id: "r1".into(),
-            checkout_id: fixture.checkout.clone(),
-            session_id: "ses_review".into(),
-            status: muster_core::opencode::RoundStatus::Dispatched,
-            marker: "muster-review:r1".into(),
-            prompt: "# Code Review\n".into(),
-            note_ids: vec!["note-1".into()],
-            claim: String::new(),
-            notes: Vec::new(),
-            created_at: "1".into(),
-            updated_at: "1".into(),
-        }];
-    });
-
-    // The route a menu item calls, with a diff open: the decision itself is a dialog
-    // rather than an immediate deletion.
-    fixture.view.update(cx, |app, cx| {
-        app.open_opencode_forget_confirmation(cx);
-    });
-    cx.update_window(fixture.handle, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(
-            window.try_find("confirm-forget-opencode-reviews").is_some(),
-            "the decision is asked for"
-        );
-        window.click("cancel-forget-opencode-reviews", cx);
-        window.render_frame(cx);
-        assert!(
-            window.try_find("confirm-forget-opencode-reviews").is_none(),
-            "and cancelling removes it"
-        );
-    })
-    .unwrap();
-    close(&fixture, cx);
-}
-
 #[gpui_kit::test]
 async fn tree_selection_waits_for_a_successful_read_and_preserves_other_drafts(
     cx: &mut TestAppContext,
@@ -8837,79 +8754,6 @@ async fn a_review_note_with_a_missing_line_stays_visible_on_its_file(cx: &mut Te
     close(&fixture, cx);
 }
 
-#[gpui_kit::test]
-async fn an_unknown_review_can_be_checked_again_without_authorizing_a_duplicate(
-    cx: &mut TestAppContext,
-) {
-    use muster_core::opencode::{ReviewRound, RoundStatus};
-    let fixture = open_git(cx);
-    std::fs::write(fixture.root.join("change.txt"), "review\n").unwrap();
-    fixture.view.update(cx, |app, cx| {
-        app.open_changes(&fixture.checkout, Some("change.txt".into()), cx);
-    });
-    cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-        let app = fixture.view.read(cx);
-        !app.review.opencode_loading
-            && app
-                .files_panel
-                .git_diff
-                .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
-    })
-    .await;
-    fixture.view.update(cx, |app, cx| {
-        app.review.destination = Some(muster_core::opencode::Destination::Opencode {
-            session_id: "ses_review".into(),
-        });
-        app.review.opencode_rounds = vec![ReviewRound {
-            id: "uncertain-round".into(),
-            checkout_id: fixture.checkout.clone(),
-            session_id: "ses_review".into(),
-            status: RoundStatus::Unknown,
-            marker: "muster-review:uncertain-round".into(),
-            prompt: "review".into(),
-            note_ids: Vec::new(),
-            claim: String::new(),
-            notes: Vec::new(),
-            created_at: String::new(),
-            updated_at: String::new(),
-        }];
-        cx.notify();
-    });
-    assert!(draw_until(&fixture, cx, "recheck-unknown-opencode-round"));
-    cx.update_window(fixture.handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.resize(size(px(900.), px(600.)));
-        window.bounds_changed(cx);
-        window.render_frame(cx);
-        window.render_frame(cx);
-        let toolbar = window.find("review-toolbar").bounds();
-        for id in [
-            "review-primary-action",
-            "close-diff",
-            "review-opencode-session",
-            "copy-opencode-session-id",
-            "resolve-opencode-round",
-            "recheck-unknown-opencode-round",
-        ] {
-            let control = window.find(id).bounds();
-            assert!(
-                control.left() >= toolbar.left() && control.right() <= toolbar.right(),
-                "{id}: {control:?} outside {toolbar:?}"
-            );
-        }
-        assert_eq!(
-            window.find("resolve-opencode-round").label(),
-            Some("Allow retry (may duplicate)")
-        );
-        assert_eq!(
-            window.find("recheck-unknown-opencode-round").label(),
-            Some("Check delivery again")
-        );
-    })
-    .unwrap();
-    close(&fixture, cx);
-}
-
 /// Suggestion text is the comment's own range, not a clipboard selection.
 /// Saving the comment keeps it pending; only the final export finishes it.
 #[gpui_kit::test]
@@ -9113,93 +8957,56 @@ async fn review_suggestion_and_export_finish_the_note_and_its_range(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-async fn review_delivery_keeps_an_open_edit_and_never_finishes_uncertain_notes(
-    cx: &mut TestAppContext,
-) {
+async fn copying_a_review_keeps_an_open_edit(cx: &mut TestAppContext) {
     use gpui_kit::component::diff::{DiffLineRange, DiffSide};
-    use muster_core::opencode::{ReviewRound, RoundStatus};
     let fixture = open_git(cx);
     std::fs::write(fixture.root.join("change.txt"), "one\ntwo\nthree\n").unwrap();
     fixture.view.update(cx, |app, cx| {
         app.open_changes(&fixture.checkout, Some("change.txt".into()), cx)
     });
-    cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-        fixture
-            .view
-            .read(cx)
-            .files_panel
-            .git_diff
-            .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
-    })
-    .await;
-    cx.update_window(fixture.handle, |_, window, cx| {
-        window.render_frame(cx);
-        fixture.view.update(cx, |app, cx| {
-            app.begin_review_note(
-                &DiffLineRange::new("change.txt", DiffSide::Modified, 3, 3),
-                window,
-                cx,
-            );
-            let input = app.review.composer.as_ref().unwrap().input.clone();
-            input.update(cx, |input, cx| input.set_value("sent comment", window, cx));
-            app.save_review_note(cx);
-            let original = app.review.notes[&fixture.checkout][0].clone();
-            let mut round = ReviewRound {
-                id: "round-1".into(),
-                checkout_id: fixture.checkout.clone(),
-                session_id: "ses_review".into(),
-                status: RoundStatus::Queued,
-                marker: "marker".into(),
-                prompt: "review".into(),
-                note_ids: vec![original.id.clone()],
-                claim: muster_core::review::review_note_key(&original),
-                notes: vec![original.clone()],
-                created_at: "1".into(),
-                updated_at: "1".into(),
-            };
-            for status in [
-                RoundStatus::Queued,
-                RoundStatus::Dispatching,
-                RoundStatus::Unknown,
-            ] {
-                round.status = status;
-                app.complete_delivered_review_notes(
-                    &fixture.checkout,
-                    std::slice::from_ref(&round),
+    assert!(draw_until(&fixture, cx, "review-patch"));
+    let original = cx
+        .update_window(fixture.handle, |_, window, cx| {
+            window.render_frame(cx);
+            fixture.view.update(cx, |app, cx| {
+                app.begin_review_note(
+                    &DiffLineRange::new("change.txt", DiffSide::Modified, 3, 3),
+                    window,
                     cx,
                 );
-                assert_eq!(app.review.notes_for(&fixture.checkout, None), 1);
-                assert!(app.review_selection_range().is_some());
-            }
-            app.edit_review_note(&original.id, window, cx);
-            let input = app.review.composer.as_ref().unwrap().input.clone();
-            input.update(cx, |input, cx| {
-                input.set_value("new edit during send", window, cx)
-            });
-            round.status = RoundStatus::Dispatched;
-            app.complete_delivered_review_notes(
-                &fixture.checkout,
-                std::slice::from_ref(&round),
-                cx,
-            );
+                let input = app.review.composer.as_ref().unwrap().input.clone();
+                input.update(cx, |input, cx| input.set_value("sent comment", window, cx));
+                app.save_review_note(cx);
+                let original = app.review.notes[&fixture.checkout][0].clone();
+
+                app.edit_review_note(&original.id, window, cx);
+                let input = app.review.composer.as_ref().unwrap().input.clone();
+                input.update(cx, |input, cx| {
+                    input.set_value("new edit during copy", window, cx)
+                });
+                app.copy_review(window, cx);
+                original
+            })
+        })
+        .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        !fixture.view.read(cx).review.exporting
+    })
+    .await;
+    cx.update_window(fixture.handle, |_, _, cx| {
+        fixture.view.update(cx, |app, cx| {
             assert_eq!(app.review.notes_for(&fixture.checkout, None), 0);
             let composer = app.review.composer.as_ref().unwrap();
             assert!(composer.editing_id.is_none());
             assert_eq!(
                 composer.input.read(cx).value().as_str(),
-                "new edit during send"
+                "new edit during copy"
             );
             app.save_review_note(cx);
-            app.complete_delivered_review_notes(
-                &fixture.checkout,
-                std::slice::from_ref(&round),
-                cx,
-            );
             let remaining = &app.review.notes[&fixture.checkout];
             assert_eq!(remaining.len(), 1);
             assert_ne!(remaining[0].id, original.id);
-            assert_eq!(remaining[0].content, "new edit during send".into());
-            assert_eq!(round.notes, vec![original]);
+            assert_eq!(remaining[0].content, "new edit during copy".into());
         });
     })
     .unwrap();
@@ -9291,12 +9098,12 @@ async fn review_toolbar_separates_the_title_from_the_selected_action(cx: &mut Te
         app.open_changes(&fixture.checkout, Some("change.txt".into()), cx)
     });
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
-        let app = fixture.view.read(cx);
-        !app.review.opencode_loading
-            && app
-                .files_panel
-                .git_diff
-                .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
+        fixture
+            .view
+            .read(cx)
+            .files_panel
+            .git_diff
+            .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
     })
     .await;
     fixture.view.update(cx, |app, cx| {
@@ -9315,7 +9122,6 @@ async fn review_toolbar_separates_the_title_from_the_selected_action(cx: &mut Te
         for id in [
             "review-storage",
             "clear-review-exports",
-            "send-review-opencode",
             "export-review",
             "review-outdated",
         ] {
@@ -9350,18 +9156,20 @@ async fn review_toolbar_separates_the_title_from_the_selected_action(cx: &mut Te
         // caret, and it says what it is rather than which destination is chosen.
         assert_eq!(
             window.find("review-destination").label(),
-            Some("Review destination")
+            Some("Review actions")
         );
+        assert_eq!(
+            window.find("review-output-hint").label(),
+            Some("Save a note to enable review actions.")
+        );
+
         assert!(action.left() > toolbar.left());
         window.click("review-primary-action", cx);
     })
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
-        assert!(!app.review.exporting && !app.review.destination_busy);
-        assert!(app.review.opencode_rounds.is_empty());
+        assert!(!app.review.exporting);
     });
-    // The caret half is the destination menu's trigger, so opening it is what
-    // makes the split's other half a chooser at all.
     cx.update_window(fixture.handle, |_, window, cx| {
         window.click("review-destination", cx);
     })
@@ -9377,30 +9185,17 @@ async fn review_toolbar_separates_the_title_from_the_selected_action(cx: &mut Te
             window.within("popup-menu").find(1usize).label(),
             Some("Save as Markdown file")
         );
-        assert_eq!(
-            window.within("popup-menu").find(2usize).label(),
-            Some("Send to OpenCode")
-        );
-        assert!(
-            window.within("popup-menu").try_find(3usize).is_none(),
-            "Pi is not a review destination"
-        );
+        assert!(window.within("popup-menu").try_find(2usize).is_none());
+        for index in [0usize, 1] {
+            assert_eq!(
+                window.within("popup-menu").find(index).disabled(),
+                Some(true)
+            );
+        }
         window.press("escape", cx);
     })
     .unwrap();
-    fixture.view.update(cx, |app, cx| {
-        app.review.destination = Some(muster_core::opencode::Destination::OpencodeNew);
-        cx.notify();
-    });
-    cx.update_window(fixture.handle, |_, window, cx| {
-        window.render_frame(cx);
-        assert_eq!(
-            window.find("review-primary-action").label(),
-            Some("Send to OpenCode")
-        );
-        assert!(window.try_find("copy-opencode-session-id").is_none());
-    })
-    .unwrap();
+
     close(&fixture, cx);
 }
 
@@ -9612,7 +9407,7 @@ async fn opening_a_saved_note_checks_its_own_worktree_and_refreshes_eligibility(
     .unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
         let review = &fixture.view.read(cx).review;
-        !review.opencode_loading && review.notes[&fixture.checkout][0].outdated
+        review.notes[&fixture.checkout][0].outdated
     })
     .await;
     cx.update_window(fixture.handle, |_, window, cx| {
@@ -9636,8 +9431,13 @@ async fn opening_a_saved_note_checks_its_own_worktree_and_refreshes_eligibility(
             Some("Outdated · Excluded from review")
         );
         assert_eq!(window.find("review-primary-action").disabled(), Some(true));
+        assert_eq!(
+            window.find("review-output-hint").label(),
+            Some("Only outdated notes. Include them to export.")
+        );
         window.click("review-outdated", cx);
         window.render_frame(cx);
+        assert!(window.try_find("review-output-hint").is_none());
         assert_eq!(
             window.find("review-note-count").label(),
             Some("Review notes: 1 saved · 1 included")
@@ -9646,20 +9446,18 @@ async fn opening_a_saved_note_checks_its_own_worktree_and_refreshes_eligibility(
             window.find("review-anchor-status-here").label(),
             Some("Outdated · Included in review")
         );
-        for (exporting, changing, loading) in [
-            (true, false, false),
-            (false, true, false),
-            (false, false, true),
-        ] {
+        {
             fixture.view.update(cx, |app, cx| {
-                app.review.exporting = exporting;
-                app.review.destination_busy = changing;
-                app.review.opencode_loading = loading;
+                app.review.exporting = true;
                 cx.notify();
             });
             window.render_frame(cx);
             assert_eq!(window.find("review-primary-action").disabled(), Some(true));
             assert_eq!(window.find("review-destination").disabled(), Some(true));
+            assert_eq!(
+                window.find("review-output-hint").label(),
+                Some("Review operation in progress…")
+            );
         }
     })
     .unwrap();
@@ -9684,11 +9482,9 @@ async fn copying_a_review_completes_only_the_included_notes_without_saving(
     });
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
         let app = fixture.view.read(cx);
-        !app.review.opencode_loading
-            && app
-                .files_panel
-                .git_diff
-                .contains_key(&(fixture.checkout.clone(), path.into()))
+        app.files_panel
+            .git_diff
+            .contains_key(&(fixture.checkout.clone(), path.into()))
     })
     .await;
     let current = ReviewNote {
@@ -9833,11 +9629,9 @@ async fn a_saved_review_names_the_file_it_wrote_and_copies_that_path(cx: &mut Te
     });
     cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
         let app = fixture.view.read(cx);
-        !app.review.opencode_loading
-            && app
-                .files_panel
-                .git_diff
-                .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
+        app.files_panel
+            .git_diff
+            .contains_key(&(fixture.checkout.clone(), "change.txt".into()))
     })
     .await;
     let path = fixture.root.join(".muster/reviews/2026-03-14-1532.md");
@@ -12043,11 +11837,7 @@ fn inspector_note(checkout: &str, id: &str, outdated: bool) -> muster_core::revi
 }
 
 #[gpui_kit::test]
-async fn inspector_copy_uses_the_open_review_without_changing_its_destination(
-    cx: &mut TestAppContext,
-) {
-    use muster_core::opencode::Destination;
-
+async fn inspector_copy_uses_only_the_open_reviews_included_notes(cx: &mut TestAppContext) {
     let fixture = open_git_with(cx, |nav| {
         nav.panel_width = 200.;
         nav.column_sidebar_share = 0.90;
@@ -12078,25 +11868,17 @@ async fn inspector_copy_uses_the_open_review_without_changing_its_destination(
         let open = window.find("changes-open-review").bounds();
         assert!(window.find("changes-review-toggle").bounds().right() <= open.left());
         assert!(open.right() <= window.find("inspector-panel").bounds().right());
-        for (exporting, changing, loading) in [
-            (true, false, false),
-            (false, true, false),
-            (false, false, true),
-            (false, false, false),
-        ] {
+        for exporting in [true, false] {
             fixture.view.update(cx, |app, cx| {
                 app.diff_pane.open_diff = Some((checkout.clone(), None));
-                app.review.destination = Some(Destination::OpencodeNew);
                 app.review.exporting = exporting;
-                app.review.destination_busy = changing;
-                app.review.opencode_loading = loading;
                 cx.notify();
             });
             window.render_frame(cx);
             assert!(window.try_find("changes-open-review").is_none());
             assert_eq!(
                 window.find("changes-copy-review").disabled() == Some(true),
-                exporting || changing || loading
+                exporting
             );
         }
         assert_eq!(
@@ -12107,7 +11889,7 @@ async fn inspector_copy_uses_the_open_review_without_changing_its_destination(
             .find("changes-review-help")
             .label()
             .unwrap()
-            .contains("OpenCode stays selected"));
+            .contains("Copying completes only the included notes."));
         window.click("inspector-layout", cx);
         window.render_frame(cx);
         window.render_frame(cx);
@@ -12136,7 +11918,7 @@ async fn inspector_copy_uses_the_open_review_without_changing_its_destination(
         window.render_frame(cx);
         let review = &fixture.view.read(cx).review;
         assert_eq!(review.notes[checkout], [outdated]);
-        assert!(review.opencode_selected());
+
         let markdown = cx.read_from_clipboard().unwrap().text().unwrap();
         assert!(markdown.contains("> included") && !markdown.contains("> excluded"));
         assert_eq!(window.find("changes-copy-review").disabled(), Some(true));

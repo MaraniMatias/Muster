@@ -93,7 +93,7 @@ pub struct TerminalSessionStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<u32>,
     pub foreground_process: bool,
-    /// The program in front of the shell, by name: `opencode`, `nvim`.
+    /// The program in front of the shell, by name: `pi`, `nvim`.
     ///
     /// Absent when the shell itself is in front, which is the resting state and needs no
     /// naming, and when the foreground group is gone or belongs to another user.
