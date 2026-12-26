@@ -69,6 +69,19 @@ impl Source {
         })
     }
 
+    fn resolve_file<'a>(
+        &self,
+        app: &'a TerminalWindow,
+        path: &str,
+    ) -> Option<(&'a Repo, &'a Checkout)> {
+        let source = self.resolve(app)?;
+        let candidate = Path::new(&self.path).join(path);
+        (!self
+            .nested_roots(app)
+            .any(|root| candidate.starts_with(root)))
+        .then_some(source)
+    }
+
     fn nested_roots<'a>(&self, app: &'a TerminalWindow) -> impl Iterator<Item = &'a Path> {
         let root = Path::new(&self.path);
         app.navigation
@@ -281,20 +294,30 @@ pub(super) fn open(
                         return;
                     };
                     let _ = view.update(cx, |app, cx| {
-                        let Some((repo, checkout)) = source.resolve(app) else {
-                            return;
-                        };
-                        let candidate = Path::new(&source.path).join(&path);
-                        if source
-                            .nested_roots(app)
-                            .any(|root| candidate.starts_with(root))
+                        if source.resolve_file(app, &path).is_none()
+                            || !dismiss(app, id, window, cx)
                         {
                             return;
                         }
-                        let (repo, checkout) = (repo.clone(), checkout.clone());
-                        if dismiss(app, id, window, cx) {
-                            app.request_document(repo, checkout, path, window, cx);
-                        }
+                        // Unlike a sidebar row, a search result must not switch
+                        // worktrees after waiting for a save or formatter.
+                        let source = source.clone();
+                        app.request_document_transition(
+                            Box::new(move |app, window, cx| {
+                                let Some((repo, checkout)) = source.resolve_file(app, &path) else {
+                                    return;
+                                };
+                                app.request_document(
+                                    repo.clone(),
+                                    checkout.clone(),
+                                    path,
+                                    window,
+                                    cx,
+                                );
+                            }),
+                            window,
+                            cx,
+                        );
                     });
                 });
             if limited {

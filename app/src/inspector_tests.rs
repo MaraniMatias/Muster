@@ -6405,6 +6405,102 @@ async fn quick_find_opens_the_highlighted_duplicate_and_updates_the_tree(cx: &mu
 }
 
 #[gpui_kit::test]
+async fn quick_find_rechecks_its_checkout_after_waiting_for_format(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    let (other, root) = add_worktree(&fixture, cx);
+    let target = "result.txt";
+    std::fs::write(fixture.root.join(target), "original worktree").unwrap();
+    std::fs::write(root.join(target), "other worktree").unwrap();
+    std::fs::write(fixture.root.join("active.txt"), "active").unwrap();
+    edit_test_buffer(&fixture, &fixture.checkout, "active.txt", " draft", cx).await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, _| {
+            app.document_pane.document_view.as_mut().unwrap().formatting = true;
+        });
+        window.click("inspector-find-files", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| window.input(target, cx))
+        .unwrap();
+    assert!(draw_until(&fixture, cx, "quick-file-0"));
+    cx.update_window(fixture.handle, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            assert!(app.document_pane.pending_document_transition.is_some());
+            assert!(app.navigation.select_checkout(&other));
+            app.document_pane.document_view.as_mut().unwrap().formatting = false;
+            app.continue_document_transition(window, cx);
+            assert_eq!(app.navigation.active_checkout.as_ref(), Some(&other));
+            assert!(app.document_pane.pending_document_transition.is_none());
+            assert!(!app
+                .files_panel
+                .file_loading
+                .iter()
+                .any(|(_, path)| path == target));
+            assert!(app.document_pane.has_drafts_in(&fixture.checkout));
+            assert_eq!(
+                app.files_panel.selected_file[&fixture.checkout],
+                "active.txt"
+            );
+            assert!(!app.files_panel.selected_file.contains_key(&other));
+        });
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn quick_find_narrows_past_the_first_hundred_results(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    for n in 0..=muster_core::files::MAX_QUICK_FIND_RESULTS {
+        std::fs::write(fixture.root.join(format!("sample-{n:03}.txt")), "earlier").unwrap();
+    }
+    std::fs::write(fixture.root.join("sample-final.txt"), "last").unwrap();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.click("inspector-find-files", cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| window.input("sample-", cx))
+        .unwrap();
+    assert!(draw_until(&fixture, cx, "quick-file-1"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        assert_eq!(
+            window.find(gpui_kit::component::IndexPath::new(0)).label(),
+            Some("sample-000.txt")
+        );
+        window.press("down", cx);
+        window.input("FINAL", cx);
+    })
+    .unwrap();
+    assert!(draw_until(&fixture, cx, "quick-find-footer"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        assert_eq!(
+            window.find(gpui_kit::component::IndexPath::new(0)).label(),
+            Some("sample-final.txt")
+        );
+        assert!(window.try_find("quick-file-1").is_none());
+        window.press("enter", cx);
+    })
+    .unwrap();
+    assert!(draw_until(&fixture, cx, "copy-document-path"));
+    fixture.view.read_with(cx, |app, _| {
+        assert_eq!(
+            app.files_panel.selected_file[&fixture.checkout],
+            "sample-final.txt"
+        );
+        assert_eq!(
+            app.document_pane.open_document.as_ref().unwrap().1.text(),
+            Some("last")
+        );
+    });
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
 async fn quick_find_searches_only_the_active_worktree(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
     let path = "src/needle.txt";

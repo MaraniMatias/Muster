@@ -718,6 +718,12 @@ The [mounted PTY test](../../app/src/sidebar_tests.rs) reproduced a stale Workin
 
 On macOS arm64, Rust 1.100.1, two mounted tests reproduced inaccessible drafts on `2d4e7c9`. The first moves a temporary linked worktree outside Muster, refreshes discovery and resumes a background editor. A fresh file cannot open and Save does not recreate the missing directory. Restoring the worktree lets Save retry against the original baseline. The second checks that Remove checkout refuses to hide an edited document until explicit discard, then returns to the primary checkout without pruning Git. This is window-local recovery, not persistence across crashes.
 
+### Quick Find follow-up
+
+Mounted tests on `5e73dd4` reproduced a pending result selecting its old worktree after a formatter finished. [Quick Find](../../app/src/command_palette/files.rs) now rechecks the active source, canonical root and nested checkout boundaries after the wait. Matching names in two worktrees cannot redirect the read. Additional tests cover cancellation during scanning, a fresh scan and narrowing past the 100 displayed results.
+
+On macOS arm64, Rust 1.100.1, the [Release probe](../../core/src/files/quick_find.rs) filtered a synthetic 100,000-path catalog. A slash cannot match a basename, so the search can stop at the 101st path match. For `src/`, the median fell from 4.756 ms to 2.687 µs. A last-path query was effectively unchanged (1.025 vs 1.031 ms), as was a miss (1.974 vs 1.978 ms). Six 100-query means per build, ABBA × 3. This measures filtering only, not directory scanning, rendering or input latency.
+
 ## Technical debt and order of work
 
 | Priority | Evidence | Next change and regression check |

@@ -46,6 +46,24 @@ impl QuickFindSnapshot {
             return QuickFindResults::default();
         }
 
+        // A slash cannot match a basename. No later match can outrank
+        // the first page, so look ahead just once to set the limit flag.
+        if query.contains('/') {
+            let mut matching = self
+                .files
+                .iter()
+                .filter(|file| file.folded_path.contains(&query));
+            let paths = matching
+                .by_ref()
+                .take(MAX_QUICK_FIND_RESULTS)
+                .map(|file| file.path.clone())
+                .collect();
+            return QuickFindResults {
+                paths,
+                limited: matching.next().is_some(),
+            };
+        }
+
         let mut basenames = Vec::with_capacity(MAX_QUICK_FIND_RESULTS);
         let mut paths = Vec::with_capacity(MAX_QUICK_FIND_RESULTS);
         let mut matching = 0;
@@ -323,6 +341,63 @@ mod tests {
         assert_eq!(results.paths.len(), MAX_QUICK_FIND_RESULTS);
         assert_eq!(results.paths[0], "z-needle.txt");
         assert_eq!(results.paths[1], "needle-dir/file-000.txt");
+    }
+
+    #[test]
+    fn a_capped_directory_query_can_still_find_the_last_file() {
+        let result_limit = MAX_QUICK_FIND_RESULTS;
+        let snapshot = synthetic_catalog(result_limit + 1);
+        let all = snapshot.search("SRC/");
+        assert!(all.limited);
+        assert_eq!(all.paths.len(), result_limit);
+        let expected = format!("src/module-{result_limit:05}.rs");
+        let last = snapshot.search(&expected.to_uppercase());
+        assert_eq!(last.paths, [expected]);
+        assert!(!last.limited);
+        assert!(!synthetic_catalog(result_limit).search("src/").limited);
+    }
+
+    fn synthetic_catalog(count: usize) -> QuickFindSnapshot {
+        let files = (0..count)
+            .map(|n| {
+                let path = format!("src/module-{n:05}.rs");
+                QuickFindFile {
+                    folded_path: path.clone(),
+                    path,
+                }
+            })
+            .collect();
+        QuickFindSnapshot { files }
+    }
+
+    #[test]
+    #[ignore = "release timing probe for filtering, not walking the filesystem"]
+    fn perf_quick_find_directory_prefix() {
+        let catalog = synthetic_catalog(MAX_VISITED_ENTRIES);
+        for query in ["src/", "src/module-99999", "not-present", "module-"] {
+            let start = Instant::now();
+            for _ in 0..100 {
+                std::hint::black_box(catalog.search(std::hint::black_box(query)));
+            }
+            eprintln!("quick find {query}: {:?} per query", start.elapsed() / 100);
+        }
+    }
+
+    #[test]
+    fn cancelling_mid_scan_releases_the_walk_and_a_fresh_scan_is_complete() {
+        let (directory, repo, checkout) = fixture();
+        for index in 0..32 {
+            fs::write(directory.path().join(format!("file-{index:02}")), "").unwrap();
+        }
+        let checks = std::cell::Cell::new(0);
+        let interrupted = quick_find(&repo, &checkout, &[], || {
+            checks.set(checks.get() + 1);
+            checks.get() >= 12
+        });
+        assert_eq!(interrupted.unwrap_err(), "file search was cancelled");
+        assert_eq!(checks.get(), 12);
+        let fresh = quick_find(&repo, &checkout, &[], || false).unwrap();
+        assert_eq!(fresh.search("file-").paths.len(), 32);
     }
 
     #[test]

@@ -138,7 +138,10 @@ palette with Escape returns focus to the previous editor or diff.
 
 Find files uses 26 px rows with the file icon, basename, parent directory
 and an available Git marker. Search and confirmation use the full path,
-not the shortened label. The highlighted result follows the keyboard even
+not the shortened label. The first 100 matches are shown, but refining
+the query searches the whole catalog again. A result that waits for a
+save or format must still belong to the active checkout when it opens.
+The highlighted result follows the keyboard even
 when a background notification redraws the dialog. A file becomes the
 tree selection only when the latest read succeeds in the active checkout.
 Cancel, an obsolete read and a failed open leave the previous selection
