@@ -1201,6 +1201,117 @@ pub(crate) fn scan(path: String, bytes: &[u8]) -> Result<FileDiff, String> {
     })
 }
 
+impl FileDiff {
+    /// A display-only, continuous hunk for folding. Keep the sparse Git patch
+    /// for review anchors and export. Never reopen the worktree: one side of
+    /// this comparison may be the index or a merge base.
+    pub fn context_patch(&self) -> Option<String> {
+        let [before, after] = self.syntax_sources.as_ref()?;
+        if self.too_large
+            || self.is_binary
+            || self.hunks.is_empty()
+            || before.is_empty()
+            || after.is_empty()
+            || before.contains('\0')
+            || after.contains('\0')
+        {
+            return None;
+        }
+        let (header, body) = self.patch.split_once("\n@@ ")?;
+        let counts = [before, after].map(|s| s.lines().count());
+        if counts.into_iter().max()? > MAX_DIFF_LINES || self.patch.len() > MAX_DIFF_BYTES {
+            return None;
+        }
+        let mut old = before.split_inclusive('\n').peekable();
+        let mut new = after.split_inclusive('\n').peekable();
+        let mut output = format!("{header}\n@@ -1,{} +1,{} @@\n", counts[0], counts[1]);
+        let mut added = 0;
+        let mut consumed = [0usize; 2];
+        let mut remaining = [0usize; 2];
+
+        // Validate every source row, including the ones omitted by Git. A
+        // filter, encoding difference or stale snapshot keeps the sparse view.
+        for section in body.split("\n@@ ") {
+            let (metadata, rows) = section.split_once('\n')?;
+            let mut fields = metadata.split_whitespace();
+            let range = |field: &str, sign| {
+                let field = field.strip_prefix(sign)?;
+                let (start, count) = field.split_once(',').unwrap_or((field, "1"));
+                let count = count.parse::<usize>().ok()?;
+                let offset = start
+                    .parse::<usize>()
+                    .ok()?
+                    .checked_sub(usize::from(count != 0))?;
+                Some((offset, count))
+            };
+            let (a, deletes) = range(fields.next()?, '-')?;
+            let (b, inserts) = range(fields.next()?, '+')?;
+            if fields.next()? != "@@" || remaining != [0, 0] {
+                return None;
+            }
+            let gap = a.checked_sub(consumed[0])?;
+            if gap != b.checked_sub(consumed[1])? {
+                return None;
+            }
+            for _ in 0..gap {
+                append_context(&mut output, old.next()?, new.next()?)?;
+            }
+            added += gap;
+            consumed = [a, b];
+            remaining = [deletes, inserts];
+            for row in rows.split_terminator('\n') {
+                let (mark, text) = row.split_at_checked(1)?;
+                match mark {
+                    "\\" => {}
+                    " " | "+" | "-" => {
+                        if mark != "+" {
+                            remaining[0] = remaining[0].checked_sub(1)?;
+                            consumed[0] += 1;
+                            if old.next()?.trim_end_matches('\n') != text {
+                                return None;
+                            }
+                        }
+                        if mark != "-" {
+                            remaining[1] = remaining[1].checked_sub(1)?;
+                            consumed[1] += 1;
+                            if new.next()?.trim_end_matches('\n') != text {
+                                return None;
+                            }
+                        }
+                    }
+                    _ => return None,
+                }
+                output.push_str(row);
+                output.push('\n');
+            }
+        }
+        if remaining != [0, 0] {
+            return None;
+        }
+        while old.peek().is_some() || new.peek().is_some() {
+            append_context(&mut output, old.next()?, new.next()?)?;
+            added += 1;
+        }
+        (added > 0 && output.len() <= MAX_DIFF_BYTES && output.lines().count() <= MAX_DIFF_LINES)
+            .then_some(output)
+    }
+}
+
+fn append_context(output: &mut String, old: &str, new: &str) -> Option<()> {
+    if old != new
+        || old.trim_end_matches('\n').len() >= MAX_DIFF_LINE_BYTES
+        || output.len() + old.len() + 1 > MAX_DIFF_BYTES
+    {
+        return None;
+    }
+    output.push(' ');
+    output.push_str(old);
+    if !old.ends_with('\n') {
+        output.push_str("\n\\ No newline at end of file\n");
+    }
+    Some(())
+}
+
 /// `@@ -old[,count] +new[,count] @@`: the new side's start, and its end by its length.
 fn parse_hunk(header: &[u8]) -> Option<DiffHunk> {
     let text = std::str::from_utf8(header).ok()?;
@@ -1232,4 +1343,65 @@ fn digest(bytes: &[u8]) -> String {
         hash = hash.wrapping_mul(0x100_0000_01b3) ^ u64::from(*byte);
     }
     format!("{hash:016x}")
+}
+
+#[cfg(test)]
+mod context_tests {
+    use super::*;
+
+    fn sample(old: &str, new: &str, patch: &str) -> FileDiff {
+        let mut diff = scan(
+            "road".into(),
+            format!("diff --git a/road b/road\n--- a/road\n+++ b/road\n{patch}").as_bytes(),
+        )
+        .unwrap();
+        diff.syntax_sources = Some([old.into(), new.into()]);
+        diff
+    }
+
+    #[test]
+    fn context_reconciles_offsets_and_eof_without_rewriting_the_patch() {
+        let patch = "@@ -2 +2,2 @@ scope\n-b\n+x\n+y\n@@ -4 +4,0 @@\n-d\n";
+        let diff = sample("a\nb\nc\nd\ne", "a\nx\ny\nc\ne", patch);
+        let full = diff.context_patch().unwrap();
+        assert!(full.ends_with(
+            "@@ -1,5 +1,5 @@\n a\n-b\n+x\n+y\n c\n-d\n e\n\\ No newline at end of file\n"
+        ));
+        assert_eq!(diff.hunks.len(), 2);
+        assert!(!diff.patch.contains("\n c\n"));
+        let crlf = sample(
+            "a\r\nb\r\nc\r\n",
+            "a\r\nx\r\nc\r\n",
+            "@@ -2 +2 @@\n-b\r\n+x\r\n",
+        );
+        assert!(crlf
+            .context_patch()
+            .unwrap()
+            .ends_with(" a\r\n-b\r\n+x\r\n c\r\n"));
+        let insertion = sample("a\nb\n", "new\na\nb\n", "@@ -0,0 +1 @@\n+new\n");
+        assert!(insertion
+            .context_patch()
+            .unwrap()
+            .ends_with("+new\n a\n b\n"));
+    }
+
+    #[test]
+    fn context_falls_back_on_mismatches_missing_snapshots_and_limits() {
+        let patch = "@@ -2 +2 @@\n-b\n+x\n";
+        for new in ["wrong\nx\n", "a\nwrong\n", "a\nx\nextra\n", "a\nx\0\n", ""] {
+            assert!(sample("a\nb\n", new, patch).context_patch().is_none());
+        }
+        let mut diff = sample("a\nb\n", "a\nx\n", patch);
+        diff.syntax_sources = None;
+        assert!(diff.context_patch().is_none());
+        let huge = "z".repeat(MAX_DIFF_LINE_BYTES);
+        assert!(
+            sample(&format!("{huge}\nb\n"), &format!("{huge}\nx\n"), patch)
+                .context_patch()
+                .is_none()
+        );
+        assert!(sample("a\nb\n", "a\nx\n", "@@ -1,2 +1,2 @@\n a\n-b\n+x\n")
+            .context_patch()
+            .is_none());
+    }
 }
