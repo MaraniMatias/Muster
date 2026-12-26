@@ -5656,6 +5656,151 @@ async fn edit_test_buffer(
 }
 
 #[gpui_kit::test]
+async fn missing_worktree_keeps_a_background_draft_reachable_until_restored(
+    cx: &mut TestAppContext,
+) {
+    let fixture = open_git(cx);
+    let (linked, root) = add_worktree(&fixture, cx);
+    let file = "unsaved.txt";
+    std::fs::write(root.join(file), "original").unwrap();
+    std::fs::write(root.join("unopened.txt"), "not cached").unwrap();
+    std::fs::write(fixture.root.join("other.txt"), "other").unwrap();
+    edit_test_buffer(&fixture, &linked, file, " draft", cx).await;
+    open(cx, &fixture, "other.txt").await;
+    let offline = root.with_file_name("temporarily-offline");
+    std::fs::rename(&root, &offline).unwrap();
+    let refresh = |cx: &mut TestAppContext| {
+        let current = navigation::open_directory(&fixture.root).unwrap();
+        fixture.view.update(cx, |app, cx| {
+            app.navigation.merge(current, false);
+            cx.notify();
+        });
+    };
+    refresh(cx);
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        fixture.view.update(cx, |app, cx| {
+            assert!(app.navigation.checkout(&linked).unwrap().is_missing);
+            assert!(!app.navigation.select_checkout(&linked));
+            let (repo, checkout) = app.document_source(&linked).unwrap();
+            app.request_document(repo, checkout, "unopened.txt".into(), window, cx);
+            assert_eq!(
+                app.navigation.active_checkout.as_ref(),
+                Some(&fixture.checkout)
+            );
+            assert!(app.files_panel.file_loading.is_empty());
+            assert!(app.document_pane.has_drafts_in(&linked));
+        });
+        assert!(window.try_find(format!("new-terminal-{linked}")).is_none());
+        window.click("select-item-unsaved.txt (edited)", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(editor_text(&fixture, cx), "original draft");
+        let app = fixture.view.read(cx);
+        assert_eq!(app.navigation.active_checkout.as_ref(), Some(&linked));
+        assert!(app.files_panel.file_loading.is_empty());
+    })
+    .unwrap();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.click("save-document", cx);
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        let app = fixture.view.read(cx);
+        app.interaction.toasts.latest_error().is_some()
+            && app
+                .document_pane
+                .document_view
+                .as_ref()
+                .is_some_and(|view| !view.saving && view.is_dirty())
+    })
+    .await;
+    assert!(!root.exists());
+    std::fs::rename(&offline, &root).unwrap();
+    refresh(cx);
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("save-document", cx);
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        !fixture.view.read(cx).document_pane.has_drafts_in(&linked)
+    })
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(root.join(file)).unwrap(),
+        "original draft"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join("other.txt")).unwrap(),
+        "other"
+    );
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn dismissing_a_missing_worktree_rechecks_unsaved_documents(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    let (linked, root) = add_worktree(&fixture, cx);
+    std::fs::write(root.join("draft.txt"), "base").unwrap();
+    edit_test_buffer(&fixture, &linked, "draft.txt", " edits", cx).await;
+    fixture.view.update(cx, |app, cx| {
+        let checkout = app
+            .navigation
+            .repos
+            .iter_mut()
+            .flat_map(|r| &mut r.checkouts)
+            .find(|item| item.id == linked)
+            .unwrap();
+        checkout.is_missing = true;
+        cx.notify();
+    });
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        fixture.view.update(cx, |app, cx| {
+            app.request_dismiss_missing_checkout(&linked, window, cx)
+        });
+    })
+    .unwrap();
+    answer_confirmation(fixture.handle, "Remove checkout", cx);
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        let app = fixture.view.read(cx);
+        assert!(app.navigation.checkout(&linked).is_some());
+        assert!(app.document_pane.has_drafts_in(&linked));
+        assert_eq!(editor_text(&fixture, cx), "base edits");
+        assert!(!app.navigation.archived.contains(&linked));
+        window.click("close-view-draft.txt", cx);
+    })
+    .unwrap();
+    answer_confirmation(fixture.handle, "Discard", cx);
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            app.request_dismiss_missing_checkout(&linked, window, cx)
+        });
+    })
+    .unwrap();
+    answer_confirmation(fixture.handle, "Remove checkout", cx);
+    cx.run_until_parked();
+    // Hiding suppresses the stale registration, it does not prune Git.
+    fixture.view.read_with(cx, |app, _| {
+        assert!(app.navigation.archived.contains(&linked));
+        assert_eq!(
+            app.navigation.active_checkout.as_ref(),
+            Some(&fixture.checkout)
+        );
+        assert!(!app.document_pane.has_drafts_in(&linked));
+    });
+    assert_eq!(
+        std::fs::read_to_string(root.join("draft.txt")).unwrap(),
+        "base"
+    );
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
 async fn only_the_focused_editor_can_discard_with_plain_escape(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
     let path = fixture.root.join("focus.rs");

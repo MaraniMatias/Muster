@@ -1019,7 +1019,11 @@ impl TerminalWindow {
                         drag_rows.clone(),
                     ))
                 };
-                if folded || (checkout.is_missing && checkout.sessions.is_empty()) {
+                if folded
+                    || (checkout.is_missing
+                        && checkout.sessions.is_empty()
+                        && !self.document_pane.has_drafts_in(&id))
+                {
                     rows.push(row);
                     if folded && let Some(marker) = drop_marker(checkout.sessions.len(), cx) {
                         rows.push(marker);
@@ -1081,9 +1085,15 @@ impl TerminalWindow {
                     }
                     checkout_children.push(session_row);
                 }
-                // An external removal leaves live sessions behind. Keep them
-                // reachable without offering actions on the missing directory.
+                // Live sessions and edited buffers survive an external removal.
+                // Do not offer fresh reads, diffs or new shells on a missing path.
                 if checkout.is_missing {
+                    for item in items
+                        .into_iter()
+                        .filter(|item| item.kind == OpenKind::Document)
+                    {
+                        checkout_children.push(self.item_row(window, cx, item, &title));
+                    }
                     rows.push(Self::workdir_group(
                         cx,
                         &checkout.id,

@@ -1292,7 +1292,21 @@ impl TerminalWindow {
         }
         self.request_document_transition(
             Box::new(move |app, window, cx| {
-                if app.navigation.active_checkout.as_ref() != Some(&checkout.id) {
+                // A pending save may have delayed this transition past a Git
+                // refresh. Only an existing buffer can open on a missing root.
+                let Some(current) = app.navigation.checkout(&checkout.id) else {
+                    return;
+                };
+                if current.is_missing {
+                    if !app
+                        .document_pane
+                        .drafts
+                        .contains_key(&(checkout.id.clone(), path.clone()))
+                        || !app.navigation.select_retained_document(&checkout.id)
+                    {
+                        return;
+                    }
+                } else if app.navigation.active_checkout.as_ref() != Some(&checkout.id) {
                     if !app.navigation.select_checkout(&checkout.id) {
                         return;
                     }

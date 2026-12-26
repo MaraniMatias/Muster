@@ -714,6 +714,10 @@ Keep existing native accessibility behavior. No dedicated VoiceOver integration 
 
 The [mounted PTY test](../../app/src/sidebar_tests.rs) reproduced a stale Working badge on `6447306` after the collapsed worktree already reported Blocked. The [picker](../../app/src/command_palette/sessions.rs) now consumes the existing visible-window status sample. It updates labels and badges without another timer, independent PTY reads or a query reset. A filtered two-result test checks Working, Done, Failed, idle, Blocked and loss of foreground verification, then confirms the originally highlighted session. Native interaction with a live agent remains unverified.
 
+### Worktree recovery follow-up
+
+On macOS arm64, Rust 1.100.1, two mounted tests reproduced inaccessible drafts on `2d4e7c9`. The first moves a temporary linked worktree outside Muster, refreshes discovery and resumes a background editor. A fresh file cannot open and Save does not recreate the missing directory. Restoring the worktree lets Save retry against the original baseline. The second checks that Remove checkout refuses to hide an edited document until explicit discard, then returns to the primary checkout without pruning Git. This is window-local recovery, not persistence across crashes.
+
 ## Technical debt and order of work
 
 | Priority | Evidence | Next change and regression check |

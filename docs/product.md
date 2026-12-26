@@ -450,6 +450,14 @@ Three rules the rows depend on, each pinned by a test:
 
 ## The worktree's own removal
 
+If a linked worktree disappears outside Muster, the sidebar still shows
+its running sessions and edited files. Selecting an edited row restores
+the in-memory buffer without reading the missing path. It cannot open a
+new shell or another file there. Hiding the missing checkout rechecks for
+unsaved files at confirmation. Restore the directory and save, or explicitly
+discard those edits before hiding the checkout. Hiding leaves the Git
+registration and branch intact.
+
 The dialog that deletes a worktree is a conversation with Git: it reads what
 the worktree holds, asks about what would be lost, and only then asks Git to
 remove it. What Git will not do on its own is part of that conversation.

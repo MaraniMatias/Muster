@@ -3385,7 +3385,13 @@ impl TerminalWindow {
         if self.interaction.closing {
             return;
         }
-        if self.checkout_has_terminal_activity(checkout_id) {
+        self.refresh_document_draft(cx);
+        if self.document_pane.has_drafts_in(checkout_id) {
+            self.push_error(
+                "Restore the worktree to save your edits, or close the edited files before hiding it.",
+                cx,
+            );
+        } else if self.checkout_has_terminal_activity(checkout_id) {
             self.push_error(
                 "Close this worktree's terminal sessions before hiding it.",
                 cx,

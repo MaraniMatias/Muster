@@ -145,10 +145,20 @@ impl Navigation {
     }
 
     pub fn select_checkout(&mut self, id: &str) -> bool {
+        self.select_workdir(id, false)
+    }
+
+    /// As with a running terminal, revisiting an in-memory buffer does
+    /// not require a live worktree. This never opens a file or a shell.
+    pub(crate) fn select_retained_document(&mut self, id: &str) -> bool {
+        self.select_workdir(id, true)
+    }
+
+    fn select_workdir(&mut self, id: &str, allow_missing: bool) -> bool {
         let Some(checkout) = self.checkout(id) else {
             return false;
         };
-        if checkout.is_missing || self.archived.contains(id) {
+        if (!allow_missing && checkout.is_missing) || self.archived.contains(id) {
             return false;
         }
         let session = self
