@@ -110,6 +110,8 @@ fn session_button(id: String) -> BaseButton {
 /// Accessibility traversal requires real descendants for offscreen rows.
 fn session_visual(
     window: &Window,
+    width: Length,
+    height: Pixels,
     render: impl FnOnce(&Window) -> AnyElement + 'static,
 ) -> AnyElement {
     if window.is_a11y_active() {
@@ -130,8 +132,8 @@ fn session_visual(
                 }
             },
         )
-        .w_full()
-        .h(px(ROW_HEIGHT))
+        .w(width)
+        .h(height)
         .into_any_element()
     }
 }
@@ -2107,7 +2109,12 @@ impl TerminalWindow {
                     })
                     .into_any_element()
             };
-            session_visual(window, render)
+            session_visual(
+                window,
+                gpui_kit::relative(1.).into(),
+                px(ROW_HEIGHT),
+                render,
+            )
         };
         Some((title, state_label, content))
     }
@@ -2185,7 +2192,7 @@ impl TerminalWindow {
             .items_center()
             .relative()
             .pl(px(SESSION_INSET))
-            .pr(px(INSET))
+            .pr(px(INSET + CLOSE_SLOT))
             .rounded(px(CONTROL_RADIUS))
             .when(
                 self.interaction
@@ -2239,7 +2246,7 @@ impl TerminalWindow {
                         })),
                 )
             })
-            .child(div().flex_1().min_w_0().pr(px(CLOSE_SLOT)).child(content))
+            .child(content)
             .child(
                 session_button(format!("close-session-{id}"))
                     .right(px(INSET))
@@ -2256,7 +2263,12 @@ impl TerminalWindow {
                     .active(|style| style.bg(roles.pressed))
                     .focus(|style| style.opacity(1.))
                     .focus_visible(|style| style.border_1().border_color(roles.focus))
-                    .child(Icon::new(IconName::X).size_4())
+                    .child(session_visual(
+                        window,
+                        gpui_kit::rems(1.).into(),
+                        window.rem_size(),
+                        |_| Icon::new(IconName::X).size_4().into_any_element(),
+                    ))
                     .resting_tooltip("Close terminal")
                     .accessibility_label(format!("Close terminal session: {title}"))
                     .disabled(closing)

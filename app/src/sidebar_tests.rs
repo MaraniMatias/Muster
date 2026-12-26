@@ -2112,6 +2112,16 @@ fn scrolling_a_long_checkout_preserves_terminal_identity_and_selection(cx: &mut 
             // A jump must materialize the destination on this very frame.
             let name = window.find(format!("session-name-{target}")).bounds();
             assert!(name.intersects(&scroll.bounds()));
+            let close = window.find(format!("close-session-{target}")).bounds();
+            assert!(name.right() <= close.left(), "{name:?} overlaps {close:?}");
+            assert_eq!(close.size.width, px(20.));
+            assert_eq!(
+                window
+                    .find(format!("close-session-{previous}"))
+                    .bounds()
+                    .size,
+                close.size
+            );
             assert!(window
                 .try_find(format!("session-name-{previous}"))
                 .is_none());

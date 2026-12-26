@@ -659,7 +659,11 @@ macOS arm64, Rust 1.100.1, locked Release profile. On `4b52381`, one run of the 
 
 A complete single hunk already covers both snapshots. Skipping construction of a throwaway context patch reduced preparation plus render for the 5,000-row fixture from **3.504 to 3.306 ms** (5.6%). Retained redraw was effectively unchanged (2.449 vs 2.453 ms). These are medians of three 2,000-iteration means per build, ordered A/B, B/A, A/B. The regression test also checks that a hunk starting at line one with trailing unchanged lines still expands.
 
-The expanded sidebar remains the slowest measured case. Profile it separately before changing virtualization. Manual macOS validation and Linux remain open.
+### Sidebar follow-up · 256 sessions
+
+The [row](../../app/src/sidebar.rs) reserves its own close slot instead of creating a second layout container. Close glyphs use the same frame-local clipping as labels. The buttons themselves remain mounted; accessibility traversal keeps real descendants. The [long-checkout test](../../app/src/sidebar_tests.rs) checks the 20 px target, non-overlapping label, offscreen control and first-frame jump.
+
+On the same headless Release fixture, expanded redraw fell from **19.196 to 17.837 ms** (7.1%). The folded control went from **2.625 to 2.686 ms** (+0.061 ms); folded groups do not construct session rows. These are medians of six 40-frame means per build, alternating ABBA three times, A = `b077672`, B = this change. This does not establish a native frame rate. Check hover, keyboard traversal, VoiceOver and dragging on macOS before P12.
 
 ## Technical debt and order of work
 
@@ -668,7 +672,7 @@ The expanded sidebar remains the slowest measured case. Profile it separately be
 | Data correctness · P06 | [Files](../../app/src/inspector.rs) selects after the current read succeeds. | Keep the new regressions. Verify terminal links and checkout changes interactively. |
 | Preference correctness · P06 | [Settings](../../app/src/settings.rs) applies `tree_sticky_scroll` at startup and after saving. | Keep the deep-scroll, focus and failure tests. |
 | CI reliability · P10 | [Prior failure](https://github.com/MaraniMatias/Muster/actions/runs/49703791027): Bash 3.2 treated an empty profile argument array as unset. The [runner](../../scripts/perf-native.sh) now includes the harness separator in both profiles. | Check the next macOS CI run. The [regression test](../../scripts/perf-native.test.mjs) is part of CI and local release checks. |
-| P03–P04 | [Sidebar](../../app/src/sidebar.rs) builds expanded rows and action closures on render. | Profile large real trees before adding caches. Split expensive construction from interaction handling only where measured. Preserve drag regions, active-item reveal, focus and the pinned footer. |
+| P03–P04 | [Sidebar](../../app/src/sidebar.rs) builds expanded rows and action closures on render. | [Session row follow-up](#sidebar-follow-up--256-sessions) reduced redraw cost. Profile large real trees before introducing caches or virtualizing controls. Preserve drag regions, active-item reveal, focus and the pinned footer. |
 | P05–P06 | [Session results](../../app/src/command_palette/sessions.rs) and the [tree](../../app/src/inspector.rs) still prepare data beyond visible controls. | Measure filter churn, repeated folder walks, width cache growth and repaint costs. Preserve normalized search, current-owner validation, fixed scroll stride and late async-result rejection. |
 | P07–P09 | Review actions and presentation, document lifecycle and settings layout span large modules. | Extract reusable presentation only at a verified second use. Keep one authority for dirty navigation, draft and delivery state. Audit empty, loading, no-result, denied, stale, recovery, disabled, drag and hover states for each surface. |
 | P10 | The short PTY test and headless timings do not measure interactive memory or foreground latency. | Profile real idle and active CPU, memory, long-session growth, large document open vs retained redraw and Glass vs Graphite. Review dependency warnings and duplicate code independently of visual acceptance. |
