@@ -2157,6 +2157,12 @@ impl TerminalWindow {
                     }
                     let cadence = cadence(app.frame.visible);
                     if app.frame.visible && app.terminals_state.rows_changed(&mut terminal_rows) {
+                        if let Some(palette) = &app.dialogs.command_palette {
+                            palette.refresh_sessions(
+                                |id| terminal_rows.get(id).map(|row| &row.status),
+                                cx,
+                            );
+                        }
                         cx.notify();
                     }
                     // Counted far less often than membership is refreshed: a

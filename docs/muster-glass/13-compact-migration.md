@@ -223,8 +223,8 @@ same data. P05 keeps the existing close button and uses the title
   These measurements share a test PTY and exclude startup and GPU work.
   Visible row rendering is bounded, but the search still examines the
   full list. No speedup or native frame-rate claim.
-- Pending: interactive testing with real Pi and Neovim on this build
-  and status changes while the picker is already open.
+- Pending: interactive testing with real Pi and Neovim on this build.
+  A synthetic PTY covers status updates while the picker is open.
 
 ## P06 · Files, search and Git changes
 
@@ -709,6 +709,10 @@ Temporary-profile tests cover the last queued write at shutdown, panel sizes and
 On macOS arm64, Rust 1.100.1, mounted tests on `82f7a4a` reproduced keyboard focus moving from the editor and the command palette to a shell during asynchronous cleanup. Recheck focus ownership when cleanup completes. The visible shell still hands input to its sibling when it exits. Three serial passes of the five focused tests succeeded. Separate PTY checks cover subsequent sessions, foreground process groups, reaper retry and shutdown. These checks use isolated shells, not a sleep/wake cycle.
 
 Keep existing native accessibility behavior. No dedicated VoiceOver integration or acceptance step is planned.
+
+### Live Pi status in the session picker
+
+The [mounted PTY test](../../app/src/sidebar_tests.rs) reproduced a stale Working badge on `6447306` after the collapsed worktree already reported Blocked. The [picker](../../app/src/command_palette/sessions.rs) now consumes the existing visible-window status sample. It updates labels and badges without another timer, independent PTY reads or a query reset. A filtered two-result test checks Working, Done, Failed, idle, Blocked and loss of foreground verification, then confirms the originally highlighted session. Native interaction with a live agent remains unverified.
 
 ## Technical debt and order of work
 

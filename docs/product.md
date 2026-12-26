@@ -154,7 +154,9 @@ Commands → Switch session… includes folded worktrees. Each search word
 must match the session, repository or branch, ignoring case. Full session
 names rank first, then whole tokens, prefixes and other matches, retaining
 workspace order within each group. A 26 px row separates the program
-icon, session, repository, checkout and Pi status at opening. The current
+icon, session, repository, checkout and Pi status. Pi badges follow the
+sidebar while the picker is open. A status update does not reorder results,
+change the query or move the keyboard highlight. The current
 session is distinct from the highlighted destination. An empty result
 offers Escape, not an invalid switch. The leading number distinguishes
 duplicates and stays fixed during filtering. Confirmation uses stable IDs,

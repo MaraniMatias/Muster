@@ -26,6 +26,19 @@ pub(crate) struct OpenPalette {
     id: EntityId,
     _escape: Subscription,
     scan: Option<files::Scan>,
+    sessions: Option<gpui_kit::WeakEntity<sessions::Picker>>,
+}
+
+impl OpenPalette {
+    pub(crate) fn refresh_sessions<'a>(
+        &self,
+        status: impl Fn(&str) -> Option<&'a crate::terminal::SessionStatus>,
+        cx: &mut App,
+    ) {
+        if let Some(picker) = &self.sessions {
+            let _ = picker.update(cx, |picker, cx| picker.refresh_badges(status, cx));
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -438,6 +451,7 @@ fn open_search_dialog<C: IntoElement + 'static>(
         id,
         _escape: escape,
         scan: None,
+        sessions: None,
     });
 
     let command = Rc::new(command);

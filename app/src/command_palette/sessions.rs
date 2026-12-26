@@ -88,6 +88,7 @@ impl Target {
     }
 }
 
+#[derive(Clone)]
 struct Row {
     target: Target,
     label: SharedString,
@@ -109,29 +110,36 @@ impl Row {
         badge: Option<(&'static str, PiTaskState)>,
         current: bool,
     ) -> Self {
-        // The command's accessible name and tooltip never inherit visual truncation.
-        let mut label = format!("{ordinal} · {name} · {repo}");
-        if !branch.is_empty() {
-            label.push_str(" / ");
-            label.push_str(branch);
-        }
-        if current {
-            label.push_str(" · Current");
-        }
-        if let Some((badge, _)) = badge {
-            label.push_str(" · ");
-            label.push_str(badge);
-        }
-        Self {
+        let mut row = Self {
             target,
-            label: label.into(),
+            label: SharedString::default(),
             ordinal: ordinal.to_string().into(),
             display: [name, repo, branch].map(|s| s.to_owned().into()),
             program,
             badge,
             current,
             names: [name, repo, branch].map(str::to_lowercase),
+        };
+        row.refresh_label();
+        row
+    }
+
+    // The same untruncated name feeds both the option and the tooltip.
+    fn refresh_label(&mut self) {
+        let [name, repo, branch] = &self.display;
+        let mut label = format!("{} · {name} · {repo}", self.ordinal);
+        if !branch.is_empty() {
+            label.push_str(" / ");
+            label.push_str(branch);
         }
+        if self.current {
+            label.push_str(" · Current");
+        }
+        if let Some((badge, _)) = self.badge {
+            label.push_str(" · ");
+            label.push_str(badge);
+        }
+        self.label = label.into();
     }
 
     fn render(&self, selected: bool, digits: u32, cx: &App) -> AnyElement {
@@ -236,7 +244,7 @@ impl Row {
     }
 }
 
-fn matching(rows: &[Row], query: &str) -> Vec<usize> {
+fn matching(rows: &[impl std::borrow::Borrow<Row>], query: &str) -> Vec<usize> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
         return (0..rows.len()).collect();
@@ -248,6 +256,7 @@ fn matching(rows: &[Row], query: &str) -> Vec<usize> {
     let mut prefix = Vec::new();
     let mut other = Vec::new();
     for (index, row) in rows.iter().enumerate() {
+        let row = row.borrow();
         let name = &row.names[0];
         if *name == query {
             exact.push(index);
@@ -280,9 +289,9 @@ fn matching(rows: &[Row], query: &str) -> Vec<usize> {
 
 type Confirm = dyn Fn(Target, &mut Window, &mut App);
 
-struct Picker {
+pub(super) struct Picker {
     state: Entity<CommandState>,
-    rows: Rc<[Row]>,
+    rows: Vec<Rc<Row>>,
     query: SharedString,
     matches: Vec<usize>,
     installed_selection: Option<Rc<Cell<usize>>>,
@@ -295,16 +304,41 @@ impl Picker {
             state,
             matches: (0..rows.len()).collect(),
             installed_selection: None,
-            rows: rows.into(),
+            rows: rows.into_iter().map(Rc::new).collect(),
             query: SharedString::default(),
             confirm,
         }
     }
 
+    pub(super) fn refresh_badges<'a>(
+        &mut self,
+        status: impl Fn(&str) -> Option<&'a SessionStatus>,
+        cx: &mut Context<Self>,
+    ) {
+        // Keep the search snapshot and indices stable. The active command
+        // model may still reference a row until the next render.
+        let mut changed = false;
+        for row in &mut self.rows {
+            let badge =
+                status(&row.target.session).and_then(|status| pi_badge(status).zip(status.pi_task));
+            if row.badge != badge {
+                let row = Rc::make_mut(row);
+                row.badge = badge;
+                row.refresh_label();
+                changed = true;
+            }
+        }
+        if changed {
+            self.installed_selection = None;
+            cx.notify();
+        }
+    }
+
     fn item(&self, position: usize, index: usize, selected: Rc<Cell<usize>>) -> CommandItem {
-        let rows = self.rows.clone();
-        super::compact_result(rows[index].label.clone(), move |cx| {
-            rows[index].render(position == selected.get(), rows.len().ilog10() + 1, cx)
+        let row = self.rows[index].clone();
+        let digits = self.rows.len().ilog10() + 1;
+        super::compact_result(row.label.clone(), move |cx| {
+            row.render(position == selected.get(), digits, cx)
         })
     }
 }
@@ -432,6 +466,7 @@ pub(super) fn open(
         });
     });
     let picker = cx.new(|_| Picker::new(state.clone(), rows, confirm));
+    let sessions = picker.downgrade();
     open_search_dialog(
         app,
         window,
@@ -440,6 +475,9 @@ pub(super) fn open(
         |dialog, cx| super::compact_dialog(dialog, cx, "Sessions"),
         move |_, _, _| picker.clone(),
     );
+    if let Some(palette) = &mut app.dialogs.command_palette {
+        palette.sessions = Some(sessions);
+    }
 }
 
 #[cfg(test)]
@@ -522,6 +560,100 @@ mod tests {
             assert!(matching(&rows, query).is_empty(), "{query}");
         }
         assert_eq!(matching(&rows, "pi main"), (0..4096).collect::<Vec<_>>());
+    }
+
+    #[gpui_kit::test]
+    fn status_updates_keep_the_filtered_target_and_clear_unverified_badges(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::terminal::{Foreground, StreamState};
+        let chosen = Rc::new(RefCell::new(None));
+        let result = chosen.clone();
+        let task = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx, 14.);
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                let state = cx.new(|cx| CommandState::new(window, cx));
+                let rows = vec![
+                    row(0, "nvim", "main"),
+                    row(1, "Pi", "one"),
+                    row(2, "Pi", "two"),
+                ];
+                cx.new(|_| {
+                    Picker::new(
+                        state,
+                        rows,
+                        Box::new(move |target, _, _| {
+                            result.replace(Some(target.session));
+                        }),
+                    )
+                })
+            })
+        });
+        let (handle, picker) = crate::test_window::finish(cx, task).unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            picker
+                .read(cx)
+                .state
+                .clone()
+                .update(cx, |state, cx| state.focus(window, cx));
+            window.input("pi", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert_eq!(picker.read(cx).matches, [1, 2]);
+            window.press("down", cx);
+        })
+        .unwrap();
+        let mut status = SessionStatus {
+            generation: 1,
+            shell: ShellState::Running,
+            foreground: Foreground {
+                running: true,
+                app: Some("pi".into()),
+            },
+            stream: StreamState::Open,
+            poll_error: None,
+            pi_task: Some(PiTaskState::Working),
+            working_directory: None,
+        };
+        for (task, expected) in [
+            (PiTaskState::Working, " · Working"),
+            (PiTaskState::Done, " · Done"),
+            (PiTaskState::Error, " · Failed"),
+            (PiTaskState::Idle, ""),
+            (PiTaskState::Blocked, " · Blocked"),
+            (PiTaskState::Blocked, ""),
+        ] {
+            status.pi_task = Some(task);
+            if task == PiTaskState::Blocked && expected.is_empty() {
+                status.foreground.app = Some("cat".into());
+            }
+            picker.update(cx, |picker, cx| {
+                picker.refresh_badges(|id| (id == "session-2").then_some(&status), cx)
+            });
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+                let option = window.find(IndexPath::new(1));
+                assert_eq!(
+                    option.label().unwrap(),
+                    format!("3 · Pi · Múster / two{expected}")
+                );
+                assert_eq!(option.selected(), Some(true));
+                assert_eq!(picker.read(cx).state.read(cx).query(cx).as_str(), "pi");
+            })
+            .unwrap();
+        }
+        cx.update_window(handle, |_, window, cx| window.press("enter", cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(chosen.borrow().as_deref(), Some("session-2"));
     }
 
     #[gpui_kit::test]

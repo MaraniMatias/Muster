@@ -6959,6 +6959,35 @@ async fn a_pi_terminal_row_says_what_pi_is_doing(cx: &mut TestAppContext) {
             .is_none());
     })
     .unwrap();
+    // Keep the picker open while the inactive PTY changes its status.
+    use gpui_kit::component::IndexPath;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            app.start_maintenance(cx);
+            assert!(
+                crate::command_palette::PaletteAction::SwitchSession.run_shortcut(app, window, cx)
+            );
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.input("pi", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let focus = cx
+        .update_window(fixture.handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let row = window.find(IndexPath::new(0));
+            assert!(row.label().unwrap().ends_with(" · Working"));
+            assert_eq!(row.selected(), Some(true));
+            window.focused(cx).unwrap()
+        })
+        .unwrap();
     std::fs::write(fixture.directory.path().join("blocked"), "").unwrap();
     cx.wait_for(fixture.handle, Duration::from_secs(10), |window, cx| {
         window.render_frame(cx);
@@ -6968,6 +6997,29 @@ async fn a_pi_terminal_row_says_what_pi_is_doing(cx: &mut TestAppContext) {
     })
     .await;
     cx.update_window(fixture.handle, |_, window, cx| {
+        assert!(window.has_active_dialog(cx));
+    })
+    .unwrap();
+    cx.executor().advance_clock(TICK);
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let row = window.find(IndexPath::new(0));
+        assert!(
+            row.label().unwrap().ends_with(" · Blocked"),
+            "{:?}",
+            row.label()
+        );
+        assert_eq!(row.selected(), Some(true));
+        assert!(focus.is_focused(window));
+        assert!(window.try_find(IndexPath::new(1)).is_none());
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
         let label = window.find(format!("select-checkout-{}", fixture.checkout));
         assert!(label.label().unwrap_or_default().contains("Pi: 1 blocked"));
         window.click(format!("fold-checkout-{}", fixture.checkout), cx);
