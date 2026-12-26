@@ -9,7 +9,8 @@
 - **[P07f.2 · Multiple unsaved files](#p07e-and-p07f--navigation-and-workdir-order)** implemented locally after the preview pass. Native confirmation pending on the Drafts build.
 - **[P07i · Range controls](14-diff-ux.md#p07i--range-controls)** implemented locally. Mouse and trackpad validation is still open.
 - **[P07g · Expand context](#p07g--expand-context)**, **[P07h · File actions](#p07h--file-actions)** and **[P07j · Review suggestions](#p07j--review-suggestions)** committed locally through `77299b1`.
-- **P07k · Review menu** committed locally through `a5794f9`. **P07l · Glass overlays** implemented locally. Next: native macOS sign-off. Linux stays last.
+- **P07k · Review menu** committed through `a5794f9`. **P07l · Glass overlays** committed in `4b52381`. [Release measurements](#post-p07l--release-measurements) refreshed after the feedback pass.
+- **Order:** continue independent automated checks first. Defer interactive macOS sign-off until immediately before P12, unless the user requests it sooner. Do not start Linux before that review.
 - **[P07d · Inline note editor](14-diff-ux.md#p07d--inline-note-editor)** implemented locally, including collapsible drafts. Manual follow-up on P07i and P07j is still open.
 - **[P11b · Cross-screen review](#p11b--cross-screen-review)** implemented and compared. [Workspace](evidence/p11b-workspace.jpg) · [Dialogs](evidence/p11b-dialogs.jpg). Complete the remaining native macOS checks after the feedback pass.
 - **[P07c · Diff polish and performance](#p07c--diff-polish-and-performance)** implemented and [visually compared](evidence/p07c-diff-polish.jpg) after [P07b](14-diff-ux.md).
@@ -645,6 +646,20 @@ keyboard focus, Reduce Transparency, mixed-scale displays, panel resizing,
 fast trackpad scrolling, busy close, sleep/wake and relaunch. Check host
 permissions, notifications and external agent delivery separately. Fix
 any issues found here before starting P12. No Linux work in this pass.
+
+## Post-P07l · Release measurements
+
+macOS arm64, Rust 1.100.1, locked Release profile. On `4b52381`, one run of the [headless probes](../../app/src/perf.rs) measured the following. Session entries share one PTY. The figures are CPU and layout times, not native frame latency.
+
+| Workload | Mean |
+| --- | ---: |
+| 32 worktrees × 8 synthetic sessions, expanded / folded | 19.16 / 2.62 ms |
+| Picker, all → none → all, 64 / 1,024 entries | 3.16 / 7.24 ms |
+| Files, 908 rows, warm widths | 100 µs |
+
+A complete single hunk already covers both snapshots. Skipping construction of a throwaway context patch reduced preparation plus render for the 5,000-row fixture from **3.504 to 3.306 ms** (5.6%). Retained redraw was effectively unchanged (2.449 vs 2.453 ms). These are medians of three 2,000-iteration means per build, ordered A/B, B/A, A/B. The regression test also checks that a hunk starting at line one with trailing unchanged lines still expands.
+
+The expanded sidebar remains the slowest measured case. Profile it separately before changing virtualization. Manual macOS validation and Linux remain open.
 
 ## Technical debt and order of work
 

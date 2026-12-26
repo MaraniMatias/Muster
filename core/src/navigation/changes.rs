@@ -1224,7 +1224,7 @@ impl FileDiff {
         }
         let mut old = before.split_inclusive('\n').peekable();
         let mut new = after.split_inclusive('\n').peekable();
-        let mut output = format!("{header}\n@@ -1,{} +1,{} @@\n", counts[0], counts[1]);
+        let mut output = String::new();
         let mut added = 0;
         let mut consumed = [0usize; 2];
         let mut remaining = [0usize; 2];
@@ -1248,6 +1248,14 @@ impl FileDiff {
             let (b, inserts) = range(fields.next()?, '+')?;
             if fields.next()? != "@@" || remaining != [0, 0] {
                 return None;
+            }
+            if output.is_empty() {
+                // A single hunk covering both snapshots leaves nothing to
+                // reveal. Avoid copying and validating a patch we'd discard.
+                if a == 0 && b == 0 && [deletes, inserts] == counts {
+                    return None;
+                }
+                output = format!("{header}\n@@ -1,{} +1,{} @@\n", counts[0], counts[1]);
             }
             let gap = a.checked_sub(consumed[0])?;
             if gap != b.checked_sub(consumed[1])? {
@@ -1383,6 +1391,19 @@ mod context_tests {
             .context_patch()
             .unwrap()
             .ends_with("+new\n a\n b\n"));
+    }
+
+    #[test]
+    fn a_first_hunk_starting_at_one_can_still_have_trailing_context() {
+        let patch = "@@ -1 +1,2 @@\n-old\n+new\n+extra\n";
+        assert!(sample("old\n", "new\nextra\n", patch)
+            .context_patch()
+            .is_none());
+        let partial = sample("old\ntail\n", "new\nextra\ntail\n", patch);
+        assert!(partial
+            .context_patch()
+            .unwrap()
+            .ends_with("+extra\n tail\n"));
     }
 
     #[test]
