@@ -1197,6 +1197,24 @@ Four rules govern how the panel applies changes:
   unknown keys and whitespace. A missing or whitespace-only file opens
   with defaults. The check before rename is not a filesystem lock.
 
+### Recovering an unsupported follow mode
+
+If the Settings error names `both` or `agent`, the file is intact but
+Muster is using defaults for all preferences. Those values are no longer
+accepted for `terminal.followWorktree`. Reset and Apply cannot repair it.
+
+1. Cancel Settings and quit Muster. Back up the exact `settings.json`
+   named in the error. DEV uses `~/.muster-dev/settings.json` and the
+   standard profile uses `~/.muster/settings.json`. Do not copy one profile
+   over the other.
+2. Edit only the value of `followWorktree` inside `terminal`. Choose
+   `"cd"` to follow the shell directory between registered worktrees or
+   `"off"` to keep the row in place. Neither follows agent activity.
+3. Save the file and restart the same profile. Check that Settings shows
+   the other preferences and no error before applying further changes.
+   If an error remains, check its path and message rather than deleting
+   the file or resetting the workspace.
+
 **The preferences are in four sections, and the panel is a card with a sidebar.**
 The section heading stays in place as fields scroll. A bounded error area
 sits above the footer with the settings path, Reset, Cancel and Apply.

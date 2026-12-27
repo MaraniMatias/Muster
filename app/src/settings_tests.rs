@@ -314,6 +314,117 @@ fn apply_writes_the_draft_and_the_next_open_reads_it_back(cx: &mut TestAppContex
     dispose(&panel.fixture, cx);
 }
 
+/// Startup caches preferences for the lifetime of the process. Exercise
+/// the real loader in a fresh process, with only the fixture as its home.
+#[test]
+fn retired_follow_modes_use_defaults_until_the_next_repaired_startup() {
+    use muster_core::profile::Profile;
+    const CHILD: &str = "MUSTER_TEST_FOLLOW_PREFLIGHT";
+    if let Ok(mode) = std::env::var(CHILD) {
+        Profile::Dev.activate().unwrap();
+        let loaded = crate::settings::preferences();
+        match mode.as_str() {
+            "both" | "agent" => assert_eq!(*loaded, AppSettings::default()),
+            "cd" | "off" => {
+                assert_eq!(loaded.terminal.follow_worktree.follows_cd(), mode == "cd");
+                assert_eq!(loaded.terminal.font_size, 18.);
+                assert_eq!(loaded.editor.font_size, 19.);
+            }
+            _ => panic!("unexpected test mode"),
+        }
+        return;
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    let dev = home.path().join(Profile::Dev.directory());
+    std::fs::create_dir(&dev).unwrap();
+    let path = dev.join("settings.json");
+    for mode in ["both", "cd", "agent", "off"] {
+        let bytes = follow_fixture(mode);
+        std::fs::write(&path, &bytes).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "retired_follow_modes_use_defaults_until_the_next_repaired_startup",
+                "--nocapture",
+            ])
+            .env("HOME", home.path())
+            .env(CHILD, mode)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{mode}: {output:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes.as_bytes());
+        assert!(!home.path().join(Profile::Standard.directory()).exists());
+    }
+}
+
+fn follow_fixture(mode: &str) -> String {
+    format!(
+        r#"{{"terminal":{{"fontSize":18,"followWorktree":"{mode}"}},"editor":{{"fontSize":19}}}}"#
+    )
+}
+
+#[gpui_kit::test]
+fn retired_follow_modes_refuse_apply_and_recover_after_manual_repair(cx: &mut TestAppContext) {
+    let panel = open_panel(cx);
+    for (old, choice) in [("both", "cd"), ("agent", "off")] {
+        let original = follow_fixture(old);
+        std::fs::write(panel.path(), &original).unwrap();
+        panel.reopen(cx);
+        let error = settings::load(&panel.path()).unwrap_err();
+        assert!(error.contains(old) && error.contains("settings.json"));
+        cx.update_window(panel.fixture.handle, |_, window, cx| {
+            window.render_frame(cx);
+            let alert = window.find("settings-error");
+            assert_eq!(alert.role(), Some(gpui_kit::Role::Alert));
+            assert!(alert.label().unwrap().contains(old));
+            window.click("settings-reset", cx);
+        })
+        .unwrap();
+        apply(cx, &panel);
+        assert_eq!(std::fs::read(panel.path()).unwrap(), original.as_bytes());
+
+        // Simulate a user editing just the unsupported value. The open
+        // panel still holds defaults, so it must not publish them.
+        let repaired = follow_fixture(choice);
+        std::fs::write(panel.path(), &repaired).unwrap();
+        apply(cx, &panel);
+        assert_eq!(std::fs::read(panel.path()).unwrap(), repaired.as_bytes());
+        cx.update_window(panel.fixture.handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window
+                .find("settings-error")
+                .label()
+                .unwrap()
+                .contains("reopen Settings"));
+            window.click("settings-cancel", cx);
+        })
+        .unwrap();
+        panel.reopen(cx);
+        let expected = settings::load(&panel.path()).unwrap();
+        assert_eq!(expected.terminal.font_size, 18.);
+        assert_eq!(expected.editor.font_size, 19.);
+        assert_eq!(
+            expected.terminal.follow_worktree.follows_cd(),
+            choice == "cd"
+        );
+        panel.fixture.view.read_with(cx, |app, cx| {
+            let draft = app.dialogs.settings.as_ref().unwrap();
+            assert!(draft.error.is_none());
+            assert_eq!(draft.resolve(cx), expected);
+        });
+        apply(cx, &panel);
+        assert!(panel
+            .fixture
+            .view
+            .read_with(cx, |app, _| app.dialogs.settings.is_none()));
+        assert_eq!(settings::load(&panel.path()).unwrap(), expected);
+    }
+    dispose(&panel.fixture, cx);
+}
+
 #[gpui_kit::test]
 fn apply_does_not_overwrite_preferences_edited_outside_the_panel(cx: &mut TestAppContext) {
     let panel = open_panel(cx);
