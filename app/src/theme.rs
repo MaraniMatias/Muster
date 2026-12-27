@@ -489,10 +489,11 @@ pub fn install(cx: &mut App) {
 }
 
 pub(crate) fn install_fonts(cx: &mut App, preferences: &muster_core::settings::AppSettings) {
-    // Preserve the 16 px rem at the default 14 px interface size. Scale
-    // relative UI controls, never the independently measured terminal grid.
-    let scale = preferences.ui.font_size / muster_core::settings::UiSettings::default().font_size;
-    install_scaled_palette(cx, preferences.editor.font_size as f32, scale as f32);
+    install_scaled_palette(
+        cx,
+        preferences.editor.font_size as f32,
+        preferences.ui.font_size as f32,
+    );
 }
 
 /// The workspace owns the toolkit palette. Menus, select lists, tooltips
@@ -515,10 +516,14 @@ pub(crate) fn apply_overlay_material(material: crate::material::Material, cx: &m
 
 /// Install just the visual theme, without loading a user profile or registering grammars.
 pub fn install_palette(cx: &mut App, editor_font_size: f32) {
-    install_scaled_palette(cx, editor_font_size, 1.);
+    install_scaled_palette(
+        cx,
+        editor_font_size,
+        muster_core::settings::UiSettings::default().font_size as f32,
+    );
 }
 
-fn install_scaled_palette(cx: &mut App, editor_font_size: f32, ui_scale: f32) {
+fn install_scaled_palette(cx: &mut App, editor_font_size: f32, ui_font_size: f32) {
     Theme::change(ThemeMode::Dark, None, cx);
     Theme::update(cx, |theme| {
         let base: Hsla = rgb(0x16181d).into();
@@ -648,7 +653,8 @@ fn install_scaled_palette(cx: &mut App, editor_font_size: f32, ui_scale: f32) {
         // The document and the diff share one monospace size, so the two code
         // surfaces beside a terminal are set alike; the grid has its own, which
         // is the terminal's own preference.
-        theme.font_size = px(16. * ui_scale);
+        // The toolkit uses the base size directly as one rem, not text-sm.
+        theme.font_size = px(ui_font_size);
         theme.mono_font_size = px(editor_font_size);
         // Two corner radii, in the two places the toolkit keeps them. The
         // toolkit reads `radius` for a control *and* for the small overlays it
@@ -1298,8 +1304,7 @@ mod tests {
                 settings.ui.font_size = ui;
                 install_fonts(cx, &settings);
                 let theme = Theme::global(cx);
-                // The toolkit's text-sm is 14/16 of the root size.
-                assert!((theme.font_size.as_f32() * 0.875 - ui as f32).abs() < 0.001);
+                assert_eq!(theme.font_size, px(ui as f32));
                 assert_eq!(theme.mono_font_size, px(17.));
             }
         });
@@ -1318,7 +1323,7 @@ mod tests {
             assert_ne!(theme.font_family, theme.mono_font_family);
             assert_eq!(theme.mono_font_size, px(editor_font_size()));
             let ui = crate::settings::preferences().ui.font_size as f32;
-            assert!((theme.font_size.as_f32() * 0.875 - ui).abs() < 0.001);
+            assert_eq!(theme.font_size, px(ui));
         });
     }
 

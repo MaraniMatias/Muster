@@ -2684,7 +2684,7 @@ fn interface_scale_keeps_the_mounted_grid_independent(cx: &mut TestAppContext) {
         cx.update(|cx| crate::theme::install_fonts(cx, &preferences));
         settle(cx, handle);
         cx.update_window(handle, |_, window, _| {
-            assert!((window.rem_size().as_f32() * 0.875 - ui as f32).abs() < 0.001);
+            assert_eq!(window.rem_size(), px(ui as f32));
         })
         .unwrap();
         assert_eq!(mounted_grid(&view, cx), before);
