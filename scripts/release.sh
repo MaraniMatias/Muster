@@ -105,7 +105,7 @@ prepare_changelog() {
 }
 
 # The README names the release people download. Only the download block is
-# rewritten: the sentence that says which candidates carry all four builds is
+# rewritten: the sentence that says which candidates carry all supported builds is
 # about the past and keeps the version it was written for. The name and the
 # line under it follow the version's own shape, so the final release is not
 # described as the next candidate.
@@ -129,7 +129,6 @@ prepare_readme() {
   sed -e "s|releases/download/v${escaped}/|releases/download/v${version}/|g" \
       -e "s|Muster_${escaped}_|Muster_${version}_|g" \
       -e "s|Muster_${version}_arm64\.zip|Muster_${version}_macOS_arm64.dmg|g" \
-      -e "s|Muster_${version}_x86_64\.zip|Muster_${version}_macOS_x86_64.dmg|g" \
       -e "s|muster_${escaped}_|muster_${version}_|g" \
       -e "s|^The current candidate is \*\*v${escaped}\*\*:\$|The current ${kind} is **v${version}**:|" \
       -e "s|^The current release is \*\*v${escaped}\*\*:\$|The current ${kind} is **v${version}**:|" \

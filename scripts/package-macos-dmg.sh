@@ -9,7 +9,7 @@ out="${2:-$root/dist}"
 version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
 arch="$(lipo -archs "$app/Contents/MacOS/Muster")"
 [[ "$version" =~ ^(0\.[0-9]+\.[0-9]+|1\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?)$ ]]
-[[ "$arch" == arm64 || "$arch" == x86_64 ]]
+[[ "$arch" == arm64 ]] || { echo "Muster requires an Apple Silicon binary" >&2; exit 1; }
 codesign --verify --strict "$app"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"

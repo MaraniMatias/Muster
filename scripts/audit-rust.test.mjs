@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -576,10 +576,29 @@ test("only the verified zbus backport covers the D-Bus advisory", async () => {
 test("changing the zbus parser invalidates its pin", (t) => {
   const copy = mkdtempSync(join(tmpdir(), "muster-zbus-"));
   t.after(() => rmSync(copy, { recursive: true, force: true }));
-  cpSync(PATCHED_ZBUS_DIR, copy, { recursive: true });
+  cpSync(PATCHED_ZBUS_DIR, copy, {
+    recursive: true, filter: (file) => file !== join(PATCHED_ZBUS_DIR, "target"),
+  });
+  const hash = () => vendoredTreeSha256(copy, { skipCargoTarget: true });
   assert.equal(vendoredTreeSha256(copy), PATCHED_ZBUS_TREE_SHA256);
-  writeFileSync(join(copy, "src/message/header.rs"), "// modified");
+  mkdirSync(join(copy, "target"));
+  writeFileSync(join(copy, "target/.rustc_info.json"), "{}");
+  assert.equal(hash(), PATCHED_ZBUS_TREE_SHA256);
   assert.notEqual(vendoredTreeSha256(copy), PATCHED_ZBUS_TREE_SHA256);
+  writeFileSync(join(copy, "src/message/header.rs"), "// modified");
+  assert.notEqual(hash(), PATCHED_ZBUS_TREE_SHA256);
+});
+
+test("Cargo output filtering rejects symlinks and includes nested target sources", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "muster-target-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const hash = () => vendoredTreeSha256(dir, { skipCargoTarget: true });
+  const before = hash();
+  mkdirSync(join(dir, "src/target"), { recursive: true });
+  writeFileSync(join(dir, "src/target/mod.rs"), "// source");
+  assert.notEqual(hash(), before);
+  symlinkSync("src/target", join(dir, "target"), "dir");
+  assert.throws(hash, /symbolic link/);
 });
 
 test("OSV identifiers and aliases deduplicate across affected packages", async () => {

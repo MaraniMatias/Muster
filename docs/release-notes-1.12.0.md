@@ -5,8 +5,7 @@ Muster 1.12.0 makes it easier to switch between terminals, edit several files at
 | System | Processor | Installer | Archive |
 | --- | --- | --- | --- |
 | macOS 15 or later | Apple Silicon | [DMG](https://github.com/MaraniMatias/Muster/releases/download/v1.12.0/Muster_1.12.0_macOS_arm64.dmg) | [ZIP](https://github.com/MaraniMatias/Muster/releases/download/v1.12.0/Muster_1.12.0_arm64.zip) |
-| macOS 15 or later | Intel | [DMG](https://github.com/MaraniMatias/Muster/releases/download/v1.12.0/Muster_1.12.0_macOS_x86_64.dmg) | [ZIP](https://github.com/MaraniMatias/Muster/releases/download/v1.12.0/Muster_1.12.0_x86_64.zip) |
-| Ubuntu 24.04 | Intel / AMD 64-bit | [DEB](https://github.com/MaraniMatias/Muster/releases/download/v1.12.0/muster_1.12.0_amd64.deb) | — |
+| Ubuntu 24.04 | x86_64 | [DEB](https://github.com/MaraniMatias/Muster/releases/download/v1.12.0/muster_1.12.0_amd64.deb) | — |
 | Ubuntu 24.04 | ARM64 | [DEB](https://github.com/MaraniMatias/Muster/releases/download/v1.12.0/muster_1.12.0_arm64.deb) | — |
 
 **macOS:** Open the DMG and follow the included instructions. The app is ad-hoc signed, not notarized.

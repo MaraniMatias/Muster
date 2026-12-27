@@ -138,14 +138,11 @@ export function verifyPayload(directory, sha, filename, additional = []) {
   return readFileSync(path.join(directory, filename));
 }
 
-// The four targets a release carries. Each one is a directory of its own with
-// exactly one payload in it, so a payload is verified against its own
-// checksum and its own source SHA rather than against a mixed set.
+// Verify each supported target's payloads against its own checksums and source SHA.
 export const RELEASE_TARGETS = [
   { directory: 'linux-amd64', arch: 'amd64', format: 'deb' },
   { directory: 'linux-arm64', arch: 'arm64', format: 'deb' },
   { directory: 'macos-arm64', arch: 'arm64', format: 'zip' },
-  { directory: 'macos-x86_64', arch: 'x86_64', format: 'zip' },
 ];
 
 export function finalize(base, sha, version, output) {

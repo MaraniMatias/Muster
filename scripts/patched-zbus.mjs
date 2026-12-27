@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { vendoredTreeSha256 } from "./vendor-tree.mjs";
 
 export const PATCHED_ZBUS_DIR = fileURLToPath(new URL("../vendor/zbus-5.19.0", import.meta.url));
-export const PATCHED_ZBUS_TREE_SHA256 = "a938bf2d9e0462d2070be3adba319672a7c970ee916f914171df9d64e0203528";
+export const PATCHED_ZBUS_TREE_SHA256 = "fe5b8056c5ee012d09c5aaf76706f14b4357db0c27dc7f37705a226734433d3a";
 const verified = new WeakSet();
 const identifiers = new Set(["RUSTSEC-2026-0724", "GHSA-PW6X-MF6V-82H4"]);
 
@@ -12,7 +12,7 @@ export function auditedPatchedZbus(pkg) {
   if (pkg.name !== "zbus" || pkg.version !== "5.19.0" || pkg.source !== null) return null;
   const manifest = join(PATCHED_ZBUS_DIR, "Cargo.toml");
   if (typeof pkg.manifest_path !== "string" || resolve(pkg.manifest_path) !== manifest) return null;
-  if (realpathSync(manifest) !== manifest || vendoredTreeSha256(PATCHED_ZBUS_DIR) !== PATCHED_ZBUS_TREE_SHA256) {
+  if (realpathSync(manifest) !== manifest || vendoredTreeSha256(PATCHED_ZBUS_DIR, { skipCargoTarget: true }) !== PATCHED_ZBUS_TREE_SHA256) {
     throw new Error("vendored zbus source does not match its pinned patch");
   }
   const audited = Object.freeze({ name: pkg.name, version: pkg.version, source: null });

@@ -125,21 +125,8 @@ jobs:
 
   macos:
     needs: source
-    # Apple Silicon and Intel are two builds, not one universal one: the
-    # bundle carries one binary, and each architecture is built on a runner of
-    # its own so the Mach-O it carries is the one the runner's toolchain made.
-    # The Apple Silicon runner is named, not `macos-latest`: the app's floor
-    # is macOS 15, and `macos-latest` moves to a newer image, which then
-    # builds a bundle the floor does not describe.
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            runner: macos-15
-          - arch: x86_64
-            runner: macos-15-intel
-    runs-on: ${{ matrix.runner }}
+    # Pin the Apple Silicon runner to the minimum supported macOS release.
+    runs-on: macos-15
     timeout-minutes: 90
     permissions:
       contents: read
@@ -162,7 +149,7 @@ jobs:
         env:
           SHA: ${{ inputs.sha }}
           VERSION: ${{ needs.source.outputs.version }}
-          ARCH: ${{ matrix.arch }}
+          ARCH: arm64
         run: |
           [[ "$(lipo -archs dist/Muster.app/Contents/MacOS/Muster)" == "$ARCH" ]]
           [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/Muster.app/Contents/Info.plist)" == "$VERSION" ]]
@@ -172,7 +159,7 @@ jobs:
           printf '%s\n' "$SHA" > SOURCE_SHA
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: macos-${{ matrix.arch }}-${{ inputs.sha }}
+          name: macos-arm64-${{ inputs.sha }}
           path: |
             dist/*.zip
             dist/*.dmg
@@ -269,10 +256,9 @@ jobs:
           sha256sum -c SHA256SUMS
           shopt -s nullglob
           version="${TAG#v}"
-          files=(*); [[ ${#files[@]} == 8 ]]
+          files=(*); [[ ${#files[@]} == 6 ]]
           [[ -s "muster_${version}_amd64.deb" && -s "muster_${version}_arm64.deb" ]]
-          [[ -s "Muster_${version}_arm64.zip" && -s "Muster_${version}_x86_64.zip" ]]
-          [[ -s "Muster_${version}_macOS_arm64.dmg" && -s "Muster_${version}_macOS_x86_64.dmg" ]]
+          [[ -s "Muster_${version}_arm64.zip" && -s "Muster_${version}_macOS_arm64.dmg" ]]
           if git ls-remote --exit-code --tags "https://github.com/$REPO.git" "refs/tags/$TAG"; then
             echo "Tag already exists: $TAG"; exit 1
           else
@@ -282,6 +268,6 @@ jobs:
           gh api "repos/$REPO/git/refs" -X POST -f ref="refs/tags/$TAG" -f sha="$object"
           flags=()
           if [[ "$TAG" == *-* ]]; then flags+=(--prerelease --latest=false); fi
-          notes="$(printf 'Native macOS arm64 and x86_64 and Ubuntu 24.04 amd64 and arm64 artifacts for %s.\n\nThe exact commit these artifacts were built from is recorded in the SOURCE_SHA asset, and it is the commit this tag points at.' "$TAG")"
+          notes="$(printf 'Native macOS Apple Silicon and Ubuntu 24.04 x86_64 and arm64 artifacts for %s.\n\nThe exact commit these artifacts were built from is recorded in the SOURCE_SHA asset, and it is the commit this tag points at.' "$TAG")"
           gh release create "$TAG" ./*.deb ./*.zip ./*.dmg SHA256SUMS SOURCE_SHA --repo "$REPO" --verify-tag --draft --title "Muster $TAG" --notes "$notes" "${flags[@]}"
           gh release edit "$TAG" --repo "$REPO" --draft=false "${flags[@]}"

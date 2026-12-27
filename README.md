@@ -11,7 +11,6 @@ Copy reviews or save them as Markdown. Muster does not run AI models itself.
 The current release is **v1.12.0**:
 
 - [macOS, Apple Silicon](https://github.com/MaraniMatias/Muster/releases/download/v1.12.0/Muster_1.12.0_macOS_arm64.dmg)
-- [macOS, Intel](https://github.com/MaraniMatias/Muster/releases/download/v1.12.0/Muster_1.12.0_macOS_x86_64.dmg)
 - [Ubuntu, x86_64](https://github.com/MaraniMatias/Muster/releases/download/v1.12.0/muster_1.12.0_amd64.deb)
 - [Ubuntu, arm64](https://github.com/MaraniMatias/Muster/releases/download/v1.12.0/muster_1.12.0_arm64.deb)
 
@@ -19,7 +18,7 @@ This is a stable release. Earlier candidates are on the [Releases page](https://
 
 ### macOS
 
-Muster requires macOS 15 or later. For ZIP downloads (including v1.2.0), unzip yours and move `Muster.app` to Applications.
+Muster requires macOS 15 or later on Apple Silicon. For ZIP downloads (including v1.2.0), unzip yours and move `Muster.app` to Applications.
 
 macOS downloads include a clearly named `Muster_<version>_macOS_<architecture>.dmg`. Open it and drag `Muster.app` to Applications, or run **Install Muster.command** inside the image. The script asks you to confirm that you trust the download, copies the app to `/Applications`, and removes quarantine from that copy only. Quit Muster and move any existing copy to the Trash before using the script; your data in `~/.muster` is untouched. ZIPs remain available as an alternative.
 

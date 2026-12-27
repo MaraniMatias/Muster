@@ -7173,6 +7173,9 @@ async fn a_pi_terminal_row_says_what_pi_is_doing(cx: &mut TestAppContext) {
         pi.display()
     );
     fixture.view.update(cx, |app, cx| {
+        // Session search also matches the repository name. A random tempdir
+        // suffix containing "pi" would make the other two shells match too.
+        app.navigation.repos[0].name = "workspace".into();
         let mut config = TerminalSessionConfig::new(
             id.clone(),
             fixture.directory.path().to_owned(),

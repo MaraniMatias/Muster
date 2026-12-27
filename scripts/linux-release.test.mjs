@@ -202,13 +202,15 @@ test('finalization validates every target and refuses wrong bundle versions', { 
     record(macDir, mac);
   };
   archive('arm64');
-  archive('x86_64');
   const output = path.join(dir, 'final');
   finalize(dir, sha, version, output);
   assert.match(readFileSync(path.join(output, 'SHA256SUMS'), 'utf8'), /muster_1\.0\.0-rc\.2_amd64\.deb/);
   assert.match(readFileSync(path.join(output, 'SHA256SUMS'), 'utf8'), /muster_1\.0\.0-rc\.2_arm64\.deb/);
   assert.match(readFileSync(path.join(output, 'SHA256SUMS'), 'utf8'), /Muster_1\.0\.0-rc\.2_arm64\.zip/);
-  assert.match(readFileSync(path.join(output, 'SHA256SUMS'), 'utf8'), /Muster_1\.0\.0-rc\.2_x86_64\.zip/);
+  const sums = readFileSync(path.join(output, 'SHA256SUMS'), 'utf8');
+  assert.match(sums, /Muster_1\.0\.0-rc\.2_macOS_arm64\.dmg/);
+  assert.doesNotMatch(sums, /x86_64/);
+  assert.equal(sums.trim().split('\n').length, 4);
   assert.deepEqual(readFileSync(path.join(output, 'muster_1.0.0-rc.2_amd64.deb')), readFileSync(path.join(dir, `linux-amd64-${sha}/muster_1.0.0~rc.2_amd64.deb`)));
   // A package that names one architecture and carries the other's is refused:
   // it installs and then refuses to start.
@@ -223,15 +225,14 @@ test('finalization validates every target and refuses wrong bundle versions', { 
   run('dpkg-deb', ['--build', stage, path.join(linuxArm, 'muster_1.0.0~rc.2_arm64.deb')]);
   record(linuxArm, 'muster_1.0.0~rc.2_arm64.deb');
   // A bundle whose binary is the other architecture is refused too.
-  const macIntel = path.join(dir, `macos-x86_64-${sha}`);
-  writeFileSync(path.join(contents, 'MacOS/Muster'), machO('arm64', buildVersionCommand('15.0')));
-  rmSync(path.join(macIntel, 'Muster_1.0.0-rc.2_x86_64.zip'));
-  run('zip', ['-qr', path.join(macIntel, 'Muster_1.0.0-rc.2_x86_64.zip'), 'Muster.app'], { cwd: dir });
-  record(macIntel, 'Muster_1.0.0-rc.2_x86_64.zip');
-  assert.throws(() => finalize(dir, sha, version, output), /not macOS x86_64/);
-  archive('x86_64');
-  writeFileSync(path.join(contents, 'Info.plist'), plist.replace('1.0.0-rc.2', '1.0.0-rc.1'));
   const macArm = path.join(dir, `macos-arm64-${sha}`);
+  writeFileSync(path.join(contents, 'MacOS/Muster'), machO('x86_64', buildVersionCommand('15.0')));
+  rmSync(path.join(macArm, 'Muster_1.0.0-rc.2_arm64.zip'));
+  run('zip', ['-qr', path.join(macArm, 'Muster_1.0.0-rc.2_arm64.zip'), 'Muster.app'], { cwd: dir });
+  record(macArm, 'Muster_1.0.0-rc.2_arm64.zip');
+  assert.throws(() => finalize(dir, sha, version, output), /not macOS arm64/);
+  archive('arm64');
+  writeFileSync(path.join(contents, 'Info.plist'), plist.replace('1.0.0-rc.2', '1.0.0-rc.1'));
   rmSync(path.join(macArm, 'Muster_1.0.0-rc.2_arm64.zip'));
   run('zip', ['-qr', path.join(macArm, 'Muster_1.0.0-rc.2_arm64.zip'), 'Muster.app'], { cwd: dir });
   record(macArm, 'Muster_1.0.0-rc.2_arm64.zip');
@@ -256,18 +257,18 @@ test('a release carries a build for every supported target', () => {
     { directory: 'linux-amd64', arch: 'amd64', format: 'deb' },
     { directory: 'linux-arm64', arch: 'arm64', format: 'deb' },
     { directory: 'macos-arm64', arch: 'arm64', format: 'zip' },
-    { directory: 'macos-x86_64', arch: 'x86_64', format: 'zip' },
   ]);
   const workflow = read('.github/workflows/linux-release.yml');
   // Each target is built on a runner of its own architecture, so the binary
   // in a package is the one that runner's toolchain made.
   assert.match(workflow, /arch: amd64\n {12}runner: ubuntu-24\.04/);
   assert.match(workflow, /arch: arm64\n {12}runner: ubuntu-24\.04-arm/);
-  assert.match(workflow, /arch: arm64\n {12}runner: macos-15/);
-  assert.match(workflow, /arch: x86_64\n {12}runner: macos-15-intel/);
+  assert.match(workflow, /runs-on: macos-15\n/);
+  assert.match(workflow, /ARCH: arm64/);
+  assert.doesNotMatch(workflow, /macos-15-intel|macos-x86_64|arch: x86_64|_x86_64\.(zip|dmg)/);
   const publish = workflow.slice(workflow.indexOf('\n  publish:'));
-  assert.match(publish, /\[\[ \$\{#files\[@\]\} == 8 \]\]/);
-  for (const artifact of ['muster_${version}_amd64.deb', 'muster_${version}_arm64.deb', 'Muster_${version}_arm64.zip', 'Muster_${version}_x86_64.zip', 'Muster_${version}_macOS_arm64.dmg', 'Muster_${version}_macOS_x86_64.dmg']) {
+  assert.match(publish, /\[\[ \$\{#files\[@\]\} == 6 \]\]/);
+  for (const artifact of ['muster_${version}_amd64.deb', 'muster_${version}_arm64.deb', 'Muster_${version}_arm64.zip', 'Muster_${version}_macOS_arm64.dmg']) {
     assert.ok(publish.includes(artifact), `the release does not carry ${artifact}`);
   }
 });

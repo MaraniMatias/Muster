@@ -3,7 +3,6 @@
 ## Supported targets
 
 - macOS 15+, Apple Silicon: ad-hoc signed `.app` in a versioned DMG and ZIP, not notarized.
-- macOS 15+, Intel: the same formats, built on an Intel runner.
 - Ubuntu 24.04, x86_64 and arm64: `.deb`. No AppImage promise yet.
 
 Every target is built on a runner of its own architecture, so the binary inside
@@ -74,7 +73,7 @@ gh workflow run linux-release.yml --ref main \
   -f sha=<full-commit-sha> -f mode=validate
 ```
 
-All four targets run the checks and create their bundles. Linux installs and
+All three targets run the checks and create their bundles. Linux installs and
 launches the `.deb` in a fresh Ubuntu 24.04 container of its own architecture,
 with no development libraries, as an
 unprivileged user with an isolated HOME. Xvfb and Mesa lavapipe provide the test
@@ -93,7 +92,7 @@ Mach-O load commands and refuses a bundle that declares a floor other than
 15.0, a binary that states no floor, a binary that states a floor other than
 15.0 -- older or newer -- and a binary whose own load commands disagree about
 it. It retains one `native-release-<sha>` artifact with the two `.deb`
-packages, two ZIPs, two DMGs, `SHA256SUMS` and `SOURCE_SHA`. Both macOS formats
+packages, one ZIP, one DMG, `SHA256SUMS` and `SOURCE_SHA`. Both macOS formats
 have their checksums and source SHA checked at finalization; bundle metadata is
 read from the ZIP, while the DMG's mounted contents were checked on its macOS
 runner. Validation never creates
