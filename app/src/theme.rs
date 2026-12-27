@@ -485,7 +485,14 @@ pub fn install(cx: &mut App) {
             }
         }
     });
-    install_palette(cx, crate::settings::preferences().editor.font_size as f32);
+    install_fonts(cx, crate::settings::preferences());
+}
+
+pub(crate) fn install_fonts(cx: &mut App, preferences: &muster_core::settings::AppSettings) {
+    // Preserve the 16 px rem at the default 14 px interface size. Scale
+    // relative UI controls, never the independently measured terminal grid.
+    let scale = preferences.ui.font_size / muster_core::settings::UiSettings::default().font_size;
+    install_scaled_palette(cx, preferences.editor.font_size as f32, scale as f32);
 }
 
 /// The workspace owns the toolkit palette. Menus, select lists, tooltips
@@ -508,6 +515,10 @@ pub(crate) fn apply_overlay_material(material: crate::material::Material, cx: &m
 
 /// Install just the visual theme, without loading a user profile or registering grammars.
 pub fn install_palette(cx: &mut App, editor_font_size: f32) {
+    install_scaled_palette(cx, editor_font_size, 1.);
+}
+
+fn install_scaled_palette(cx: &mut App, editor_font_size: f32, ui_scale: f32) {
     Theme::change(ThemeMode::Dark, None, cx);
     Theme::update(cx, |theme| {
         let base: Hsla = rgb(0x16181d).into();
@@ -637,7 +648,7 @@ pub fn install_palette(cx: &mut App, editor_font_size: f32) {
         // The document and the diff share one monospace size, so the two code
         // surfaces beside a terminal are set alike; the grid has its own, which
         // is the terminal's own preference.
-        // `font_size` remains the toolkit's base UI scale.
+        theme.font_size = px(16. * ui_scale);
         theme.mono_font_size = px(editor_font_size);
         // Two corner radii, in the two places the toolkit keeps them. The
         // toolkit reads `radius` for a control *and* for the small overlays it
@@ -1278,6 +1289,23 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn interface_size_changes_the_ui_scale_not_the_editor_font(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let mut settings = muster_core::settings::AppSettings::default();
+            settings.editor.font_size = 17.;
+            for ui in [11., 20., 14.] {
+                settings.ui.font_size = ui;
+                install_fonts(cx, &settings);
+                let theme = Theme::global(cx);
+                // The toolkit's text-sm is 14/16 of the root size.
+                assert!((theme.font_size.as_f32() * 0.875 - ui as f32).abs() < 0.001);
+                assert_eq!(theme.mono_font_size, px(17.));
+            }
+        });
+    }
+
+    #[gpui_kit::test]
     fn interface_and_code_use_distinct_font_families(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -1289,7 +1317,8 @@ mod tests {
             assert_eq!(theme.mono_font_family, crate::app::MONO_FONT_FAMILY);
             assert_ne!(theme.font_family, theme.mono_font_family);
             assert_eq!(theme.mono_font_size, px(editor_font_size()));
-            assert_eq!(theme.font_size, px(16.));
+            let ui = crate::settings::preferences().ui.font_size as f32;
+            assert!((theme.font_size.as_f32() * 0.875 - ui).abs() < 0.001);
         });
     }
 

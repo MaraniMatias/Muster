@@ -2672,6 +2672,29 @@ fn hidden_window_reports_new_terminal_output_after_restoring(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn interface_scale_keeps_the_mounted_grid_independent(cx: &mut TestAppContext) {
+    let backend = Arc::new(TerminalBackend::default());
+    let session = session(&backend, "exec cat");
+    let (handle, view) = open(cx, size(px(1120.), px(720.)), &backend, &session);
+    settle(cx, handle);
+    let before = mounted_grid(&view, cx);
+    for ui in [11., 20., 14.] {
+        let mut preferences = muster_core::settings::AppSettings::default();
+        preferences.ui.font_size = ui;
+        cx.update(|cx| crate::theme::install_fonts(cx, &preferences));
+        settle(cx, handle);
+        cx.update_window(handle, |_, window, _| {
+            assert!((window.rem_size().as_f32() * 0.875 - ui as f32).abs() < 0.001);
+        })
+        .unwrap();
+        assert_eq!(mounted_grid(&view, cx), before);
+    }
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .unwrap();
+    let _ = session.close().wait();
+}
+
+#[gpui_kit::test]
 fn a_late_accessibility_activation_and_scale_changes_keep_the_same_terminal(
     cx: &mut TestAppContext,
 ) {
@@ -2684,7 +2707,7 @@ fn a_late_accessibility_activation_and_scale_changes_keep_the_same_terminal(
     assert!(wait_for_grid(&session, '界'));
     let before = mounted_grid(&view, cx);
     VisualTestContext::from_window(handle, cx).simulate_accessibility_activation();
-    for scale in [1., 2., 1.] {
+    for scale in [1., 1.25, 1.5, 2., 1.] {
         cx.simulate_window_scale_factor_change(handle, scale);
         let nodes = accessibility_nodes(cx, handle);
         let terminal = nodes

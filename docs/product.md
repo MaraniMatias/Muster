@@ -1223,7 +1223,10 @@ the entire window opaque without resetting the three choices. The system
 controls the blur radius.
 
 **Apply** changes appearance in place after a successful save. A running
-terminal retains its font, cursor, scrollback and grid. Cancel leaves the
+terminal retains its font, cursor, scrollback and grid. On restart, the
+interface font preference scales rem-based text and controls relative to
+the 14 px default. Fixed compact rows and the separate editor and terminal
+font sizes do not track this scale. Cancel leaves the
 window and file alone.
 
 **Review notes** contains the export location and Clear cached exports.

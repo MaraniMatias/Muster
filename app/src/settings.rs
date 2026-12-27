@@ -1455,7 +1455,7 @@ impl TerminalWindow {
                 appearance::controls(draft, self.frame.system_material, roles, cx),
                 size_row(
                     "settings-ui-font-size",
-                    "Interface font size",
+                    "Interface font size (after restart)",
                     "",
                     roles,
                     &draft.ui_font_size,

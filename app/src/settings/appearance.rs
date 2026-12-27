@@ -18,7 +18,8 @@ fn sample(material: Material, draft: AppearanceSettings, roles: Roles) -> Div {
     };
     div()
         .w_full()
-        .h_16()
+        // The miniature is decorative, not text. Keep the preference rows reachable.
+        .h(px(56.))
         .flex()
         .flex_col()
         .rounded(px(compact::CONTROL_RADIUS))
@@ -222,9 +223,9 @@ pub(super) fn controls(
         .flex()
         .flex_col()
         .flex_none()
-        .gap_2()
-        .pb_2()
-        .mb_1()
+        .gap(px(6.))
+        .pb(px(6.))
+        .mb(px(4.))
         .border_b_1()
         .border_color(roles.border)
         .child(select_row(
