@@ -398,12 +398,9 @@ fn build_note_block(note: &ReviewNote, language: fn(&str) -> &'static str) -> St
         None => format!("{sign}{}", note.line_start),
     };
     let language = language(&note.path);
-    let code = if note.code.is_empty() {
-        String::new()
-    } else {
-        let fence = code_fence(&note.code);
-        format!("{fence}{language}{{{lines}}}\n{}\n{fence}\n", note.code)
-    };
+    // A blank source line still has a side and number. Its fence carries both.
+    let fence = code_fence(&note.code);
+    let code = format!("{fence}{language}{{{lines}}}\n{}\n{fence}\n", note.code);
     if let ReviewContent::Suggestion { replacement } = &note.content {
         let fence = code_fence(replacement);
         let side = note.side.as_str();
@@ -876,6 +873,42 @@ function handleUser(user) {
         );
         let document = build_review_markdown(&[note], &context);
         assert!(document.ends_with(&format!("{section}\n")));
+    }
+
+    #[test]
+    fn blank_line_notes_keep_their_side_and_line_number_in_both_exports() {
+        for (side, number) in [(ReviewSide::Old, "-7"), (ReviewSide::New, "7")] {
+            let mut note = ReviewNote {
+                id: "blank".into(),
+                checkout_id: "checkout".into(),
+                path: "src/lib.rs".into(),
+                side,
+                line_start: 7,
+                line_end: None,
+                content: "Explain this gap".into(),
+                code: String::new(),
+                code_hash: review_anchor_hash(""),
+                outdated: false,
+            };
+            let context = ReviewContext {
+                language: |_| "rs",
+                ..Default::default()
+            };
+            let fence = format!("```rs{{{number}}}\n\n```");
+            for content in [
+                note.content.clone(),
+                ReviewContent::Suggestion {
+                    replacement: "    // spacing".into(),
+                },
+            ] {
+                note.content = content;
+                assert_eq!(check_review_note(&note), Ok(()));
+                let section = build_note_markdown(&note, context.language);
+                assert!(section.contains(&fence), "{section}");
+                assert!(build_review_markdown(std::slice::from_ref(&note), &context)
+                    .ends_with(&format!("{section}\n")));
+            }
+        }
     }
 
     #[test]

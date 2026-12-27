@@ -728,6 +728,18 @@ On macOS arm64, Rust 1.100.1, the [Release probe](../../core/src/files/quick_fin
 
 On macOS arm64, Rust 1.100.1, mounted tests reproduced two lost updates on `288039e`: applying after an external edit and applying a fallback draft over a repaired file. Settings now checks the original bytes before writing and again before rename. On conflict it keeps the draft and live appearance intact; cancel and reopen to use the latest file. Temporary-file tests cover missing, empty, removed and externally modified settings, including an unknown field that does not affect the parsed values. No new settings keys or migrations.
 
+### Markdown review export follow-up
+
+On macOS arm64, Rust 1.100.1, a blank line lost its side and line number
+in the Markdown source block on `7f7da83`. The [renderer tests](../../core/src/review.rs)
+cover individual and full reviews on both sides of the diff. The
+[mounted export test](../../app/src/inspector_tests.rs) blocks the output
+directory with a regular file in a temporary checkout. The failed save
+leaves both notes and the blocking file intact. After retry, the exported
+body matches the test clipboard, including the indented replacement,
+trailing spaces, blank line and embedded backticks. The test does not
+simulate a directory sync error after publication.
+
 ## Technical debt and order of work
 
 | Priority | Evidence | Next change and regression check |

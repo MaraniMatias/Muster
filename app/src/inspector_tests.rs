@@ -10209,6 +10209,92 @@ async fn copying_a_review_completes_only_the_included_notes_without_saving(
     close(&fixture, cx);
 }
 
+#[gpui_kit::test]
+async fn review_copy_matches_the_file_after_a_failed_save_and_retry(cx: &mut TestAppContext) {
+    use muster_core::review::{review_anchor_hash, ReviewContent, ReviewStorage};
+    let fixture = open_git(cx);
+    let checkout = &fixture.checkout;
+    std::fs::write(fixture.root.join("file.rs"), "value\n\n").unwrap();
+    let comment = inspector_note(checkout, "Explain this", false);
+    let mut proposal = inspector_note(checkout, "replacement", false);
+    proposal.line_start = 2;
+    proposal.code.clear();
+    proposal.code_hash = review_anchor_hash("");
+    proposal.content = ReviewContent::Suggestion {
+        replacement: "    let x = 2;  \n\n    // ```".into(),
+    };
+    let notes = vec![comment, proposal];
+    fixture.view.update(cx, |app, cx| {
+        app.navigation.review_storage = ReviewStorage::Workdir;
+        app.open_changes(checkout, Some("file.rs".into()), cx);
+        app.review.notes.insert(checkout.clone(), notes.clone());
+    });
+    assert!(draw_until(&fixture, cx, "review-patch"));
+    let blocked = fixture
+        .root
+        .join(muster_core::profile::Profile::active().directory());
+    std::fs::write(&blocked, "not a directory").unwrap();
+    let save = |cx: &mut TestAppContext| {
+        cx.update_window(fixture.handle, |_, window, cx| {
+            fixture.view.update(cx, |app, cx| {
+                app.export_review(window, cx);
+                assert!(app.review.exporting);
+            });
+        })
+        .unwrap();
+    };
+    save(cx);
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        !fixture.view.read(cx).review.exporting
+    })
+    .await;
+    fixture.view.read_with(cx, |app, _| {
+        assert_eq!(app.review.notes[checkout], notes);
+        assert!(app.review.exported.is_none());
+        assert!(app.interaction.toasts.latest_error().is_some());
+    });
+    assert_eq!(
+        std::fs::read_to_string(&blocked).unwrap(),
+        "not a directory"
+    );
+    std::fs::rename(&blocked, fixture.root.join("preserved")).unwrap();
+    save(cx);
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        !fixture.view.read(cx).review.exporting
+    })
+    .await;
+    let saved = fixture.view.read_with(cx, |app, _| {
+        assert_eq!(app.review.notes_for(checkout, None), 0);
+        std::fs::read_to_string(&app.review.exported.as_ref().unwrap().path).unwrap()
+    });
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            app.review.notes.insert(checkout.clone(), notes);
+            app.copy_review(window, cx);
+        });
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        !fixture.view.read(cx).review.exporting
+    })
+    .await;
+    fixture.view.read_with(cx, |app, cx| {
+        let copied = cx.read_from_clipboard().unwrap().text().unwrap();
+        // Only the date may roll over between the two independent exports.
+        let body = |text: &str| {
+            let (header, body) = text.split_once("\n\n").unwrap();
+            assert!(header.starts_with("<!-- muster-review-export -->\n# Code Review "));
+            body.to_owned()
+        };
+        assert_eq!(body(&copied), body(&saved));
+        assert!(copied.contains("> Explain this"));
+        assert!(copied.contains("````suggestion\n    let x = 2;  \n\n    // ```\n````"));
+        assert!(copied.contains("{2}\n\n```"));
+        assert_eq!(app.review.notes_for(checkout, None), 0);
+    });
+    close(&fixture, cx);
+}
+
 /// Where the notes went is a row beside the button that put them there, not a
 /// message that was true for a moment: the file is the answer to "did my Save do
 /// anything", and it is the thing somebody hands to a teammate, so it is copyable.

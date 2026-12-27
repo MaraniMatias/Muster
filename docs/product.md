@@ -1021,7 +1021,11 @@ captured excerpt. Use comment clears the unchanged seed but keeps edited
 text. Empty or unchanged replacements cannot be saved. Saving adds the
 proposal to the review. It neither edits the file nor sends a message.
 
-Comments are quoted. A suggestion includes the original excerpt and a separate `suggestion` fence labelled with the side and line range. Whitespace is preserved. A comment and a replacement with identical text are distinct snapshots.
+Comments are quoted. Even a blank source line has a code fence with its
+line number, negative on the removed side. A suggestion includes the
+original excerpt and a separate `suggestion` fence labelled with the side
+and line range. Replacement whitespace is preserved. A comment and a
+replacement with identical text are distinct snapshots.
 
 ## Terminal images
 
