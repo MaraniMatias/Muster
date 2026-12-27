@@ -748,6 +748,14 @@ simulate a directory sync error after publication.
 
 Interactive macOS review and Linux remain pending. No external URL or system viewer was launched by these tests.
 
+### Tables, syntax and panel resizing
+
+- `f18221d`: delimiter sampling respects quoted multiline fields. A final quoted empty record survives preview limits and table diffs. Parsing counts the rest of the source without allocating discarded rows.
+- `9bce2df`: automatic grammar detection now covers JSON5, Less and MKD using existing grammars. Explicit plain text remains plain and formatter selection preserves each dialect.
+- A 2,280 px high headless window reproduced a blank region past the 64-row Files batch. The tree now extends that batch with the viewport. Mounted tests check scrolling, hiding and restoring the panel without a reread and stacked panel bounds through resizes up to 2,560 px high.
+
+No manual visual assessment or Linux work in this pass.
+
 ## Technical debt and order of work
 
 | Priority | Evidence | Next change and regression check |

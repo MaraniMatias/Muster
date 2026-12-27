@@ -591,6 +591,8 @@ It is deliberately **not** `gpui::uniform_list`: that does not publish where it 
 scrolled to, and the folder stack drawn over the rows it names is exactly that number.
 `ScrollHandle::offset()` is.
 
+The tree draws at least 64 rows when available. On tall displays the
+batch grows to cover the viewport, partial rows and scroll overscan.
 The widest row sets the horizontal scroll extent even when off screen.
 Shorter rows use their own measured width so an unrelated long name cannot
 push their Git counts away. Below 260 px, pinned and ordinary rows use

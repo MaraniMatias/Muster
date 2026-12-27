@@ -694,6 +694,47 @@ async fn open_nested_tree(
 }
 
 #[gpui_kit::test]
+async fn a_tall_files_panel_paints_the_full_viewport_after_scrolling_and_reopening(
+    cx: &mut TestAppContext,
+) {
+    let fixture = open_nested_tree(cx, (0..320).map(|i| format!("f{i:03}.txt"))).await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.resize(gpui_kit::size(px(1100.), px(2280.)));
+        window.bounds_changed(cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let scroll = fixture.view.read(cx).frame.files_scroll.clone();
+        let before = fixture.view.read(cx).files_panel.next_file_request;
+        assert!(scroll.bounds().size.height > px(2000.));
+        assert!(window.find("file-control:src/nested/f072.txt").visible());
+        window.scroll(
+            "inspector-panel",
+            gpui_kit::ScrollDelta::Pixels(point(px(0.), -px(2600.))),
+            cx,
+        );
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let offset = scroll.offset();
+        assert!(offset.y < -px(2000.));
+        let row = ((-offset.y.as_f32()) / crate::theme::compact::ROW_HEIGHT).floor() as usize + 70;
+        let id = format!("file-control:src/nested/f{row:03}.txt");
+        assert!(window.find(id.clone()).visible());
+        for _ in 0..2 {
+            fixture
+                .view
+                .update(cx, |app, cx| app.toggle_panels(window, cx));
+            window.render_frame(cx);
+        }
+        window.render_frame(cx);
+        assert_eq!(scroll.offset(), offset);
+        assert!(window.find(id).visible());
+        assert_eq!(fixture.view.read(cx).files_panel.next_file_request, before);
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
 async fn scrolling_an_expanded_tree_on_both_axes_reuses_loaded_data(cx: &mut TestAppContext) {
     use gpui_kit::ScrollDelta;
 
@@ -951,7 +992,10 @@ async fn a_stacked_folder_keeps_its_own_click(cx: &mut TestAppContext) {
 /// height accounted for as space above and below so the scrollbar is the tree's.
 #[test]
 fn the_window_covers_the_tree_and_leaves_the_rest_as_space() {
-    let (drawn, above, below) = tree_window(40, 0);
+    let (tall, above, below) = tree_window(1_000, 500, px(2_601.));
+    assert_eq!(tall, 490..612);
+    assert_eq!(above + below + tall.len() as f32 * 26., 1_000. * 26.);
+    let (drawn, above, below) = tree_window(40, 0, px(900.));
     assert_eq!(
         drawn,
         0..40,
@@ -959,7 +1003,7 @@ fn the_window_covers_the_tree_and_leaves_the_rest_as_space() {
     );
     assert_eq!((above, below), (0., 0.), "and it needs no space around it");
 
-    let (drawn, above, below) = tree_window(1_000, 500);
+    let (drawn, above, below) = tree_window(1_000, 500, px(900.));
     assert_eq!(drawn.len(), 64);
     assert_eq!(
         above,
@@ -975,10 +1019,10 @@ fn the_window_covers_the_tree_and_leaves_the_rest_as_space() {
 
     // Near the top the spare rows are spent on what is above, and near the bottom the
     // window stops short rather than running past the end of the tree.
-    let (drawn, above, _) = tree_window(1_000, 3);
+    let (drawn, above, _) = tree_window(1_000, 3, px(900.));
     assert_eq!(drawn, 0..64);
     assert_eq!(above, 0.);
-    let (drawn, _, below) = tree_window(1_000, 999);
+    let (drawn, _, below) = tree_window(1_000, 999, px(900.));
     assert_eq!(drawn, 936..1_000);
     assert_eq!(below, 0.);
 }

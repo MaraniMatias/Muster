@@ -2907,7 +2907,7 @@ fn stacked_panels_stay_in_bounds_at_both_split_limits(cx: &mut TestAppContext) {
             navigation.panel_layout = PanelLayout::Below;
             navigation.column_sidebar_share = share;
         });
-        for height in [1400., 600., 884.] {
+        for height in [1400., 600., 884., 2560., 600., 1440.] {
             cx.update_window(fixture.handle, |_, window, cx| {
                 window.resize(size(px(1000.), px(height)));
                 window.bounds_changed(cx);

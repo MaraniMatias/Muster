@@ -788,12 +788,24 @@ pub(crate) fn sticky_ancestors(rows: &[TreeRow<'_>], top: usize, stack: usize) -
 const WINDOW_ROWS: usize = 64;
 const OVERSCAN_ROWS: usize = 10;
 
+fn tree_top_row(scroll: &gpui_kit::ScrollHandle) -> usize {
+    (-scroll.offset().y.as_f32() / ROW_HEIGHT).floor() as usize
+}
+
 /// The rows to build, and the space the rest of the tree takes above and below them.
-pub(crate) fn tree_window(total: usize, top: usize) -> (Range<usize>, f32, f32) {
+pub(crate) fn tree_window(
+    total: usize,
+    top: usize,
+    height: gpui_kit::Pixels,
+) -> (Range<usize>, f32, f32) {
+    // A fractional scroll can expose one extra row. Keep both overscan
+    // margins even when the window is taller than the usual 64-row batch.
+    let visible = (height.as_f32() / ROW_HEIGHT).ceil() as usize;
+    let batch = WINDOW_ROWS.max(visible.saturating_add(2 * OVERSCAN_ROWS + 1));
     let start = total
-        .saturating_sub(WINDOW_ROWS)
+        .saturating_sub(batch)
         .min(top.saturating_sub(OVERSCAN_ROWS));
-    let end = start.saturating_add(WINDOW_ROWS).min(total);
+    let end = start.saturating_add(batch).min(total);
     (
         start..end,
         start as f32 * ROW_HEIGHT,
@@ -2622,13 +2634,16 @@ impl TerminalWindow {
     fn files_tree_list(
         &self,
         prepared: &PreparedTree<'_>,
-        top_row: usize,
+        viewport_height: gpui_kit::Pixels,
         owner: &Rc<(Repo, Checkout)>,
         weak: gpui_kit::WeakEntity<TerminalWindow>,
         scroll: &gpui_kit::ScrollHandle,
         roles: Roles,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
-        let (drawn, above, below) = tree_window(prepared.rows.len(), top_row);
+        // The scroll bounds still describe the previous frame on resize.
+        // The current viewport bounds the tree even before its first layout.
+        let (drawn, above, below) =
+            tree_window(prepared.rows.len(), tree_top_row(scroll), viewport_height);
         let selected = self
             .files_panel
             .selected_file
@@ -2895,8 +2910,7 @@ impl TerminalWindow {
         // Before this frame's layout, the offset and bounds describe the previous
         // frame. Use that observation for the row window and sticky stack rather
         // than laying out the tree twice.
-        let scrolled = -scroll.offset().y;
-        let top_row = (scrolled.as_f32() / ROW_HEIGHT).floor().max(0.) as usize;
+        let top_row = tree_top_row(&scroll);
         // The stack is laid inside the tree's box and clipped by it, so what it may cover
         // is that box's height: the window's is taller, and a stack sized to it hides
         // more of the tree than it has room for.
@@ -2911,7 +2925,14 @@ impl TerminalWindow {
         };
         // One shared checkout snapshot per render, not a clone per file.
         let owner = Rc::new((repo, checkout));
-        let list = self.files_tree_list(&prepared, top_row, &owner, weak.clone(), &scroll, roles);
+        let list = self.files_tree_list(
+            &prepared,
+            window.viewport_size().height,
+            &owner,
+            weak.clone(),
+            &scroll,
+            roles,
+        );
         let root = (checkout_id.clone(), String::new());
         let mut body = div().flex_1().min_h_0().flex().flex_col();
         // The stack is drawn over the rows it names rather than above them, which is
