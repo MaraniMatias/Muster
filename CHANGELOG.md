@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.12.0
+## 1.12.1
 
 - Keep the tenth command fully visible above the palette footer when interface text scales.
 - Show non-Git folders once. Open directories with **+** in the Workspaces header instead of a duplicate footer button. Keep **New terminal** below the sessions.
