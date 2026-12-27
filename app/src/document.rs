@@ -298,12 +298,12 @@ fn document_state(
 /// is to be read, rather than one whose point is that something runs it.
 pub(crate) fn is_markdown(path: &str) -> bool {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    name.rsplit_once('.').is_some_and(|(_, extension)| {
-        matches!(
-            extension.to_ascii_lowercase().as_str(),
-            "md" | "markdown" | "mdown" | "mkd"
-        )
-    })
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| markdown_extension(&ext.to_ascii_lowercase()))
+}
+
+fn markdown_extension(ext: &str) -> bool {
+    matches!(ext, "md" | "markdown" | "mdown" | "mkd")
 }
 
 /// The extension a path names, lowercased, when it names one.
@@ -398,16 +398,16 @@ pub(crate) fn syntax_language(path: &str) -> &'static str {
         return language;
     }
     match name.rsplit_once('.').map_or("", |(_, extension)| extension) {
-        "json" | "jsonc" => "json",
+        "json" | "jsonc" | "json5" => "json",
         "rs" => "rust",
         "js" | "jsx" | "mjs" | "cjs" => "javascript",
         "ts" | "mts" | "cts" => "typescript",
         "tsx" => "tsx",
         "yaml" | "yml" => "yaml",
         "html" | "htm" => "html",
-        "css" | "scss" => "css",
+        "css" | "scss" | "less" => "css",
         "ini" => "ini",
-        "md" | "mdown" | "markdown" => "markdown",
+        ext if markdown_extension(ext) => "markdown",
         "bash" | "sh" | "zsh" => "bash",
         "c" | "h" => "c",
         "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" => "cpp",
@@ -505,7 +505,7 @@ fn formatter_suffix(path: &str) -> &'static str {
         "less" => ".less",
         "html" | "htm" => ".html",
         "vue" => ".vue",
-        "md" | "markdown" | "mdown" | "mkd" => ".md",
+        ext if markdown_extension(ext) => ".md",
         "yaml" | "yml" => ".yaml",
         "gql" | "graphql" => ".graphql",
         _ => ".txt",
@@ -3713,6 +3713,8 @@ mod tests {
         for (path, source) in [
             ("Cargo.toml", "[package]\nname = \"muster\"\nversion = 42\n"),
             ("Makefile", "# comment\nall:\n\techo hello\n"),
+            ("settings.json5", "{ // comment\n  \"enabled\": true,\n}\n"),
+            ("theme.less", "/* theme */\n.title { color: #fff; }\n"),
             (
                 "change.patch",
                 "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-old\n+new\n",
@@ -3999,6 +4001,31 @@ mod tests {
                 "the tag around the text is not coloured"
             );
         });
+    }
+
+    #[test]
+    fn automatic_highlighting_matches_formatter_dialects_and_markdown_readings() {
+        for (path, grammar, parser, suffix) in [
+            ("config.JSON5", "json", "json5", ".json5"),
+            ("theme.LESS", "css", "less", ".less"),
+            ("docs/intro.MKD", "markdown", "markdown", ".md"),
+        ] {
+            let detected = syntax_language(path);
+            assert_eq!(detected, grammar, "{path}");
+            assert_eq!(prettier_parser(path, detected), Some(parser));
+            assert_eq!(formatter_suffix(path), suffix);
+            assert_eq!(
+                document_language_label(path, Some("plaintext")),
+                "Plain text"
+            );
+            assert_eq!(prettier_parser(path, "plaintext"), None);
+        }
+        for ext in ["md", "MDOWN", "markdown", "mkd"] {
+            let path = format!("docs/guide.{ext}");
+            assert!(is_markdown(&path));
+            assert_eq!(syntax_language(&path), "markdown");
+        }
+        assert_eq!(syntax_language("docs/intro.mkd.bak"), "plaintext");
     }
 
     #[test]

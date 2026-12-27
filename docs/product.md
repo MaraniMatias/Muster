@@ -683,6 +683,11 @@ write is not permission to overwrite a changed disk file.
   editor's rope against the loaded text, so an undo back to what the file holds
   ends the draft instead of leaving a state a draft can be stuck in.
 
+The editor and diff use the same automatic grammar mapping.
+`.json5` uses the existing JSON grammar and `.less` uses CSS for
+highlighting. Formatting still uses the specific JSON5 or Less parser.
+`.mkd` has the same Markdown reading and source highlighting as `.md`.
+
 **A file is read as a document and edited as its source.** A Markdown file opens
 as its reading, the toolkit's own text view, and an SVG file opens as the
 drawing it is; both are one toggle away from the source they were read from,
