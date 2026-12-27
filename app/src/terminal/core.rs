@@ -1481,6 +1481,21 @@ mod tests {
     }
 
     #[test]
+    fn copying_unicode_across_soft_wraps_keeps_only_real_line_breaks() {
+        let mut core = TerminalCore::new(5, 4, 10);
+        core.feed("abcd界e\u{301}\r\nñ🙂!".as_bytes());
+        for (start, end) in [((0, 0), (2, 3)), ((2, 3), (0, 0))] {
+            core.select(start, end);
+            assert_eq!(
+                core.selection_text().as_deref(),
+                Some("abcd界e\u{301}\nñ🙂!")
+            );
+        }
+        core.select((1, 1), (1, 2));
+        assert_eq!(core.selection_text().as_deref(), Some("界e\u{301}"));
+    }
+
+    #[test]
     fn snapshots_keep_combining_codepoints_and_parser_widths() {
         let mut core = TerminalCore::new(8, 2, 10);
         core.feed("e\u{301}界".as_bytes());

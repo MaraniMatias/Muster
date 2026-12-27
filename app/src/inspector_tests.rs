@@ -11346,6 +11346,60 @@ async fn comment_lane_add_below_and_live_resize_keep_input_and_committed_span(
 }
 
 #[gpui_kit::test]
+async fn clipboard_round_trip_from_diff_to_editor_preserves_source_only(cx: &mut TestAppContext) {
+    use gpui_kit::component::diff::{DiffLineRange, DiffSide};
+    // Selecting three complete lines includes the third line's terminator.
+    let source = "    café 界\n\n\te\u{301}🙂\n";
+    let fixture = open_lane(cx, &format!("{source}end\n"), false).await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        let state = fixture
+            .view
+            .read(cx)
+            .diff_pane
+            .diff_view
+            .as_ref()
+            .unwrap()
+            .state
+            .clone();
+        state.update(cx, |state, cx| {
+            state.set_selected_lines(
+                Some(DiffLineRange::new("change.txt", DiffSide::Modified, 1, 3)),
+                cx,
+            )
+        });
+        window.render_frame(cx);
+        window.press("secondary-c", cx);
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some(source)
+        );
+        window.click("diff-open-source-change.txt", cx);
+    })
+    .unwrap();
+    assert!(draw_until(&fixture, cx, "copy-document-path"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("secondary-a", cx);
+        window.press("secondary-v", cx);
+        window.render_frame(cx);
+        assert_eq!(editor_text(&fixture, cx), source);
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("sentinel".into()));
+        window.press("secondary-a", cx);
+        window.press("secondary-c", cx);
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some(source)
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join("change.txt")).unwrap(),
+        format!("{source}end\n")
+    );
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
 async fn comment_lane_keyboard_selection_requires_explicit_add(cx: &mut TestAppContext) {
     let fixture = open_lane(cx, "one\ntwo\nthree\nfour\n", false).await;
     cx.update_window(fixture.handle, |_, window, cx| {

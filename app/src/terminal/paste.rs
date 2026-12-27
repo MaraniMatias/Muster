@@ -69,32 +69,28 @@ fn encode_paste_inner(
         return Err(PasteError::Unsafe);
     }
 
-    // A clipboard on macOS or Windows carries CRLF, and a terminal in raw mode
-    // reads CR as a byte in its own right rather than as half of a line ending.
-    // Every terminal emulator folds it on paste, and a child that wanted the
-    // carriage return never asked for it -- it was in the clipboard, not in the
-    // keypress.
-    let normalised: String = text
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .chars()
-        .map(|c| {
-            // ESC can terminate bracketed paste; other C0/C1 controls can edit,
-            // suspend or interrupt the process. Spaces keep tokens separated.
-            if c.is_control() && c != '\t' && c != '\n' {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect();
-
+    // Normalize into the final write buffer, without allocating two
+    // intermediate copies of a potentially 1 MiB clipboard.
     let bracketed = modes.bracketed_paste;
-    let mut bytes = Vec::with_capacity(normalised.len() + 2 * BRACKETED_PASTE_START.len());
+    let mut bytes = Vec::with_capacity(text.len() + 2 * BRACKETED_PASTE_START.len());
     if bracketed {
         bytes.extend_from_slice(BRACKETED_PASTE_START);
     }
-    bytes.extend_from_slice(normalised.as_bytes());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                chars.next_if_eq(&'\n');
+                bytes.push(b'\n');
+            }
+            '\n' | '\t' => bytes.push(ch as u8),
+            // Prevent pasted controls from ending bracketed paste or
+            // interrupting the process without joining adjacent tokens.
+            ch if ch.is_control() => bytes.push(b' '),
+            ch if ch.is_ascii() => bytes.push(ch as u8),
+            ch => bytes.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes()),
+        }
+    }
     if bracketed {
         bytes.extend_from_slice(BRACKETED_PASTE_END);
     }
@@ -145,6 +141,21 @@ mod tests {
         assert_eq!(
             encode_paste(text, &wrapping).expect("a paste under the limit"),
             b"\x1b[200~git status\n\x1b[201~"
+        );
+    }
+
+    #[test]
+    fn mixed_line_endings_keep_blank_lines_tabs_and_unicode() {
+        let input = "café\r\n\r\t界e\u{301}\n🙂\r\r\n";
+        let expected = "café\n\n\t界e\u{301}\n🙂\n\n";
+        assert_eq!(encode_paste(input, &plain()), Err(PasteError::Unsafe));
+        assert_eq!(
+            encode_paste_confirmed(input, &plain()).unwrap(),
+            expected.as_bytes()
+        );
+        assert_eq!(
+            encode_paste(input, &bracketed()).unwrap(),
+            format!("\x1b[200~{expected}\x1b[201~").as_bytes()
         );
     }
 
