@@ -4801,6 +4801,95 @@ async fn the_keyboard_follows_the_reading_that_is_on_screen(cx: &mut TestAppCont
     close(&fixture, cx);
 }
 
+#[gpui_kit::test]
+async fn revisiting_markdown_refreshes_replaced_and_missing_pictures(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    let source = "![Old](first.png)\n\n![Missing](second.png)\n";
+    let second = format!("document-media-{}", source.find("![Missing]").unwrap());
+    std::fs::write(fixture.root.join("README.md"), source).unwrap();
+    std::fs::write(fixture.root.join("next.txt"), "next").unwrap();
+    std::fs::write(fixture.root.join("first.png"), ONE_PIXEL_PNG).unwrap();
+    open(cx, &fixture, "README.md").await;
+    assert!(draw_until(&fixture, cx, "document-media-0"));
+    cx.run_until_parked();
+    let (media, editor) = fixture.view.read_with(cx, |app, _| {
+        let view = app.document_pane.document_view.as_ref().unwrap();
+        assert_eq!(view.media.reads(), 2);
+        assert!(view.media.image("second.png").is_none());
+        (view.media.clone(), view.state.clone())
+    });
+    open(cx, &fixture, "next.txt").await;
+    assert!(draw_until(&fixture, cx, "copy-document-path"));
+    assert!(
+        media.image("first.png").is_none(),
+        "hidden Markdown retained image bytes"
+    );
+    std::fs::write(fixture.root.join("second.png"), ONE_PIXEL_PNG).unwrap();
+    std::fs::write(fixture.root.join("first.png"), b"not an image").unwrap();
+    open(cx, &fixture, "README.md").await;
+    assert!(draw_until(&fixture, cx, &second));
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        for _ in 0..4 {
+            window.render_frame(cx);
+        }
+        let view = fixture
+            .view
+            .read(cx)
+            .document_pane
+            .document_view
+            .as_ref()
+            .unwrap();
+        assert_eq!(view.state, editor);
+        assert!(view.media.image("first.png").is_none());
+        assert_eq!(
+            view.media.image("second.png").unwrap().bytes.as_slice(),
+            ONE_PIXEL_PNG
+        );
+        assert_eq!(view.media.reads(), 4);
+        assert_eq!(
+            fixture.view.read(cx).document_pane.document_assets.claims(),
+            1
+        );
+        window.click("document-toggle-reading", cx);
+        window.render_frame(cx);
+        editor.update(cx, |editor, cx| {
+            editor.replace_all("![New](third.png)\n".to_owned(), window, cx)
+        });
+        window.render_frame(cx);
+        window.click("save-document", cx);
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        fixture
+            .view
+            .read(cx)
+            .document_pane
+            .document_view
+            .as_ref()
+            .is_some_and(|v| !v.saving && !v.is_dirty())
+    })
+    .await;
+    std::fs::write(fixture.root.join("third.png"), ONE_PIXEL_PNG).unwrap();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            fixture.view.read(cx).document_pane.document_assets.claims(),
+            0
+        );
+        window.click("document-toggle-reading", cx);
+    })
+    .unwrap();
+    assert!(draw_until(&fixture, cx, "document-media-0"));
+    fixture.view.read_with(cx, |app, _| {
+        let view = app.document_pane.document_view.as_ref().unwrap();
+        assert_eq!(view.media.reads(), 1);
+        assert!(view.media.image("third.png").is_some());
+        assert!(view.media.image("second.png").is_none());
+    });
+    close(&fixture, cx);
+}
+
 /// One real pixel, so a picture is bytes the toolkit's asset system can decode
 /// rather than a file that merely exists.
 const ONE_PIXEL_PNG: &[u8] = b"\

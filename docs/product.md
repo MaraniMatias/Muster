@@ -691,6 +691,12 @@ keyboard goes with the region that holds it rather than with the editor behind
 it. `an_svg_file_opens_as_its_drawing_and_reads_as_source_on_request` in
 `app/src/inspector_tests.rs` pins it.
 
+A Markdown preview reads each local picture once per visit. Switching
+documents releases the image data and clears failed lookups. Returning
+reuses the retained text view and checks the linked files again. A saved
+Markdown edit gets a fresh media store for the new set of references.
+Scrolling and redrawing do not poll the filesystem.
+
 Long document names elide in the middle to keep their extension. The path
 loses its leading directories first. The language chooser shows up to eight
 whole rows and an explicit empty state when a query has no matches.

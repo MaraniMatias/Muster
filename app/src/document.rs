@@ -1838,6 +1838,12 @@ impl TerminalWindow {
                 document.dirty = *document.state.read(cx).text() != content.as_str();
                 let dirty = document.dirty;
                 let replaced = document.replace_reading(&path, &content, cx);
+                if matches!(replaced, Some(Reading::Markdown(_))) {
+                    // The old parse may still have pending reads for names
+                    // the new document no longer references.
+                    document.media = media::MediaStore::new();
+                    app.document_pane.document_assets.release_all(cx);
+                }
                 admit_reading_picture(
                     &mut app.document_pane.document_assets,
                     replaced.as_ref(),
@@ -2251,6 +2257,11 @@ impl TerminalWindow {
         self.view_intent = self.view_intent.wrapping_add(1);
         self.diff_pane.park_diff(cx);
         if let Some(key) = self.document_pane.document_target.take() {
+            // Retain the text view and scroll position, not local images or
+            // failed lookups that may change while the document is hidden.
+            if let Some(view) = &self.document_pane.document_view {
+                view.media.park();
+            }
             if self
                 .document_pane
                 .document_view

@@ -740,6 +740,14 @@ body matches the test clipboard, including the indented replacement,
 trailing spaces, blank line and embedded backticks. The test does not
 simulate a directory sync error after publication.
 
+### Terminal images, links and document media
+
+- `4e5ba91`: screen and scrollback clearing clip opposite portions of a straddling image. Rejected chunked transfers relinquish their buffer immediately. Terminal graphics and atlas tests cover both.
+- `709c46d`: URL and path hit tests retain paired punctuation inside a target without extending into the sentence. Tests include IPv6, nested parentheses and file locations.
+- [Markdown media](../../app/src/document/media.rs): switching away releases encoded images and expires misses, even if the editor stays parked. A late worker keeps its slot until it returns but cannot publish stale bytes. Saving replaces the old set of linked pictures. [Mounted tests](../../app/src/inspector_tests.rs) use local fixtures only.
+
+Interactive macOS review and Linux remain pending. No external URL or system viewer was launched by these tests.
+
 ## Technical debt and order of work
 
 | Priority | Evidence | Next change and regression check |

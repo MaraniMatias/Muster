@@ -163,7 +163,11 @@ struct Pictures {
 enum What {
     /// A parse named it and no read has been started for it yet.
     Wanted,
-    /// A read has been started for it. What it brought back is the picture, or
+    Reading,
+    /// The document was parked before this read finished. Keep its slot
+    /// occupied until the worker returns, but never publish its old bytes.
+    Invalidated,
+    /// A read has finished. What it brought back is the picture, or
     /// there is none: a name that is not a picture, a read that was refused, a
     /// document with no room left for it. Not asked again — a second read would
     /// be a second answer to a question that has already been answered, and a
@@ -182,6 +186,18 @@ impl MediaStore {
         // A panic while holding this loses what was being written down, not the
         // document: the names are asked again by the next parse.
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keep parsed names but expire image bytes and failures between visits.
+    pub(super) fn park(&self) {
+        let mut pictures = self.lock();
+        pictures.bytes = 0;
+        for entry in pictures.by_name.values_mut() {
+            *entry = match entry {
+                What::Reading | What::Invalidated => What::Invalidated,
+                What::Wanted | What::Asked(_) => What::Wanted,
+            };
+        }
     }
 
     /// Record that this document names that picture, once per name.
@@ -212,7 +228,7 @@ impl MediaStore {
             let What::Wanted = what else {
                 continue;
             };
-            *what = What::Asked(None);
+            *what = What::Reading;
             wanted.push(name.clone());
         }
         pictures.reads += wanted.len();
@@ -251,9 +267,14 @@ impl MediaStore {
     fn finish(&self, name: &str, result: Result<Arc<Image>, String>) -> Option<Arc<Image>> {
         let mut pictures = self.lock();
         pictures.in_flight = pictures.in_flight.saturating_sub(1);
-        let Ok(image) = result else {
-            return None;
-        };
+        if let Some(entry) = pictures.by_name.get_mut(name) {
+            if matches!(entry, What::Invalidated) {
+                *entry = What::Wanted;
+                return None;
+            }
+            *entry = What::Asked(None);
+        }
+        let image = result.ok()?;
         if pictures.bytes + image.bytes.len() > MAX_DOCUMENT_MEDIA_BYTES {
             log::warn!(
                 "{name} would take this document past the {} MiB it holds in pictures, so it is said in words",
@@ -338,7 +359,7 @@ impl DocumentMedia {
     /// Drained here, from the frame that owns the reading, rather than from
     /// [`parse`]: the parse may be running on a worker and has no application to
     /// start work with, and the names it produces are only known once it has
-    /// run. A name is asked once, so re-rendering a document, scrolling it or
+    /// run. A name is asked once per visit, so re-rendering it, scrolling or
     /// drawing it again starts no further reads.
     pub(crate) fn prepare(&self, view: WeakEntity<TerminalWindow>, cx: &mut App) {
         let Some(store) = self.store.upgrade() else {
@@ -1017,6 +1038,25 @@ mod tests {
             Some(half),
             "the pictures already held are untouched by a refusal"
         );
+    }
+
+    #[test]
+    fn parking_rejects_late_images_without_reusing_busy_slots() {
+        let store = MediaStore::new();
+        store.want("logo.png");
+        assert_eq!(store.take_wanted(), ["logo.png"]);
+        store.park();
+        store.park();
+        assert!(store.take_wanted().is_empty());
+        assert_eq!(store.lock().in_flight, 1);
+        assert!(store.finish("logo.png", Ok(picture_of_a_pixel())).is_none());
+        assert!(store.image("logo.png").is_none());
+        assert_eq!(store.lock().in_flight, 0);
+        assert_eq!(store.take_wanted(), ["logo.png"]);
+        assert!(store.finish("logo.png", Ok(picture_of_a_pixel())).is_some());
+        store.park();
+        assert_eq!(store.lock().bytes, 0);
+        assert_eq!(store.take_wanted(), ["logo.png"]);
     }
 
     /// A document that names more pictures than it has slots reads them a few
