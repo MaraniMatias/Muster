@@ -356,6 +356,59 @@ enum ReviewOutput {
     File,
 }
 
+enum PreparedReview {
+    Copy(String),
+    File(
+        HashSet<String>,
+        Result<muster_core::files::ReviewExportReceipt, String>,
+    ),
+}
+
+/// Keep the original snapshot order. Only the exact versions checked by
+/// this worker may be marked outdated when control returns to the window.
+fn revalidate_review(
+    repo: &muster_core::workspace::Repo,
+    checkout: &Checkout,
+    origin: &DiffOrigin,
+    notes: &mut [ReviewNote],
+) -> Result<HashSet<String>, String> {
+    let mut groups = std::collections::BTreeMap::<&str, Vec<usize>>::new();
+    for (index, note) in notes.iter().enumerate() {
+        if !note.outdated {
+            groups.entry(&note.path).or_default().push(index);
+        }
+    }
+    let mut stale = Vec::new();
+    if !groups.is_empty() {
+        muster_core::navigation::visit_review_patches(
+            repo,
+            checkout,
+            origin,
+            groups.keys().copied(),
+            |path, patch| {
+                let lines = patch.map(review::read_diff_lines);
+                for &index in &groups[path] {
+                    let note = &notes[index];
+                    let span = note_span(note);
+                    let code = lines.as_ref().and_then(|lines| {
+                        review::review_range_code(lines, span.side, span.start, span.end)
+                    });
+                    if code.as_deref() != Some(note.code.as_str()) {
+                        stale.push(index);
+                    }
+                }
+            },
+        )?;
+    }
+    Ok(stale
+        .into_iter()
+        .map(|index| {
+            notes[index].outdated = true;
+            review::review_note_key(&notes[index])
+        })
+        .collect())
+}
+
 fn review_markdown(notes: &[ReviewNote], range: &str, date: &str) -> String {
     review::build_review_markdown(
         notes,
@@ -1301,46 +1354,77 @@ impl TerminalWindow {
         }
         let origin = self.effective_origin(&checkout_id);
         let range = self.review_range(&checkout, &origin);
-        let completed = notes.iter().map(review::review_note_key).collect();
+        let include_outdated = self.review.include_outdated;
         self.review.exporting = true;
         cx.notify();
-        if matches!(output, ReviewOutput::Clipboard) {
-            let worker = cx
-                .background_executor()
-                .spawn(async move { review_markdown(&notes, &range, &date) });
-            cx.spawn_in(window, async move |view, cx| {
-                let markdown = worker.await;
-                let _ = view.update(cx, |app, cx| {
-                    app.review.exporting = false;
-                    if app.write_review_clipboard(markdown, cx) {
-                        app.complete_review_notes(&checkout_id, &completed, cx);
-                        app.push_info("Review copied to clipboard.", cx);
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
-            return;
-        }
         let storage = self.navigation.review_storage;
-        let note_paths = notes.iter().map(|note| note.path.clone()).collect();
         let worker = cx.background_executor().spawn(async move {
+            // Verify even collapsed and unopened files against the requested
+            // origin. No I/O failure may silently produce a partial review.
+            let mut notes = notes;
+            let stale = revalidate_review(&repo, &checkout, &origin, &mut notes)?;
+            if !include_outdated {
+                notes.retain(|note| !note.outdated);
+            }
+            let completed: HashSet<_> = notes.iter().map(review::review_note_key).collect();
+            if completed.is_empty() {
+                return Ok((stale, completed, None));
+            }
             let markdown = review_markdown(&notes, &range, &date);
-            muster_core::files::export_review_with_receipt(
-                &repo, &checkout, storage, &timestamp, &markdown,
-            )
+            let result = match output {
+                ReviewOutput::Clipboard => PreparedReview::Copy(markdown),
+                ReviewOutput::File => {
+                    let note_paths = notes.iter().map(|note| note.path.clone()).collect();
+                    let receipt = muster_core::files::export_review_with_receipt(
+                        &repo, &checkout, storage, &timestamp, &markdown,
+                    );
+                    PreparedReview::File(note_paths, receipt)
+                }
+            };
+            Ok::<_, String>((stale, completed, Some(result)))
         });
         cx.spawn_in(window, async move |view, cx| {
             let result = worker.await;
             let _ = view.update(cx, |app, cx| {
-                let result = result.map(|receipt| {
-                    if let Some(error) = receipt.exclusion_error {
-                        log::warn!("Review export: {error}");
-                        app.push_info("Review saved. Git couldn’t exclude it, so it may appear in git status.", cx);
+                app.review.exporting = false;
+                cx.notify();
+                let (stale, completed, result) = match result {
+                    Ok(verified) => verified,
+                    Err(error) => {
+                        app.push_error(format!("Could not verify the review. {error}"), cx);
+                        return;
                     }
-                    receipt.path
-                });
-                app.finish_review_export(&checkout_id, &completed, note_paths, result, cx);
+                };
+                if let Some(notes) = app.review.notes.get_mut(&checkout_id) {
+                    for note in notes {
+                        if stale.contains(&review::review_note_key(note)) {
+                            note.outdated = true;
+                        }
+                    }
+                }
+                match result {
+                    None => app.push_info(
+                        "All included notes are now outdated. Review them before exporting.", cx,
+                    ),
+                    Some(PreparedReview::Copy(markdown)) => {
+                        if app.write_review_clipboard(markdown, cx) {
+                            app.complete_review_notes(&checkout_id, &completed, cx);
+                            app.push_info("Review copied to clipboard.", cx);
+                        }
+                    }
+                    Some(PreparedReview::File(note_paths, receipt)) => {
+                        let result = receipt.map(|receipt| {
+                            if let Some(error) = receipt.exclusion_error {
+                                log::warn!("Review export: {error}");
+                                app.push_info(
+                                    "Review saved. Git couldn’t exclude it, so it may appear in git status.", cx,
+                                );
+                            }
+                            receipt.path
+                        });
+                        app.finish_review_export(&checkout_id, &completed, note_paths, result, cx);
+                    }
+                }
             });
         })
         .detach();

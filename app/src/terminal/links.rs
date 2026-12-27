@@ -169,7 +169,7 @@ fn spans(chars: &[char]) -> Vec<(usize, usize)> {
 fn trimmed(run: &[char]) -> Option<(String, usize)> {
     let offset = run
         .iter()
-        .take_while(|character| matches!(character, '[' | '(' | '<' | '\'' | '"' | '`'))
+        .take_while(|character| matches!(character, '[' | '(' | '{' | '<' | '\'' | '"' | '`'))
         .count();
     // Keep the last paired closer, even when followed by punctuation or
     // another wrapper. Work in character offsets, as the hit test does.
@@ -364,7 +364,14 @@ mod tests {
             "http://[::1]",
             "https://example.org/api?tag[]=a&key[0]",
         ] {
-            for (prefix, suffix) in [("", "."), ("(", "),"), ("[", "]"), ("", "!"), ("", "")] {
+            for (prefix, suffix) in [
+                ("", "."),
+                ("(", "),"),
+                ("[", "]"),
+                ("{", "}"),
+                ("", "!"),
+                ("", ""),
+            ] {
                 let line = format!("see {prefix}{url}{suffix} now");
                 let start = 4 + prefix.len();
                 let end = start + url.len();

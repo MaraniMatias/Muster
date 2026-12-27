@@ -36,7 +36,7 @@ use crate::app::{
     UI_FONT_FAMILY,
 };
 use crate::file_icons;
-use crate::navigation::{checkout_title, session_title, ForegroundProgram};
+use crate::navigation::{checkout_title, session_title, DropEdge, ForegroundProgram, Navigation};
 use crate::terminal::{PiTaskState, ShellState};
 use crate::theme::{
     compact::{CONTROL_RADIUS, HEADER_HEIGHT, ICON, INSET, ROW_HEIGHT, ROW_TEXT_PX},
@@ -576,7 +576,12 @@ struct SidebarRowState {
 impl SidebarDrag {
     /// Resolve the target once per checkout. The hit test counts slots
     /// without the carried session, but the drawn list still contains it.
-    pub(crate) fn terminal_marker(&self, checkout: &Checkout) -> Option<(usize, usize)> {
+    pub(crate) fn terminal_marker(
+        &self,
+        navigation: &Navigation,
+        checkout: &Checkout,
+        target: &SidebarDropTarget,
+    ) -> Option<(usize, usize, DropEdge)> {
         if !self.started {
             return None;
         }
@@ -587,10 +592,15 @@ impl SidebarDrag {
         else {
             return None;
         };
-        let SidebarDropTarget::Terminal { checkout_id, index } = self.target.as_ref()? else {
+        let SidebarDropTarget::Terminal {
+            checkout_id,
+            index,
+            edge,
+        } = target
+        else {
             return None;
         };
-        if checkout_id != &checkout.id {
+        if checkout_id != &checkout.id || (*edge == DropEdge::AfterPrevious && *index == 0) {
             return None;
         }
         let mut row = *index;
@@ -599,14 +609,14 @@ impl SidebarDrag {
                 .sessions
                 .iter()
                 .position(|session| session.id == *session_id)?;
-            if source == *index {
+            if source == *index && !navigation.drop_crosses_rows(checkout_id, source, *edge) {
                 return None;
             }
-            if source < *index {
+            if source < *index || (source == *index && *edge == DropEdge::BeforeNext) {
                 row = index.checked_add(1)?;
             }
         }
-        (row <= checkout.sessions.len()).then_some((row, *index))
+        (row <= checkout.sessions.len()).then_some((row, *index, *edge))
     }
 
     /// Whether the drag is carrying this terminal.
@@ -624,7 +634,11 @@ impl SidebarDrag {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum SidebarDropTarget {
     /// A terminal slot inside a workdir.
-    Terminal { checkout_id: String, index: usize },
+    Terminal {
+        checkout_id: String,
+        index: usize,
+        edge: DropEdge,
+    },
     /// The boundary a workdir lands on: the number of workdirs that stay
     /// above it, counted in the panel's order as it is drawn.
     Workdir { boundary: usize },
@@ -632,12 +646,24 @@ pub(crate) enum SidebarDropTarget {
 
 #[derive(Clone)]
 pub(crate) enum SidebarDropRegion {
-    Session { checkout_id: String, index: usize },
-    Append { checkout_id: String, index: usize },
-    Insertion { checkout_id: String, index: usize },
+    Session {
+        checkout_id: String,
+        index: usize,
+    },
+    Append {
+        checkout_id: String,
+        index: usize,
+    },
+    Insertion {
+        checkout_id: String,
+        index: usize,
+        edge: DropEdge,
+    },
     // A workdir heading: the pointer's half of it says whether the workdir
     // lands above the heading or below it.
-    Workdir { index: usize },
+    Workdir {
+        index: usize,
+    },
 }
 
 pub(crate) struct SidebarRowBounds {
@@ -666,6 +692,7 @@ pub(crate) fn sidebar_drop_marker(
     cx: &App,
     checkout_id: String,
     index: usize,
+    edge: DropEdge,
     rows: Rc<RefCell<Vec<SidebarRowBounds>>>,
 ) -> AnyElement {
     let roles = Roles::of(cx);
@@ -688,7 +715,11 @@ pub(crate) fn sidebar_drop_marker(
         .child(Icon::new(IconName::SquareTerminal).size(px(14.)))
         .child("Drop terminal here")
         .child(sidebar_drag_geometry(
-            SidebarDropRegion::Insertion { checkout_id, index },
+            SidebarDropRegion::Insertion {
+                checkout_id,
+                index,
+                edge,
+            },
             rows,
         ))
         .into_any_element()
@@ -809,6 +840,7 @@ impl TerminalWindow {
         id: &str,
         target: &str,
         index: usize,
+        edge: DropEdge,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -821,12 +853,10 @@ impl TerminalWindow {
         };
         let from = position(self);
         self.move_terminal(id, target, index, window, cx);
-        // Cross-checkout moves already remove and insert the entire slot.
-        if let Some(from) = from
-            && from != index
-            && position(self) == Some(index)
-        {
-            self.navigation.move_drop_slot(target, from, index);
+        // Cross-checkout moves initially insert before the next live session.
+        if position(self) == Some(index) && (from.is_some() || edge == DropEdge::AfterPrevious) {
+            self.navigation
+                .move_drop_slot(target, from.unwrap_or(index), index, edge);
         }
     }
 
@@ -1035,13 +1065,17 @@ impl TerminalWindow {
                     drag_rows.clone(),
                     state,
                 );
-                let marker = drag.and_then(|drag| drag.terminal_marker(checkout));
-                let drop_marker = |row_index: usize, cx: &App| {
-                    let (_, index) = marker.filter(|(row, _)| *row == row_index)?;
+                let marker = drag.and_then(|drag| {
+                    drag.terminal_marker(&self.navigation, checkout, drag.target.as_ref()?)
+                });
+                let drop_marker = |row_index: usize, edge: DropEdge, cx: &App| {
+                    let (_, index, _) =
+                        marker.filter(|(row, _, side)| *row == row_index && *side == edge)?;
                     Some(sidebar_drop_marker(
                         cx,
                         id.clone(),
                         index,
+                        edge,
                         drag_rows.clone(),
                     ))
                 };
@@ -1051,7 +1085,10 @@ impl TerminalWindow {
                         && !self.document_pane.has_drafts_in(&id))
                 {
                     rows.push(row);
-                    if folded && let Some(marker) = drop_marker(checkout.sessions.len(), cx) {
+                    if folded
+                        && let Some(marker) =
+                            drop_marker(checkout.sessions.len(), DropEdge::BeforeNext, cx)
+                    {
                         rows.push(marker);
                     }
                     continue;
@@ -1106,10 +1143,15 @@ impl TerminalWindow {
                         checkout_children.push(session_row);
                         continue;
                     }
-                    if let Some(marker) = drop_marker(session_index, cx) {
+                    if let Some(marker) = drop_marker(session_index, DropEdge::BeforeNext, cx) {
                         checkout_children.push(marker);
                     }
                     checkout_children.push(session_row);
+                    if let Some(marker) =
+                        drop_marker(session_index + 1, DropEdge::AfterPrevious, cx)
+                    {
+                        checkout_children.push(marker);
+                    }
                 }
                 // Live sessions and edited buffers survive an external removal.
                 // Do not offer fresh reads, diffs or new shells on a missing path.
@@ -1130,7 +1172,8 @@ impl TerminalWindow {
                     continue;
                 }
 
-                if let Some(marker) = drop_marker(checkout.sessions.len(), cx) {
+                if let Some(marker) = drop_marker(checkout.sessions.len(), DropEdge::BeforeNext, cx)
+                {
                     checkout_children.push(marker);
                 }
                 for item in items {

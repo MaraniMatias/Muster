@@ -10131,6 +10131,83 @@ async fn review_suggestion_and_export_finish_the_note_and_its_range(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+async fn review_output_rechecks_unopened_files_against_the_index(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    let checkout = &fixture.checkout;
+    for name in ["file.rs", "hidden.rs"] {
+        std::fs::write(fixture.root.join(name), "value\n").unwrap();
+    }
+    super::run_git(&fixture.root, &["add", "file.rs", "hidden.rs"]);
+    fixture.view.update(cx, |app, cx| {
+        app.navigation.review_storage = muster_core::review::ReviewStorage::Workdir;
+        app.set_diff_origin(DiffOrigin::Staged, cx);
+        app.open_changes(checkout, Some("file.rs".into()), cx);
+    });
+    assert!(draw_until(&fixture, cx, "review-patch"));
+    // The index changes while the worktree still has the reviewed bytes.
+    std::fs::write(fixture.root.join("hidden.rs"), "changed\n").unwrap();
+    super::run_git(&fixture.root, &["add", "hidden.rs"]);
+    std::fs::write(fixture.root.join("hidden.rs"), "value\n").unwrap();
+    for copy in [true, false] {
+        cx.update_window(fixture.handle, |_, window, cx| {
+            fixture.view.update(cx, |app, cx| {
+                let mut hidden = inspector_note(checkout, "unopened", false);
+                hidden.path = "hidden.rs".into();
+                app.review.notes.insert(
+                    checkout.clone(),
+                    vec![inspector_note(checkout, "current", false), hidden],
+                );
+                if copy {
+                    app.copy_review(window, cx);
+                } else {
+                    app.export_review(window, cx);
+                }
+            });
+        })
+        .unwrap();
+        cx.wait_for(fixture.handle, Duration::from_secs(15), |_, cx| {
+            !fixture.view.read(cx).review.exporting
+        })
+        .await;
+        fixture.view.read_with(cx, |app, cx| {
+            let body = if copy {
+                cx.read_from_clipboard().unwrap().text().unwrap()
+            } else {
+                std::fs::read_to_string(&app.review.exported.as_ref().unwrap().path).unwrap()
+            };
+            assert!(
+                body.contains("> current") && !body.contains("> unopened"),
+                "{body}"
+            );
+            assert_eq!(app.review.notes[checkout].len(), 1);
+            assert!(app.review.notes[checkout][0].outdated);
+            assert_eq!(app.review.notes[checkout][0].id, "unopened");
+        });
+    }
+    // An all-stale review must not replace the clipboard with an empty document.
+    cx.update_window(fixture.handle, |_, window, cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("keep".into()));
+        fixture.view.update(cx, |app, cx| {
+            app.review.notes.get_mut(checkout).unwrap()[0].outdated = false;
+            app.copy_review(window, cx);
+        });
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(15), |_, cx| {
+        !fixture.view.read(cx).review.exporting
+    })
+    .await;
+    fixture.view.read_with(cx, |app, cx| {
+        assert!(app.review.notes[checkout][0].outdated);
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some("keep")
+        );
+    });
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
 async fn copying_a_review_keeps_an_open_edit(cx: &mut TestAppContext) {
     use gpui_kit::component::diff::{DiffLineRange, DiffSide};
     let fixture = open_git(cx);
@@ -13157,6 +13234,7 @@ async fn inspector_copy_uses_only_the_open_reviews_included_notes(cx: &mut TestA
         nav.column_sidebar_share = 0.90;
     });
     let checkout = &fixture.checkout;
+    std::fs::write(fixture.root.join("file.rs"), "value\n").unwrap();
     let outdated = inspector_note(checkout, "excluded", true);
     fixture.view.update(cx, |app, cx| {
         app.files_panel.inspector_tab = InspectorTab::Changes;

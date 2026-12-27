@@ -312,11 +312,72 @@ pub(super) fn file_diff_before_git(
             }
             DiffOrigin::Staged => "Git does not report this file as staged in this checkout",
         })?;
+    read_changed_file(
+        &root, &relative, &base, &origin, &changed, within, before_git,
+    )
+}
+
+/// Resolve membership and comparison once per review. Stream one patch at
+/// a time so a large review does not retain all source snapshots at once.
+pub fn visit_review_patches<'a>(
+    repo: &Repo,
+    checkout: &Checkout,
+    origin: &DiffOrigin,
+    paths: impl IntoIterator<Item = &'a str>,
+    mut visit: impl FnMut(&str, Option<&str>),
+) -> Result<(), String> {
+    let within = GitReadBudget::default();
+    let root = validated_checkout_root(repo, checkout, within)?;
+    let default = match origin {
+        DiffOrigin::WorkingTree | DiffOrigin::Staged => None,
+        _ => checkout_default_ref(repo, &root, within)?,
+    };
+    let (base, resolved) = base_commit(
+        &root,
+        origin,
+        default.as_ref().map(|(_, reference)| reference.as_str()),
+        within,
+    )?;
+    if &resolved != origin {
+        return Err("The comparison changed. Refresh the diff and retry.".into());
+    }
+    let files = changed_files(&root, &base, origin, within)?;
+    let by_path = files
+        .iter()
+        .map(|file| (file.path.as_str(), file))
+        .collect::<std::collections::HashMap<_, _>>();
+    for path in paths {
+        let relative = validated_relative_path(path)?;
+        let Some(file) = by_path.get(path) else {
+            visit(path, None);
+            continue;
+        };
+        let diff = read_changed_file(&root, &relative, &base, origin, file, within, || {})?;
+        if diff.too_large {
+            return Err(format!(
+                "Cannot verify review lines in {path}: the patch is too large."
+            ));
+        }
+        visit(path, Some(&diff.patch));
+    }
+    Ok(())
+}
+
+fn read_changed_file(
+    root: &Path,
+    relative: &Path,
+    base: &str,
+    origin: &DiffOrigin,
+    changed: &ChangedFile,
+    within: GitReadBudget,
+    before_git: impl FnOnce(),
+) -> Result<FileDiff, String> {
+    let path = changed.path.as_str();
     // The staged change set is the index against the last commit. Its new side is the
     // blob the index holds and not the file on disk, so nothing is copied out of the
     // checkout and no working path is read at all.
     if matches!(origin, DiffOrigin::Staged) {
-        return staged_file_diff(&root, path, &changed, within, before_git);
+        return staged_file_diff(root, path, changed, within, before_git);
     }
     let snapshot = tempfile::Builder::new()
         .prefix("muster-diff-")
@@ -325,7 +386,7 @@ pub(super) fn file_diff_before_git(
     // `None` is a file that is gone; `Some(empty)` is a present file with no bytes to
     // read, and the two are told apart because only the first may be named by its path.
     let mut header: Option<Vec<u8>> = None;
-    match snapshot_file(&root, &relative, snapshot.path(), within)? {
+    match snapshot_file(root, relative, snapshot.path(), within)? {
         Snapshot::TooLarge => return Ok(too_large(path)),
         Snapshot::Link(target) => {
             return Ok(FileDiff {
@@ -374,7 +435,7 @@ pub(super) fn file_diff_before_git(
     if untracked {
         args.extend(["--no-index", "--", "/dev/null", path].map(str::to_owned));
     } else {
-        args.push(base.clone());
+        args.push(base.to_owned());
         args.push("--".into());
         if let Some(old) = &changed.old_path {
             args.push(literal_pathspec(old));
@@ -383,11 +444,7 @@ pub(super) fn file_diff_before_git(
     }
     before_git();
     let borrowed = args.iter().map(String::as_str).collect::<Vec<_>>();
-    let cwd = if untracked {
-        snapshot.path()
-    } else {
-        root.as_path()
-    };
+    let cwd = if untracked { snapshot.path() } else { root };
     let output = match git_output(cwd, &borrowed, within) {
         Ok(output) => output,
         Err(error) if is_output_overflow(&error) => return Ok(too_large(path)),
@@ -406,12 +463,12 @@ pub(super) fn file_diff_before_git(
                 Vec::new()
             } else {
                 let old_path = changed.old_path.as_deref().unwrap_or(path);
-                git_success(&root, &["show", &format!("{base}:{old_path}")], within)
+                git_success(root, &["show", &format!("{base}:{old_path}")], within)
                     .ok()?
                     .stdout
             };
             let new = if header.is_some() {
-                fs::read(snapshot.path().join(&relative)).ok()?
+                fs::read(snapshot.path().join(relative)).ok()?
             } else {
                 Vec::new()
             };

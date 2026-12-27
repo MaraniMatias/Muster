@@ -36,7 +36,9 @@ use muster_core::workspace::{
 };
 
 use crate::document::DocumentPreview;
-use crate::navigation::{foreground_program, session_title, ForegroundProgram, Navigation};
+use crate::navigation::{
+    foreground_program, session_title, DropEdge, ForegroundProgram, Navigation,
+};
 use crate::open_directory::OpenDirectoryDraft;
 use crate::pty::TerminalBackend;
 // The test suites drive these two through the window, so the parent module
@@ -939,22 +941,36 @@ impl Interaction {
                 && position.y <= row.bounds.bottom()
         })?;
         let target = match &row.region {
-            SidebarDropRegion::Insertion { checkout_id, index } => SidebarDropTarget::Terminal {
+            SidebarDropRegion::Insertion {
+                checkout_id,
+                index,
+                edge,
+            } => SidebarDropTarget::Terminal {
                 checkout_id: checkout_id.clone(),
                 index: *index,
+                edge: *edge,
             },
             SidebarDropRegion::Append { checkout_id, index } => SidebarDropTarget::Terminal {
                 checkout_id: checkout_id.clone(),
                 index: self.sidebar_drop_slot(navigation, checkout_id, *index),
+                edge: DropEdge::BeforeNext,
             },
-            SidebarDropRegion::Session { checkout_id, index } => SidebarDropTarget::Terminal {
-                checkout_id: checkout_id.clone(),
-                index: self.sidebar_drop_slot(
-                    navigation,
-                    checkout_id,
-                    index + usize::from(position.y >= row.bounds.center().y),
-                ),
-            },
+            SidebarDropRegion::Session { checkout_id, index } => {
+                let after = position.y >= row.bounds.center().y;
+                SidebarDropTarget::Terminal {
+                    checkout_id: checkout_id.clone(),
+                    index: self.sidebar_drop_slot(
+                        navigation,
+                        checkout_id,
+                        index + usize::from(after),
+                    ),
+                    edge: if after {
+                        DropEdge::AfterPrevious
+                    } else {
+                        DropEdge::BeforeNext
+                    },
+                }
+            }
             SidebarDropRegion::Workdir { index } => {
                 // The pointer's half of the heading says whether the workdir
                 // lands above the heading or below it. The boundary is the
@@ -972,39 +988,24 @@ impl Interaction {
                 navigation.workdir_slot(repo_id, boundary)?;
                 Some(SidebarDropTarget::Workdir { boundary })
             }
-            (SidebarDragKind::Terminal { .. }, target) => {
-                let SidebarDropTarget::Terminal { checkout_id, index } = &target else {
+            (
+                SidebarDragKind::Terminal {
+                    source_checkout, ..
+                },
+                target,
+            ) => {
+                let SidebarDropTarget::Terminal { checkout_id, .. } = &target else {
                     return None;
                 };
                 let checkout = navigation.checkout(checkout_id)?;
-                let SidebarDragKind::Terminal {
-                    session_id,
-                    source_checkout,
-                } = &drag.kind
-                else {
-                    return None;
-                };
                 if checkout.is_missing
                     || navigation.archived.contains(checkout_id)
                     || self.removing_checkouts.contains(checkout_id)
                     || self.removing_checkouts.contains(source_checkout)
-                    || (checkout_id == source_checkout
-                        && !checkout
-                            .sessions
-                            .iter()
-                            .any(|session| session.id != *session_id))
                 {
                     return None;
                 }
-                if checkout_id == source_checkout
-                    && checkout
-                        .sessions
-                        .iter()
-                        .position(|session| session.id == *session_id)
-                        == Some(*index)
-                {
-                    return None;
-                }
+                drag.terminal_marker(navigation, checkout, &target)?;
                 Some(target)
             }
             _ => None,
@@ -3040,10 +3041,12 @@ impl TerminalWindow {
         if self.interaction.removing_checkouts.contains(source) {
             return false;
         }
-        let reorder = self
-            .navigation
-            .checkout(source)
-            .is_some_and(|checkout| checkout.sessions.iter().any(|session| session.id != id));
+        let reorder = self.navigation.checkout(source).is_some_and(|checkout| {
+            checkout.sessions.len() > 1
+                || self
+                    .navigation
+                    .drop_crosses_rows(source, 0, DropEdge::BeforeNext)
+        });
         let move_elsewhere = self
             .navigation
             .repos
@@ -3212,23 +3215,17 @@ impl TerminalWindow {
                         session_id,
                         source_checkout,
                     },
-                    Some(SidebarDropTarget::Terminal { checkout_id, index }),
-                ) => {
-                    let source_index =
-                        self.navigation
-                            .checkout(source_checkout)
-                            .and_then(|checkout| {
-                                checkout
-                                    .sessions
-                                    .iter()
-                                    .position(|session| session.id == *session_id)
-                            });
-                    if let Some(source_index) = source_index {
-                        let index = *index;
-                        if checkout_id != source_checkout || index != source_index {
-                            self.drop_terminal(session_id, checkout_id, index, window, cx);
-                        }
-                    }
+                    Some(SidebarDropTarget::Terminal {
+                        checkout_id,
+                        index,
+                        edge,
+                    }),
+                ) if self
+                    .navigation
+                    .session(session_id)
+                    .is_some_and(|session| session.checkout_id == *source_checkout) =>
+                {
+                    self.drop_terminal(session_id, checkout_id, *index, *edge, window, cx);
                 }
                 _ => {}
             }
@@ -3367,8 +3364,8 @@ impl TerminalWindow {
             "Remove missing checkout “{}” from the sidebar?",
             checkout.path
         );
-        // Only this explicit confirmation may abandon a draft whose source
-        // no longer exists. Bind consent to the same editor and text.
+        // Hiding a missing checkout can also discard its draft. Bind consent
+        // to the same editor and text.
         let pending = self
             .review
             .draft_in(checkout_id)
@@ -3460,7 +3457,7 @@ impl TerminalWindow {
         }
         if let Some(draft) = self.review.draft_in(id) {
             return Err(format!(
-                "Save or cancel the review draft in {} before removing this worktree.",
+                "Save or cancel the review draft in {} before removing this worktree. If the diff is unavailable, choose Discard review draft… in Commands.",
                 draft.path
             ));
         }
@@ -3933,7 +3930,7 @@ impl TerminalWindow {
                             return;
                         };
                         if let Some(draft) = repo.checkouts.iter().find_map(|checkout| app.review.draft_in(&checkout.id)) {
-                            app.push_error(format!("Save or cancel the review draft in {} before removing the directory.", draft.path),cx);
+                            app.push_error(format!("Save or cancel the review draft in {} before removing the directory. If the diff is unavailable, choose Discard review draft… in Commands.", draft.path),cx);
                             return;
                         }
                         if repo.checkouts.iter().any(|checkout| app.document_pane.has_drafts_in(&checkout.id)) {
@@ -3984,11 +3981,14 @@ impl TerminalWindow {
             && !self.document_pane.document_grammar_open
             && self.interaction.open_crumb.is_none()
             && self.interaction.open_repo_menu.is_none()
-            && !self
-                .review
-                .composer
-                .as_ref()
-                .is_some_and(|draft| !draft.collapsed && draft.in_open_diff(self))
+            && !self.review.composer.as_ref().is_some_and(|draft| {
+                !draft.collapsed
+                    && draft.in_open_diff(self)
+                    && self.diff_pane.diff_view.as_ref().is_some_and(|view| {
+                        view.ready.contains(&draft.path)
+                            && !view.state.read(cx).is_file_collapsed(&draft.path)
+                    })
+            })
             && self.review.delete_confirmation.is_none()
             && !self.review.clear_confirmation
             && !window.has_active_dialog(cx)

@@ -11,6 +11,13 @@ use muster_core::workspace::{Checkout, Repo, RepoKind, Session};
 
 use crate::app::{ViewKind, ViewPin};
 
+/// The two sides of a live-session gap can have views and pending launches between them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DropEdge {
+    BeforeNext,
+    AfterPrevious,
+}
+
 /// Ordering and lifetime belong to the row, not to the destination's identity.
 pub(crate) struct ViewSlot {
     before: usize,
@@ -274,17 +281,39 @@ impl Navigation {
         }
     }
 
-    /// A drop lands immediately before the next live session, after the views
-    /// and pending launches drawn above it. Menu moves only swap live sessions.
-    pub(crate) fn move_drop_slot(&mut self, checkout: &str, from: usize, to: usize) {
-        self.remove_slot(checkout, self.session_slot(checkout, from));
-        self.insert_slot(checkout, to);
+    /// Even at the same live index, dragging to the far edge of the gap can move a row.
+    pub(crate) fn drop_crosses_rows(&self, checkout: &str, index: usize, edge: DropEdge) -> bool {
+        let slot = self.session_slot(checkout, index);
+        let (boundary, pending) = match edge {
+            DropEdge::BeforeNext => (slot + 1, Some(slot + 1)),
+            DropEdge::AfterPrevious => (slot, slot.checked_sub(1)),
+        };
+        self.views_in(checkout)
+            .any(|(before, _)| before == boundary)
+            || pending.is_some_and(|slot| self.pending_slot(checkout, slot))
     }
 
-    fn insert_slot(&mut self, target: &str, index: usize) {
-        let slot = self.session_slot(target, index);
+    /// Menu moves only swap live sessions. A drop also moves the physical slot.
+    pub(crate) fn move_drop_slot(
+        &mut self,
+        checkout: &str,
+        from: usize,
+        to: usize,
+        edge: DropEdge,
+    ) {
+        self.remove_slot(checkout, self.session_slot(checkout, from));
+        self.insert_slot(checkout, to, edge);
+    }
+
+    fn insert_slot(&mut self, target: &str, index: usize, edge: DropEdge) {
+        let slot = match edge {
+            DropEdge::BeforeNext => self.session_slot(target, index),
+            DropEdge::AfterPrevious => self.session_slot(target, index - 1) + 1,
+        };
         for view in &mut self.views {
-            if view.pin.checkout_id == target && view.before > slot {
+            if view.pin.checkout_id == target
+                && (view.before > slot || (view.before == slot && edge == DropEdge::AfterPrevious))
+            {
                 view.before += 1;
             }
         }
@@ -456,7 +485,7 @@ impl Navigation {
                 .sessions
                 .len(),
         );
-        self.insert_slot(target, index);
+        self.insert_slot(target, index, DropEdge::BeforeNext);
         let destination = self
             .repos
             .iter_mut()
@@ -1158,12 +1187,12 @@ mod tests {
         nav.move_session("one", &id, 1).unwrap();
         assert_eq!(slots(&nav), [1, 3]);
         assert!(nav.pending_slot(&id, 2));
-        nav.move_drop_slot(&id, 0, 1);
+        nav.move_drop_slot(&id, 0, 1, DropEdge::BeforeNext);
         assert_eq!(slots(&nav), [0, 2]);
         assert!(nav.pending_slot(&id, 1));
 
         nav.move_session("one", &id, 0).unwrap();
-        nav.move_drop_slot(&id, 1, 0);
+        nav.move_drop_slot(&id, 1, 0, DropEdge::BeforeNext);
         assert_eq!(slots(&nav), [0, 3]);
         assert!(nav.pending_slot(&id, 2));
     }

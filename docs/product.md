@@ -454,7 +454,10 @@ Three rules the rows depend on, each pinned by a test:
 ## The worktree's own removal
 
 An open or folded review draft blocks archive, deletion and removing the
-owning repository from the panel. Finish or cancel it first. A worktree
+owning repository from the panel. Finish or cancel it first. If the
+file was reverted or the checkout is gone, Commands → Discard review
+draft… names the file and asks for confirmation. Cancel
+keeps the draft. Discarding it never removes the checkout. A worktree
 already missing from disk requires explicit consent to discard its draft
 when hiding the registration. Cancel preserves the draft.
 
@@ -1036,7 +1039,12 @@ in that block. Old lines still export as negative numbers, for example
 
 **The diff's primary action is Copy.** The menu offers Copy review and Save as Markdown file. Both use the same Markdown, include outdated notes only on request and disable repeat invocation while busy. The toolbar explains when there are no eligible notes.
 
-Saving a comment leaves a pending note in memory. A successful copy or file export completes only the captured snapshots still present and unchanged. Drafts, excluded notes and later edits survive. An edit of a completed note becomes a new draft. Failed operations do not complete notes.
+Saving a comment leaves a pending note in memory. Before copying or
+saving Markdown, Muster checks all eligible anchors against fresh patches
+from the selected comparison, including unopened and folded files.
+Missing or changed excerpts are excluded unless explicitly included.
+An error aborts the export. An empty result leaves the clipboard alone.
+A successful copy or file export completes only the captured snapshots still present and unchanged. Drafts, excluded notes and later edits survive. An edit of a completed note becomes a new draft. Failed operations do not complete notes.
 
 **Comment or suggested replacement.** A comment asks for a change in
 prose. Suggest code in an empty comment, or Suggest changes in the header,

@@ -3,6 +3,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::component::{
+    button::ButtonVariant,
     command::{Command, CommandItem, CommandState},
     dialog::Dialog,
     WindowExt,
@@ -54,6 +55,7 @@ pub(crate) enum PaletteAction {
     NewWorktree,
     CloseTerminal,
     ExportReview,
+    DiscardReviewDraft,
 }
 
 const ACTIONS: &[(PaletteAction, &str)] = &[
@@ -68,6 +70,7 @@ const ACTIONS: &[(PaletteAction, &str)] = &[
     (PaletteAction::NewWorktree, "New worktree…"),
     (PaletteAction::CloseTerminal, "Close terminal"),
     (PaletteAction::ExportReview, "Export review as Markdown"),
+    (PaletteAction::DiscardReviewDraft, "Discard review draft…"),
 ];
 
 fn new_terminal_checkout(app: &TerminalWindow) -> Option<&str> {
@@ -130,7 +133,8 @@ impl PaletteAction {
             | Self::FindFiles
             | Self::SwitchSession
             | Self::CloseTerminal
-            | Self::ExportReview => None,
+            | Self::ExportReview
+            | Self::DiscardReviewDraft => None,
         }
     }
 
@@ -167,6 +171,8 @@ impl PaletteAction {
                     .any(|c| c.is_primary && !c.is_missing)
                     .then_some(&repo.id)
             }
+            // The window keeps one draft even if Git no longer lists its file or checkout.
+            Self::DiscardReviewDraft => Some(&app.review.composer.as_ref()?.checkout_id),
             Self::ExportReview => {
                 let (_, checkout) = git_source()?;
                 let review = &app.review;
@@ -207,6 +213,7 @@ impl PaletteAction {
             Self::NewWorktree => app.open_worktree_dialog(target, window, cx),
             Self::CloseTerminal => app.request_close_terminal(target, window, cx),
             Self::ExportReview => app.export_review(window, cx),
+            Self::DiscardReviewDraft => confirm_discard_review_draft(app, target, window, cx),
         }
     }
 
@@ -222,6 +229,48 @@ impl PaletteAction {
         self.run(app, &target, window, cx);
         true
     }
+}
+
+fn confirm_discard_review_draft(
+    app: &TerminalWindow,
+    checkout: &str,
+    window: &mut Window,
+    cx: &mut Context<TerminalWindow>,
+) {
+    let Some(draft) = app.review.draft_in(checkout) else {
+        return;
+    };
+    let editor = draft.input.entity_id();
+    let text = draft.input.read(cx).value();
+    let span = draft.span();
+    let suggestion = draft.suggestion;
+    let view = cx.weak_entity();
+    crate::confirmation::ask(
+        window,
+        cx,
+        format!("Discard the review draft for “{}”?", draft.path),
+        "Unsaved changes to this draft will be lost. Saved notes will stay unchanged.",
+        &[
+            ("Cancel", ButtonVariant::Default),
+            ("Discard draft", ButtonVariant::Danger),
+        ],
+        move |choice, _, cx| {
+            if choice == 1 {
+                let _ = view.update(cx, |app, cx| {
+                    if app.review.composer.as_ref().is_some_and(|draft| {
+                        draft.input.entity_id() == editor
+                            && draft.input.read(cx).value() == text
+                            && draft.span() == span
+                            && draft.suggestion == suggestion
+                    }) {
+                        app.cancel_review_note(cx);
+                    } else {
+                        app.push_error("The review draft changed. Nothing was discarded.", cx);
+                    }
+                });
+            }
+        },
+    );
 }
 
 fn is_current(app: &TerminalWindow, id: EntityId) -> bool {

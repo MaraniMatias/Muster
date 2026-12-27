@@ -12,6 +12,166 @@ use gpui_kit::{
 use tempfile::TempDir;
 #[path = "inspector_tests.rs"]
 mod inspector_tests;
+mod review_draft_tests {
+    use super::*;
+    use crate::command_palette::PaletteAction;
+
+    async fn start_note(
+        fixture: &GitFixture,
+        checkout: &str,
+        root: &Path,
+        cx: &mut TestAppContext,
+    ) {
+        std::fs::write(root.join("review.txt"), "one\ntwo\n").unwrap();
+        fixture.view.update(cx, |app, cx| {
+            assert!(app.navigation.select_checkout(checkout));
+            app.open_changes(checkout, Some("review.txt".into()), cx);
+        });
+        cx.wait_for(fixture.handle, Duration::from_secs(20), |window, _| {
+            window.try_find(("review-new", 1usize)).is_some()
+        })
+        .await;
+        cx.update_window(fixture.handle, |_, window, cx| {
+            window.click(("review-new", 1usize), cx);
+            window.render_frame(cx);
+            window.input("Still writing", cx);
+            assert_eq!(
+                fixture
+                    .view
+                    .read(cx)
+                    .review
+                    .composer
+                    .as_ref()
+                    .unwrap()
+                    .checkout_id,
+                checkout
+            );
+        })
+        .unwrap();
+    }
+
+    fn ask_to_discard(fixture: &GitFixture, cx: &mut TestAppContext) {
+        for step in 0..3 {
+            cx.update_window(fixture.handle, |_, window, cx| {
+                window.render_frame(cx);
+                match step {
+                    0 => window.click("titlebar-commands", cx),
+                    1 => window.input("discard review draft", cx),
+                    _ => window.press("enter", cx),
+                }
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        assert!(confirmation_open(fixture.handle, cx));
+    }
+
+    #[gpui_kit::test]
+    async fn reverted_file_needs_consent_before_archive_and_another_note(cx: &mut TestAppContext) {
+        let fixture = open_git(cx);
+        let (linked, root) = add_worktree(&fixture, cx);
+        start_note(&fixture, &linked, &root, cx).await;
+        cx.update_window(fixture.handle, |_, window, cx| window.press("escape", cx))
+            .unwrap();
+        std::fs::remove_file(root.join("review.txt")).unwrap();
+        forget_status(&fixture, &[&linked], cx);
+        fixture
+            .view
+            .update(cx, |app, cx| app.open_changes(&linked, None, cx));
+        cx.wait_for(fixture.handle, Duration::from_secs(20), |_, cx| {
+            fixture
+                .view
+                .read(cx)
+                .files_panel
+                .git_status
+                .get(&linked)
+                .is_some_and(|status| status.files.is_empty())
+        })
+        .await;
+        ask_to_discard(&fixture, cx);
+        answer_confirmation(fixture.handle, "Cancel", cx);
+        fixture.view.read_with(cx, |app, cx| {
+            let draft = app.review.draft_in(&linked).unwrap();
+            assert!(draft.collapsed);
+            assert_eq!(draft.input.read(cx).value().as_str(), "Still writing");
+            assert!(app.check_worktree_drafts(&linked).is_err());
+        });
+        // A draft may also have been left expanded when the patch disappeared.
+        fixture.view.update(cx, |app, _| {
+            app.review.composer.as_mut().unwrap().collapsed = false
+        });
+        ask_to_discard(&fixture, cx);
+        answer_confirmation(fixture.handle, "Discard draft", cx);
+        fixture.view.update(cx, |app, cx| {
+            assert!(PaletteAction::DiscardReviewDraft.target(app).is_none());
+            assert!(!app.navigation.archived.contains(&linked));
+            app.close_diff();
+            assert!(app.navigation.select_checkout(&fixture.checkout));
+            let check = removal_attempt(app, &fixture.repo_id, &linked, cx);
+            app.archive_worktree(check, cx);
+            assert!(app.navigation.archived.contains(&linked));
+        });
+        start_note(&fixture, &fixture.checkout, &fixture.root, cx).await;
+        close(&fixture, cx);
+    }
+
+    #[gpui_kit::test]
+    async fn missing_primary_needs_current_draft_consent_and_separate_removal(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = open_git(cx);
+        start_note(&fixture, &fixture.checkout, &fixture.root, cx).await;
+        fixture.view.update(cx, |app, _| {
+            app.close_diff();
+            app.navigation.active_checkout = None;
+            let primary = &mut app.navigation.repos[0].checkouts[0];
+            assert!(primary.is_primary);
+            primary.is_missing = true;
+        });
+        let remove = |cx: &mut TestAppContext| {
+            cx.update_window(fixture.handle, |_, window, cx| {
+                fixture
+                    .view
+                    .update(cx, |app, cx| app.remove_repo(&fixture.repo_id, window, cx));
+            })
+            .unwrap();
+            answer_confirmation(fixture.handle, "Remove from panel", cx);
+            cx.run_until_parked();
+        };
+        remove(cx);
+        ask_to_discard(&fixture, cx);
+        cx.update_window(fixture.handle, |_, window, cx| {
+            let draft = fixture
+                .view
+                .read(cx)
+                .review
+                .draft_in(&fixture.checkout)
+                .unwrap();
+            assert_eq!(draft.input.read(cx).value().as_str(), "Still writing");
+            draft
+                .input
+                .clone()
+                .update(cx, |input, cx| input.set_value("Later edit", window, cx));
+        })
+        .unwrap();
+        answer_confirmation(fixture.handle, "Discard draft", cx);
+        fixture.view.read_with(cx, |app, cx| {
+            let draft = app.review.draft_in(&fixture.checkout).unwrap();
+            assert_eq!(draft.input.read(cx).value().as_str(), "Later edit");
+        });
+        ask_to_discard(&fixture, cx);
+        answer_confirmation(fixture.handle, "Discard draft", cx);
+        fixture.view.read_with(cx, |app, _| {
+            assert!(app.review.composer.is_none());
+            assert!(app.navigation.checkout(&fixture.checkout).is_some());
+        });
+        remove(cx);
+        fixture.view.read_with(cx, |app, _| {
+            assert!(app.navigation.checkout(&fixture.checkout).is_none());
+        });
+        close(&fixture, cx);
+    }
+}
 #[cfg(target_os = "macos")]
 #[path = "workspace_visual_tests.rs"]
 mod workspace_visual_tests;
@@ -1183,18 +1343,28 @@ fn terminal_marker_inverts_the_drop_slot_and_rejects_stale_positions(cx: &mut Te
             drag.target = Some(SidebarDropTarget::Terminal {
                 checkout_id: checkout.id.clone(),
                 index,
+                edge: DropEdge::BeforeNext,
             });
-            assert_eq!(drag.terminal_marker(&checkout), expected);
+            assert_eq!(
+                drag.terminal_marker(&app.navigation, &checkout, drag.target.as_ref().unwrap())
+                    .map(|(row, index, _)| (row, index)),
+                expected
+            );
         }
         drag.target = Some(SidebarDropTarget::Terminal {
             checkout_id: checkout.id.clone(),
             index: 0,
+            edge: DropEdge::BeforeNext,
         });
         drag.started = false;
-        assert!(drag.terminal_marker(&checkout).is_none());
+        assert!(drag
+            .terminal_marker(&app.navigation, &checkout, drag.target.as_ref().unwrap())
+            .is_none());
         drag.started = true;
         checkout.sessions.remove(1);
-        assert!(drag.terminal_marker(&checkout).is_none());
+        assert!(drag
+            .terminal_marker(&app.navigation, &checkout, drag.target.as_ref().unwrap())
+            .is_none());
     });
     dispose(&fixture, cx);
 }
@@ -3409,6 +3579,92 @@ fn sidebar_drag_reorders_a_terminal_and_retains_its_pty(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn sidebar_drag_crosses_a_preview_without_changing_the_live_session_index(cx: &mut TestAppContext) {
+    for down in [true, false] {
+        let fixture = open(cx);
+        cx.update_window(fixture.handle, |_, window, cx| {
+            fixture.view.update(cx, |app, cx| {
+                let second = app
+                    .navigation
+                    .session(&fixture.sessions[1])
+                    .unwrap()
+                    .clone();
+                app.navigation.remove_session(&second.id);
+                app.navigation.preview_view(ViewPin {
+                    checkout_id: fixture.checkout.clone(),
+                    kind: ViewKind::Preview,
+                    path: Some("code.rs".into()),
+                });
+                assert!(app.navigation.add_session(second, None));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let first = format!("select-session-{}", fixture.sessions[0]);
+            let second = format!("select-session-{}", fixture.sessions[1]);
+            let a = window.find(first.clone()).bounds();
+            let b = window.find(second.clone()).bounds();
+            let (from, to) = if down {
+                (a.center(), gpui_kit::point(b.center().x, b.top() + px(3.)))
+            } else {
+                (
+                    b.center(),
+                    gpui_kit::point(a.center().x, a.bottom() - px(3.)),
+                )
+            };
+            pointer_down(window, from, cx);
+            pointer_move(window, to, Some(MouseButton::Left), cx);
+            let file = window.find("select-view-code.rs").bounds();
+            if down {
+                assert!(file.bottom() <= to.y && to.y < window.find(second.clone()).bounds().top());
+            } else {
+                assert!(a.bottom() + px(crate::theme::compact::ROW_HEIGHT) <= file.top());
+            }
+            pointer_up(window, to, cx);
+            let file = window.find("select-view-code.rs").bounds();
+            let a = window.find(first).bounds();
+            let b = window.find(second).bounds();
+            assert!(a.bottom() <= b.top());
+            if down {
+                assert!(file.bottom() <= a.top());
+            } else {
+                assert!(b.bottom() <= file.top());
+            }
+        })
+        .unwrap();
+        dispose(&fixture, cx);
+    }
+}
+
+#[gpui_kit::test]
+fn sidebar_drag_appends_the_only_session_past_a_pending_launch(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            app.navigation.remove_session(&fixture.sessions[1]);
+            app.navigation
+                .reserve_terminal("pending", &fixture.checkout);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let first = format!("select-session-{}", fixture.sessions[0]);
+        let append = format!("new-terminal-{}", fixture.checkout);
+        let from = window.find(first).bounds().center();
+        let to = window.find(append.clone()).bounds().center();
+        pointer_down(window, from, cx);
+        pointer_move(window, to, Some(MouseButton::Left), cx);
+        assert!(to.y < window.find(append).bounds().top());
+        pointer_up(window, to, cx);
+        assert!(fixture
+            .view
+            .read(cx)
+            .navigation
+            .pending_slot(&fixture.checkout, 0));
+    })
+    .unwrap();
+    dispose(&fixture, cx);
+}
+
+#[gpui_kit::test]
 fn sidebar_drag_lands_after_the_preview_at_the_append_marker(cx: &mut TestAppContext) {
     let fixture = open(cx);
     let preview = ViewPin {
@@ -3485,7 +3741,9 @@ fn sidebar_drag_moves_a_terminal_to_another_checkout_without_restarting_it(
                 .as_ref()
                 .and_then(|drag| drag.target.as_ref())
                 .map(|target| match target {
-                    SidebarDropTarget::Terminal { checkout_id, index } => {
+                    SidebarDropTarget::Terminal {
+                        checkout_id, index, ..
+                    } => {
                         (checkout_id.as_str(), *index)
                     }
                     SidebarDropTarget::Workdir { .. } => ("", 0),

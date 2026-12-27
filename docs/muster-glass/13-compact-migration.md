@@ -788,6 +788,12 @@ macOS arm64, Rust 1.100.1: the combined Release turnover and idle probes finishe
 
 Native confirmation and Linux remain pending.
 
+### Second MR review
+
+- Copy and Save revalidate unopened files against the selected Git origin. A staged comparison test changes the index and restores only the disk contents. Old notes stay pending, and an empty export leaves the clipboard alone.
+- Commands → Discard review draft… is available even when the original patch disappears. Tests cover cancellation, a changed draft, a missing primary checkout and separate consent for removal.
+- Mixed sidebar drops distinguish both edges of a terminal. URL trimming recognizes outer braces.
+
 ## Technical debt and order of work
 
 | Priority | Evidence | Next change and regression check |
