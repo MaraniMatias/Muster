@@ -29,7 +29,15 @@ use muster_core::workspace::Checkout;
 
 static NEXT_NOTE_ID: AtomicU64 = AtomicU64::new(0);
 
-type AnchorHashes = HashMap<(ReviewSide, usize), Option<String>>;
+type AnchorHashes = HashMap<Span, Option<String>>;
+
+pub(crate) fn note_span(note: &ReviewNote) -> Span {
+    Span {
+        side: note.side,
+        start: note.line_start,
+        end: note.line_end.unwrap_or(note.line_start),
+    }
+}
 type AnchorHashCache = HashMap<(String, String), (String, AnchorHashes)>;
 
 /// Review decoration coordinates, independent of the reader's own selection.
@@ -69,12 +77,10 @@ pub(crate) fn cached_anchor_hashes(
         .iter()
         .filter(|note| note.path == path)
         .map(|note| {
-            (
-                (note.side, note.line_start),
-                lines
-                    .get(&(note.side, note.line_start))
-                    .map(|line| review_anchor_hash(&line.text)),
-            )
+            let span = note_span(note);
+            let hash = review::review_range_code(&lines, span.side, span.start, span.end)
+                .map(|code| review_anchor_hash(&code));
+            (span, hash)
         })
         .collect();
     state
@@ -121,6 +127,12 @@ pub(crate) struct ExportedReview {
 }
 
 impl ReviewState {
+    pub(crate) fn draft_in(&self, checkout: &str) -> Option<&ReviewComposer> {
+        self.composer
+            .as_ref()
+            .filter(|draft| draft.checkout_id == checkout)
+    }
+
     pub(crate) fn output_busy(&self) -> bool {
         self.exporting
     }
@@ -154,6 +166,9 @@ impl ReviewState {
                     .is_some_and(|id| removed.contains(id))
         }) {
             composer.editing_id = None;
+            // Retire the ID, not the right to save prose about a missing
+            // excerpt. Do not allow a new range to inherit this exception.
+            composer.detached_anchor = Some(composer.span());
         }
         let clear_mark = self.marked.as_ref().is_some_and(|id| removed.contains(id));
         if clear_mark {
@@ -209,6 +224,8 @@ pub(crate) struct ReviewComposer {
     pub(crate) side: ReviewSide,
     pub(crate) line_start: usize,
     pub(crate) suggestion: bool,
+    seeded: bool,
+    detached_anchor: Option<Span>,
     pub(crate) line_end: usize,
     pub(crate) code: String,
     pub(crate) editing_id: Option<String>,
@@ -230,7 +247,7 @@ impl ReviewComposer {
     pub(crate) fn current(&self, app: &TerminalWindow) -> bool {
         self.source
             .as_ref()
-            .is_some_and(|source| source.current(app) && source.has_range(self.span()))
+            .is_some_and(|source| source.current(app) && source.matches(self.span(), &self.code))
     }
 
     pub(crate) fn in_open_diff(&self, app: &TerminalWindow) -> bool {
@@ -272,11 +289,22 @@ impl ReviewComposer {
         self.suggestion && self.input.read(cx).value().as_str() == self.code
     }
 
-    // An old note with a missing anchor still allows edits to its prose.
+    // Input notifications can also follow a programmatic seed update.
+    // Once the text differs, only an explicit Suggest code can seed again.
+    fn still_seeded(&mut self, cx: &gpui_kit::App) -> bool {
+        self.seeded = self.seeded && self.replacement_unchanged(cx);
+        self.seeded
+    }
+
+    // Missing anchors allow prose only, including a still-open edit whose
+    // previous snapshot was completed while the editor was open.
     pub(crate) fn can_save(&self, app: &TerminalWindow) -> bool {
         !self.collapsed
             && self.in_open_diff(app)
-            && (self.current(app) || self.original_at_anchor(&app.review).is_some())
+            && (self.current(app)
+                || (!self.suggestion
+                    && (self.original_at_anchor(&app.review).is_some()
+                        || self.detached_anchor == Some(self.span()))))
     }
 }
 
@@ -377,30 +405,41 @@ impl TerminalWindow {
     /// Start a replacement only from an empty comment. Keep the original
     /// excerpt separate for drift detection and the review's source block.
     pub(crate) fn suggest_review_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(composer) = self
-            .review
-            .composer
-            .as_ref()
-            .filter(|composer| !composer.collapsed && composer.current(self))
-        else {
-            return;
-        };
-        if composer.suggestion || !composer.input.read(cx).value().is_empty() {
+        if !self.review.composer.as_ref().is_some_and(|draft| {
+            !draft.collapsed
+                && !draft.suggestion
+                && draft.current(self)
+                && draft.input.read(cx).value().is_empty()
+        }) {
             return;
         }
-        let input = composer.input.clone();
-        let code = composer.code.clone();
-        self.review
-            .composer
-            .as_mut()
-            .expect("open composer")
-            .suggestion = true;
-        input.update(cx, |input, cx| {
+        let draft = self.review.composer.as_mut().expect("open composer");
+        draft.suggestion = true;
+        draft.seeded = true;
+        draft.input.update(cx, |input, cx| {
             input.set_placeholder("Enter replacement code", window, cx);
-            input.set_value(code, window, cx);
+            input.set_value(draft.code.clone(), window, cx);
         });
-        input.read(cx).focus_handle(cx).focus(window, cx);
+        draft.input.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
+    }
+
+    fn observe_review_input(
+        &self,
+        input: &Entity<TextareaState>,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Subscription {
+        cx.observe(input, |app, input, cx| {
+            if let Some(draft) = app
+                .review
+                .composer
+                .as_mut()
+                .filter(|draft| draft.input == input && draft.seeded)
+            {
+                draft.still_seeded(cx);
+            }
+            cx.notify();
+        })
     }
 
     pub(crate) fn comment_instead(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -412,8 +451,9 @@ impl TerminalWindow {
         else {
             return;
         };
-        let clear_seed = draft.replacement_unchanged(cx);
+        let clear_seed = draft.still_seeded(cx);
         draft.suggestion = false;
+        draft.seeded = false;
         draft.input.update(cx, |input, cx| {
             input.set_placeholder("What should change here?", window, cx);
             if clear_seed {
@@ -484,7 +524,13 @@ impl TerminalWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.review.composer.is_some() || !source.current(self) {
+        if self.review.composer.is_some()
+            || self
+                .interaction
+                .removing_checkouts
+                .contains(&source.checkout)
+            || !source.current(self)
+        {
             return;
         }
         let code = match source.code(span) {
@@ -504,7 +550,7 @@ impl TerminalWindow {
         });
         input.read(cx).focus_handle(cx).focus(window, cx);
         let save_keys = review_save_keys(&input, cx);
-        let subscription = cx.observe(&input, |_, _, cx| cx.notify());
+        let subscription = self.observe_review_input(&input, cx);
         self.review.composer = Some(ReviewComposer {
             checkout_id: source.checkout.clone(),
             path: source.path.clone(),
@@ -516,6 +562,8 @@ impl TerminalWindow {
             code,
             editing_id: None,
             suggestion: false,
+            seeded: false,
+            detached_anchor: None,
             collapsed: false,
             input,
             _save_keys: save_keys,
@@ -555,6 +603,9 @@ impl TerminalWindow {
         else {
             return;
         };
+        if self.interaction.removing_checkouts.contains(checkout) {
+            return;
+        }
         self.navigation
             .keep_view(&note.checkout_id, crate::app::ViewKind::Diff, &note.path);
         let input = cx.new(|cx| {
@@ -575,7 +626,7 @@ impl TerminalWindow {
         let line_end = note.line_end.unwrap_or(note.line_start);
         let source = Source::load(self, &note.path).map(Rc::new);
         let save_keys = review_save_keys(&input, cx);
-        let subscription = cx.observe(&input, |_, _, cx| cx.notify());
+        let subscription = self.observe_review_input(&input, cx);
         self.review.composer = Some(ReviewComposer {
             checkout_id: note.checkout_id,
             path: note.path,
@@ -586,6 +637,8 @@ impl TerminalWindow {
             code: note.code,
             editing_id: Some(note.id),
             suggestion: note.content.is_suggestion(),
+            seeded: false,
+            detached_anchor: None,
             collapsed: false,
             input,
             source,
@@ -657,8 +710,7 @@ impl TerminalWindow {
         match result {
             Ok((span, code)) => {
                 let draft = self.review.composer.as_mut().expect("draft was checked");
-                // A seed follows its anchor only until the user starts writing.
-                if draft.replacement_unchanged(cx) {
+                if draft.still_seeded(cx) {
                     draft
                         .input
                         .update(cx, |input, cx| input.set_value(code.clone(), window, cx));
@@ -704,6 +756,7 @@ impl TerminalWindow {
             self.push_info(CHANGED, cx);
             return;
         }
+        let stale = !composer.current(self);
         let composer = self.review.composer.take().expect("composer was checked");
         let mut applied = composer.editing_id.clone();
         self.review
@@ -754,7 +807,7 @@ impl TerminalWindow {
                 content,
                 code_hash: review_anchor_hash(&composer.code),
                 code: composer.code,
-                outdated: false,
+                outdated: stale,
             });
             applied = Some(id);
         }
@@ -916,38 +969,32 @@ impl TerminalWindow {
         id: &str,
         cx: &mut Context<Self>,
     ) {
-        let current_hash = self
+        let Some(saved) = self
             .review
             .notes
             .get(checkout_id)
             .and_then(|notes| notes.iter().find(|note| note.id == id))
-            .and_then(|note| {
-                let diff = self
-                    .files_panel
-                    .git_diff
-                    .get(&(checkout_id.to_owned(), note.path.clone()))?;
-                self.review
-                    .anchor_hashes
-                    .get(&(checkout_id.to_owned(), note.path.clone()))
-                    .filter(|(revision, _)| revision == &diff.revision)
-                    .and_then(|(_, hashes)| hashes.get(&(note.side, note.line_start)))
-                    .and_then(Option::as_ref)
-                    .cloned()
-                    .or_else(|| {
-                        review::read_diff_lines(&diff.patch)
-                            .get(&(note.side, note.line_start))
-                            .map(|line| review_anchor_hash(&line.text))
-                    })
-            });
+        else {
+            return;
+        };
+        let Some(code) = Source::load(self, &saved.path)
+            .filter(|source| source.checkout == checkout_id)
+            .and_then(|source| source.code(note_span(saved)).ok())
+        else {
+            self.push_info(
+                "The original range is unavailable. Keep the note as outdated.",
+                cx,
+            );
+            return;
+        };
         if let Some(note) = self
             .review
             .notes
             .get_mut(checkout_id)
             .and_then(|notes| notes.iter_mut().find(|note| note.id == id))
         {
-            if let Some(current_hash) = current_hash {
-                note.code_hash = current_hash;
-            }
+            note.code_hash = review_anchor_hash(&code);
+            note.code = code;
             note.outdated = false;
             cx.notify();
         }
@@ -1328,10 +1375,8 @@ mod tests {
             "@@ -1 +1 @@\n-original\n+new\n",
             &notes,
         );
-        assert_eq!(
-            first[&(ReviewSide::Old, 1)],
-            Some(review_anchor_hash("original"))
-        );
+        let key = note_span(&notes[0]);
+        assert_eq!(first[&key], Some(review_anchor_hash("original")));
 
         let same_revision = cached_anchor_hashes(
             &mut state,
@@ -1351,10 +1396,7 @@ mod tests {
             "@@ -1 +1 @@\n-replaced\n+new\n",
             &notes,
         );
-        assert_eq!(
-            new_revision[&(ReviewSide::Old, 1)],
-            Some(review_anchor_hash("replaced"))
-        );
+        assert_eq!(new_revision[&key], Some(review_anchor_hash("replaced")));
     }
 
     fn note(id: &str, content: &str) -> ReviewNote {

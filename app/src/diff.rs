@@ -929,7 +929,7 @@ fn review_composer_card(
             .into_any_element();
     }
     let composer_can_save = composer.can_save;
-    let draft_hint = if composer.stale && composer.editing && composer_can_save {
+    let draft_hint = if composer.stale && composer_can_save {
         "Original lines unavailable · Text edits only"
     } else if composer.stale {
         CHANGED
@@ -1330,7 +1330,7 @@ fn review_note_card(
     // Accepting a drifted anchor is a decision about the note rather
     // than a thing to do to it, so it stays a labelled action below
     // the note and is drawn only when there is an anchor to accept.
-    if note.outdated {
+    if note.outdated && matches!(outcome, AnchorOutcome::Changed | AnchorOutcome::Unchanged) {
         let id = note_id.clone();
         let checkout = checkout_id.clone();
         card = card.child(
@@ -1339,7 +1339,7 @@ fn review_note_card(
                     .ghost()
                     .small()
                     .label("Accept current lines")
-                    .resting_tooltip("Keep this note on the lines it names")
+                    .resting_tooltip("Update the saved excerpt to the current lines")
                     .on_click(move |_, _, cx| {
                         let _ = accept.update(cx, |app, cx| {
                             app.accept_outdated_note(&checkout, &id, cx);
@@ -2669,11 +2669,11 @@ impl TerminalWindow {
                 note,
                 note_lines
                     .get(&note.path)
-                    .and_then(|hashes| hashes.get(&(note.side, note.line_start)))
+                    .and_then(|hashes| hashes.get(&crate::review::note_span(note)))
                     .and_then(Option::as_deref),
                 complete,
             );
-            if outcome == AnchorOutcome::Changed {
+            if matches!(outcome, AnchorOutcome::Changed | AnchorOutcome::Missing) {
                 note.outdated = true;
             }
             // Keep the saved version in review output, but show only its editor in the diff.

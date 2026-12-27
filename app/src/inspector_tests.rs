@@ -9609,6 +9609,325 @@ async fn a_review_note_with_a_missing_line_stays_visible_on_its_file(cx: &mut Te
     close(&fixture, cx);
 }
 
+#[gpui_kit::test]
+async fn worktree_removal_respects_a_folded_review_and_releases_the_slot_after_cancel(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::component::diff::{DiffLineRange, DiffSide};
+    let fixture = open_git(cx);
+    let (linked, root) = add_worktree(&fixture, cx);
+    let path = "review.txt";
+    std::fs::write(root.join(path), "linked\n").unwrap();
+    std::fs::write(fixture.root.join(path), "primary\n").unwrap();
+    let load = |checkout: &str, cx: &mut TestAppContext| {
+        fixture.view.update(cx, |app, cx| {
+            assert!(app.navigation.select_checkout(checkout));
+            app.open_changes(checkout, Some(path.into()), cx);
+        });
+        assert!(draw_until(&fixture, cx, "review-patch"));
+    };
+    load(&linked, cx);
+    let range = DiffLineRange::new(path, DiffSide::Modified, 1, 1);
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            let check = super::removal_attempt(app, &fixture.repo_id, &linked, cx);
+            app.begin_review_note(&range, window, cx);
+            assert!(app.review.composer.is_none(), "late gesture during removal");
+            app.worktree_removal_error(check.request_id, "cancelled".into(), cx);
+            app.begin_review_note(&range, window, cx);
+            let input = app.review.composer.as_ref().unwrap().input.clone();
+            input.update(cx, |input, cx| {
+                input.set_value("Do not lose this", window, cx)
+            });
+            app.collapse_review_note(window, cx);
+            app.close_diff();
+        });
+    })
+    .unwrap();
+    load(&fixture.checkout, cx);
+    fixture.view.update(cx, |app, cx| {
+        let request = app.dialogs.worktree_removal.as_ref().unwrap().request_id;
+        assert!(app.reserve_worktree_removal(&linked, request, cx).is_none());
+        assert!(app
+            .dialogs
+            .worktree_removal
+            .as_ref()
+            .unwrap()
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("review draft"));
+        app.dialogs.worktree_removal = None;
+        assert!(app.review.composer.as_ref().unwrap().collapsed);
+        assert_eq!(
+            app.review
+                .composer
+                .as_ref()
+                .unwrap()
+                .input
+                .read(cx)
+                .value()
+                .as_str(),
+            "Do not lose this"
+        );
+    });
+    load(&linked, cx);
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("resume-review-note", cx);
+        window.render_frame(cx);
+        window.click("cancel-review-note", cx);
+        fixture.view.update(cx, |app, cx| {
+            let check = super::removal_attempt(app, &fixture.repo_id, &linked, cx);
+            app.archive_worktree(check, cx);
+            assert!(app.navigation.archived.contains(&linked));
+            assert!(app.review.composer.is_none());
+        });
+    })
+    .unwrap();
+    load(&fixture.checkout, cx);
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            app.begin_review_note(&range, window, cx);
+            assert_eq!(
+                app.review.composer.as_ref().unwrap().checkout_id,
+                fixture.checkout
+            );
+        });
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn hiding_a_missing_worktree_requires_consent_for_its_review_draft(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    let (linked, root) = add_worktree(&fixture, cx);
+    std::fs::write(root.join("review.txt"), "one\ntwo\n").unwrap();
+    fixture.view.update(cx, |app, cx| {
+        assert!(app.navigation.select_checkout(&linked));
+        app.open_changes(&linked, Some("review.txt".into()), cx);
+    });
+    assert!(draw_until(&fixture, cx, "review-patch"));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.click(("review-new", 1usize), cx);
+        window.render_frame(cx);
+        window.input("Still writing", cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.find("resume-review-note").visible());
+        fixture.view.update(cx, |app, cx| {
+            app.close_diff();
+            let checkout = app
+                .navigation
+                .repos
+                .iter_mut()
+                .flat_map(|repo| &mut repo.checkouts)
+                .find(|item| item.id == linked)
+                .unwrap();
+            checkout.is_missing = true;
+            assert!(app.navigation.select_checkout(&fixture.checkout));
+            app.request_dismiss_missing_checkout(&linked, window, cx);
+        });
+    })
+    .unwrap();
+    assert_eq!(
+        confirmation_labels(&fixture, cx),
+        ["Cancel", "Discard draft and remove"]
+    );
+    answer_confirmation(fixture.handle, "Cancel", cx);
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            assert_eq!(
+                app.review
+                    .draft_in(&linked)
+                    .unwrap()
+                    .input
+                    .read(cx)
+                    .value()
+                    .as_str(),
+                "Still writing"
+            );
+            assert!(!app.navigation.archived.contains(&linked));
+            app.request_dismiss_missing_checkout(&linked, window, cx);
+        });
+    })
+    .unwrap();
+    answer_confirmation(fixture.handle, "Discard draft and remove", cx);
+    cx.run_until_parked();
+    fixture.view.read_with(cx, |app, _| {
+        assert!(app.navigation.archived.contains(&linked));
+        assert!(app.review.composer.is_none());
+    });
+    assert_eq!(
+        std::fs::read_to_string(root.join("review.txt")).unwrap(),
+        "one\ntwo\n"
+    );
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn a_changed_second_line_blocks_suggestions_but_not_prose(cx: &mut TestAppContext) {
+    use muster_core::review::{review_anchor_hash, ReviewNote, ReviewSide};
+    let fixture = open_lane(cx, "one\nnew\nthree\n", false).await;
+    fixture.view.update(cx, |app, cx| {
+        let note = ReviewNote {
+            checkout_id: fixture.checkout.clone(),
+            path: "change.txt".into(),
+            side: ReviewSide::New,
+            id: "drift".into(),
+            line_start: 1,
+            line_end: Some(2),
+            content: "Check".into(),
+            code: "one\nold".into(),
+            code_hash: review_anchor_hash("one\nold"),
+            outdated: false,
+        };
+        let short = ReviewNote {
+            id: "short".into(),
+            line_end: None,
+            code: "one".into(),
+            code_hash: review_anchor_hash("one"),
+            ..note.clone()
+        };
+        app.review
+            .notes
+            .insert(fixture.checkout.clone(), vec![note, short]);
+        cx.notify();
+    });
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        let notes = &fixture.view.read(cx).review.notes[&fixture.checkout];
+        assert!(notes[0].outdated);
+        assert!(!notes[1].outdated);
+        fixture.view.update(cx, |app, cx| {
+            app.edit_review_note("drift", window, cx);
+            let input = app.review.composer.as_ref().unwrap().input.clone();
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+            app.suggest_review_changes(window, cx);
+            assert!(!app.review.composer.as_ref().unwrap().suggestion);
+            assert!(input.read(cx).value().is_empty());
+            input.update(cx, |input, cx| input.set_value("Keep prose", window, cx));
+            app.save_review_note(cx);
+            let note = &app.review.notes[&fixture.checkout][0];
+            assert!(note.outdated);
+            assert_eq!(note.code, "one\nold");
+            assert_eq!(note.content.as_str(), "Keep prose");
+            app.accept_outdated_note(&fixture.checkout, "drift", cx);
+            let note = &app.review.notes[&fixture.checkout][0];
+            assert_eq!(note.code, "one\nnew");
+            assert_eq!(note.code_hash, review_anchor_hash("one\nnew"));
+            assert!(!note.outdated);
+        });
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn resize_keeps_typed_text_even_when_it_matches_an_intermediate_range(
+    cx: &mut TestAppContext,
+) {
+    use crate::review::range::Edge;
+    let fixture = open_lane(cx, "one\ntwo\nthree\n", false).await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.click(("review-new", 1usize), cx);
+        window.render_frame(cx);
+        window.click("review-insert-suggestion", cx);
+        let input = fixture
+            .view
+            .read(cx)
+            .review
+            .composer
+            .as_ref()
+            .unwrap()
+            .input
+            .clone();
+        input.update(cx, |input, cx| input.set_value("one\ntwo", window, cx));
+        window.render_frame(cx);
+        fixture.view.update(cx, |app, cx| {
+            app.step_review_edge(Edge::End, 1, window, cx);
+            app.step_review_edge(Edge::End, 1, window, cx);
+            assert_eq!(
+                app.review.composer.as_ref().unwrap().code,
+                "one\ntwo\nthree"
+            );
+            assert_eq!(input.read(cx).value().as_str(), "one\ntwo");
+            app.step_review_edge(Edge::End, -1, window, cx);
+            app.comment_instead(window, cx);
+            assert_eq!(input.read(cx).value().as_str(), "one\ntwo");
+        });
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn completing_a_missing_anchor_edit_keeps_a_savable_prose_draft(cx: &mut TestAppContext) {
+    let fixture = open_lane(cx, "one\ntwo\n", false).await;
+    let mut note = inspector_note(&fixture.checkout, "missing", false);
+    note.path = "change.txt".into();
+    note.line_start = 99;
+    let excerpt = note.code.clone();
+    let original_id = note.id.clone();
+    fixture.view.update(cx, |app, cx| {
+        app.review
+            .notes
+            .insert(fixture.checkout.clone(), vec![note]);
+        cx.notify();
+    });
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window
+            .try_find(format!("accept-review-{original_id}"))
+            .is_none());
+        fixture.view.update(cx, |app, cx| {
+            assert!(app.review.notes[&fixture.checkout][0].outdated);
+            app.review.include_outdated = true;
+            app.edit_review_note(&original_id, window, cx);
+            let input = app.review.composer.as_ref().unwrap().input.clone();
+            input.update(cx, |input, cx| input.set_value("Later edit", window, cx));
+            app.copy_review(window, cx);
+        });
+    })
+    .unwrap();
+    cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+        !fixture.view.read(cx).review.exporting
+    })
+    .await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("review-draft-hint").label(),
+            Some("Original lines unavailable · Text edits only")
+        );
+        assert_eq!(
+            window.find("review-insert-suggestion").disabled(),
+            Some(true)
+        );
+        let draft = fixture.view.read(cx).review.composer.as_ref().unwrap();
+        assert!(draft.editing_id.is_none());
+        assert!(draft.can_save(fixture.view.read(cx)));
+        assert!(!draft.current(fixture.view.read(cx)));
+        window.click("save-review-note", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    fixture.view.read_with(cx, |app, _| {
+        assert!(app.review.composer.is_none());
+        let saved = &app.review.notes[&fixture.checkout][0];
+        assert_ne!(saved.id, original_id);
+        assert_eq!(saved.content.as_str(), "Later edit");
+        assert_eq!(saved.line_start, 99);
+        assert!(saved.outdated);
+        assert_eq!(saved.code, excerpt);
+        assert_eq!(app.review.notes[&fixture.checkout].len(), 1);
+    });
+    close(&fixture, cx);
+}
+
 /// Suggestion text is the comment's own range, not a clipboard selection.
 /// Saving the comment keeps it pending; only the final export finishes it.
 #[gpui_kit::test]

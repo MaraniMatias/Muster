@@ -118,10 +118,10 @@ pub enum AnchorOutcome {
     Unknown,
 }
 
-/// Detect drift at the first line of a range. Use [`review_note_key`] to compare
-/// the entire captured range.
+/// Detect drift across the whole excerpt, including empty lines. Use
+/// [`review_note_key`] for the identity of the entire saved note.
 pub fn review_anchor_hash(code: &str) -> String {
-    digest_text(code.split('\n').next().unwrap_or_default())
+    digest_text(code)
 }
 
 /// FNV-1a over the whole string, used to detect drift rather than identify notes.
@@ -319,6 +319,11 @@ pub fn anchor_outcome(
     current: Option<&DiffLine>,
     whole_diff_loaded: bool,
 ) -> AnchorOutcome {
+    // A single line cannot establish that an entire multiline range still
+    // matches. The application supplies a complete excerpt to anchor_outcome_hash.
+    if note.line_end.is_some_and(|end| end != note.line_start) && current.is_some() {
+        return AnchorOutcome::Unknown;
+    }
     anchor_outcome_hash(
         note,
         current
@@ -538,16 +543,16 @@ mod tests {
 
     #[test]
     fn anchor_verdict_distinguishes_drift_absence_and_unloaded_lines() {
-        assert_eq!(review_anchor_hash("old\nsecond"), review_anchor_hash("old"));
+        assert_ne!(review_anchor_hash("old\nsecond"), review_anchor_hash("old"));
         let note = ReviewNote {
             id: "n1".into(),
             checkout_id: "checkout:/work".into(),
             path: "a.rs".into(),
             side: ReviewSide::New,
             line_start: 1,
-            line_end: Some(2),
+            line_end: None,
             content: "note".into(),
-            code: "old\nsecond".into(),
+            code: "old".into(),
             code_hash: review_anchor_hash("old"),
             outdated: false,
         };
@@ -614,15 +619,28 @@ mod tests {
         let range = ReviewNote {
             line_end: Some(11),
             code: "let x = 1;\nconsume(x);".into(),
+            code_hash: review_anchor_hash("let x = 1;\nconsume(x);"),
             ..note.clone()
         };
         let edited = ReviewNote {
             code: "let x = 1;\nreturn x;".into(),
             ..range.clone()
         };
-        assert_eq!(
+        assert_ne!(
             review_anchor_hash(&range.code),
             review_anchor_hash(&edited.code)
+        );
+        let line = DiffLine {
+            text: note.code.clone(),
+            mark: '+',
+        };
+        assert_eq!(
+            anchor_outcome(&range, Some(&line), true),
+            AnchorOutcome::Unknown
+        );
+        assert_eq!(
+            anchor_outcome_hash(&range, Some(&review_anchor_hash(&edited.code)), true),
+            AnchorOutcome::Changed
         );
         assert_ne!(review_note_key(&range), review_note_key(&edited));
 

@@ -3367,15 +3367,52 @@ impl TerminalWindow {
             "Remove missing checkout “{}” from the sidebar?",
             checkout.path
         );
+        // Only this explicit confirmation may abandon a draft whose source
+        // no longer exists. Bind consent to the same editor and text.
+        let pending = self
+            .review
+            .draft_in(checkout_id)
+            .map(|draft| (draft.input.entity_id(), draft.input.read(cx).value()));
+        let detail = if pending.is_some() {
+            "Removing this checkout discards its open review draft. Cancel to keep it and restore the worktree. No files or Git metadata will be deleted."
+        } else {
+            "This missing checkout will no longer be offered for restoration. No files will be deleted; Git metadata and the branch are kept."
+        };
         let id = checkout_id.to_owned();
         let view = cx.entity().downgrade();
         crate::confirmation::ask(
-            window, cx, question,
-            "This missing checkout will no longer be offered for restoration. No files will be deleted; Git metadata and the branch are kept.",
-            &[("Cancel", ButtonVariant::Default), ("Remove checkout", ButtonVariant::Default)],
+            window,
+            cx,
+            question,
+            detail,
+            if pending.is_some() {
+                &[
+                    ("Cancel", ButtonVariant::Default),
+                    ("Discard draft and remove", ButtonVariant::Danger),
+                ]
+            } else {
+                &[
+                    ("Cancel", ButtonVariant::Default),
+                    ("Remove checkout", ButtonVariant::Default),
+                ]
+            },
             move |choice, _, cx| {
                 if choice == 1 {
-                    let _ = view.update(cx, |app, cx| app.dismiss_missing_checkout(&id, cx));
+                    let _ = view.update(cx, |app, cx| {
+                        if let Some(draft) = app.review.draft_in(&id)
+                            && pending.as_ref().is_none_or(|(editor, text)| {
+                                draft.input.entity_id() != *editor
+                                    || draft.input.read(cx).value() != *text
+                            })
+                        {
+                            app.push_error(
+                                "The draft changed. Review it before removing this checkout.",
+                                cx,
+                            );
+                            return;
+                        }
+                        app.dismiss_missing_checkout(&id, cx);
+                    });
                 }
             },
         );
@@ -3399,6 +3436,9 @@ impl TerminalWindow {
         } else {
             match self.navigation.dismiss_missing_checkout(checkout_id) {
                 Ok(()) => {
+                    if self.review.draft_in(checkout_id).is_some() {
+                        self.cancel_review_note(cx);
+                    }
                     self.release_checkout(checkout_id, cx);
                     self.membership_revision += 1;
                     self.persist();
@@ -3414,6 +3454,19 @@ impl TerminalWindow {
         cx.notify();
     }
 
+    fn check_worktree_drafts(&self, id: &str) -> Result<(), String> {
+        if self.document_pane.has_drafts_in(id) {
+            return Err("Save or close edited files before removing this worktree.".into());
+        }
+        if let Some(draft) = self.review.draft_in(id) {
+            return Err(format!(
+                "Save or cancel the review draft in {} before removing this worktree.",
+                draft.path
+            ));
+        }
+        Ok(())
+    }
+
     /// Reserve the checkout against new terminals and moves until removal finishes.
     fn reserve_worktree_removal(
         &mut self,
@@ -3423,9 +3476,7 @@ impl TerminalWindow {
     ) -> Option<RemovalCheck> {
         self.refresh_document_draft(cx);
         let result = (|| {
-            if self.document_pane.has_drafts_in(id) {
-                return Err("Save or close edited files before removing this worktree.".into());
-            }
+            self.check_worktree_drafts(id)?;
             if self.interaction.closing || self.interaction.removing_checkouts.contains(id) {
                 return Err("This worktree is already being removed.".into());
             }
@@ -3481,9 +3532,7 @@ impl TerminalWindow {
                     .into(),
             );
         }
-        if self.document_pane.has_drafts_in(&check.checkout.id) {
-            return Err("Save or close edited files before removing this worktree.".into());
-        }
+        self.check_worktree_drafts(&check.checkout.id)?;
         if self.checkout_has_terminal_activity(id) {
             return Err("Close this worktree's terminals and wait for pending shell creation before removing it.".into());
         }
@@ -3883,6 +3932,10 @@ impl TerminalWindow {
                         let Some(repo) = app.navigation.repos.iter().find(|repo| repo.id == id) else {
                             return;
                         };
+                        if let Some(draft) = repo.checkouts.iter().find_map(|checkout| app.review.draft_in(&checkout.id)) {
+                            app.push_error(format!("Save or cancel the review draft in {} before removing the directory.", draft.path),cx);
+                            return;
+                        }
                         if repo.checkouts.iter().any(|checkout| app.document_pane.has_drafts_in(&checkout.id)) {
                             app.push_error("Save or close edited files before removing the directory.",cx);
                             return;

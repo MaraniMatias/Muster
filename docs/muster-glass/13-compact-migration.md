@@ -778,6 +778,16 @@ No manual visual assessment or Linux work in this pass.
 
 macOS arm64, Rust 1.100.1: the combined Release turnover and idle probes finished in 81.53 s, with 35,291,136 bytes peak RSS and 17.72 s CPU reported for the test run including startup and teardown. Six idle terminals had zero pending wakes and unchanged output counters over 10 seconds. This is a finite lifecycle check, not a leak guarantee or a multi-hour desktop measurement. The interactive macOS pass and Linux remain pending.
 
+### MR review corrections
+
+- `8df7562`: a terminal dropped after a file now lands below it. Tests cover the mounted marker and pending shell positions.
+- `5a3fb6b`: mixed URL delimiters no longer drop a matching closer when another kind is unbalanced.
+- Review ranges now compare every captured line. A missing or changed excerpt blocks suggestions, not prose edits. After export an open edit can save a new outdated note without reviving the completed ID.
+- Only automatic suggestion text follows the range. Moving a handle across a range that happens to equal edited text no longer replaces that text.
+- Worktree reservation and final validation protect open and folded drafts. A missing registration asks before dropping its draft. The tests use temporary worktrees and a test clipboard.
+
+Native confirmation and Linux remain pending.
+
 ## Technical debt and order of work
 
 | Priority | Evidence | Next change and regression check |

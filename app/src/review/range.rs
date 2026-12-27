@@ -19,7 +19,7 @@ pub(crate) enum Edge {
     End,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(crate) struct Span {
     pub side: ReviewSide,
     pub start: usize,
@@ -282,8 +282,12 @@ impl Source {
         Ok(rows)
     }
 
-    pub fn has_range(&self, span: Span) -> bool {
-        self.slice(span).is_ok()
+    pub fn matches(&self, span: Span, code: &str) -> bool {
+        self.slice(span).is_ok_and(|rows| {
+            rows.iter()
+                .map(|row| row.text.as_str())
+                .eq(code.split('\n'))
+        })
     }
 
     pub fn code(&self, span: Span) -> Result<String, &'static str> {

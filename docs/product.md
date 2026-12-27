@@ -453,6 +453,11 @@ Three rules the rows depend on, each pinned by a test:
 
 ## The worktree's own removal
 
+An open or folded review draft blocks archive, deletion and removing the
+owning repository from the panel. Finish or cancel it first. A worktree
+already missing from disk requires explicit consent to discard its draft
+when hiding the registration. Cancel preserves the draft.
+
 If a linked worktree disappears outside Muster, the sidebar still shows
 its running sessions and edited files. Selecting an edited row restores
 the in-memory buffer without reading the missing path. It cannot open a
@@ -1014,6 +1019,11 @@ in that block. Old lines still export as negative numbers, for example
   an in-progress gesture. A stale draft keeps its text, but cannot write a
   new range onto a different patch. A saved note whose original lines have
   disappeared still permits text-only edits with its original excerpt.
+  A changed or missing line anywhere in a range makes the note outdated.
+  Accept current lines refreshes the whole excerpt and its hash, and is
+  unavailable if the lines are missing. After Copy or file export, an
+  open prose edit on a missing anchor saves as a new outdated note.
+  Suggest code requires the current source to match the entire excerpt.
 - **A saved note has Edit, Copy and Delete icons on its header row.** Each
   has a tooltip and a screen-reader label. The pencil opens the composer with
   the saved text and range. Copy leaves the note in place and copies its
@@ -1031,8 +1041,9 @@ Saving a comment leaves a pending note in memory. A successful copy or file expo
 **Comment or suggested replacement.** A comment asks for a change in
 prose. Suggest code in an empty comment, or Suggest changes in the header,
 starts a replacement using the anchored lines, not a clipboard selection.
-The code follows a range adjustment only while it still matches the
-captured excerpt. Use comment clears the unchanged seed but keeps edited
+The code follows a range adjustment only until the first manual change.
+Later similarity to the selected lines does not restart automatic updates.
+Use comment clears the untouched seed but keeps edited
 text. Empty or unchanged replacements cannot be saved. Saving adds the
 proposal to the review. It neither edits the file nor sends a message.
 
