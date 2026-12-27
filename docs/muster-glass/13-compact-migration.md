@@ -756,6 +756,14 @@ Interactive macOS review and Linux remain pending. No external URL or system vie
 
 No manual visual assessment or Linux work in this pass.
 
+### Clipboard, display scale and repeated-session follow-up
+
+- `9731563`: terminal paste normalizes into the final write buffer. Tests cover mixed newlines, Unicode and selection across a soft wrap. A mounted diff → editor → clipboard round trip preserves indentation, blank lines and the final selected newline without writing the file.
+- `945ff67`: the interface size now drives the toolkit's rem scale on restart. Headless tests exercise 11, 14 and 20 px UI settings and display scales 1, 1.25, 1.5 and 2. The terminal keeps its grid and the editor its independent font. Physical monitor changes remain unverified.
+- On `945ff67`, the first turnover cycle retained a closed editor through a stale focused-input registration. Closing now clears that registration. The regular suite checks a focused editor with no shell. The serial `soak_session_and_document_turnover` probe opens and closes 100 files and 100 real PTYs in one isolated test window, checking editor, media and shell release every cycle. Both debug and Release passed.
+
+macOS arm64, Rust 1.100.1: the combined Release turnover and idle probes finished in 81.53 s, with 35,291,136 bytes peak RSS and 17.72 s CPU reported for the test run including startup and teardown. Six idle terminals had zero pending wakes and unchanged output counters over 10 seconds. This is a finite lifecycle check, not a leak guarantee or a multi-hour desktop measurement. The interactive macOS pass and Linux remain pending.
+
 ## Technical debt and order of work
 
 | Priority | Evidence | Next change and regression check |

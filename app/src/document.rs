@@ -1544,6 +1544,22 @@ impl TerminalWindow {
         self.continue_document_transition(window, cx);
     }
 
+    fn close_active_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::WindowExt;
+        let focused = self
+            .document_pane
+            .document_view
+            .as_ref()
+            .is_some_and(|view| view.state.read(cx).focus_handle(cx).is_focused(window));
+        if focused {
+            window.blur(cx);
+        }
+        self.clear_document(cx);
+        self.focus_terminal(window, cx);
+        // The removed editor cannot render again to unregister its input.
+        let _ = window.focused_input(cx);
+    }
+
     pub(crate) fn request_file_close(
         &mut self,
         key: (String, String),
@@ -1559,8 +1575,7 @@ impl TerminalWindow {
                     path: Some(key.1.clone()),
                 });
                 if app.document_pane.document_target.as_ref() == Some(&key) {
-                    app.clear_document(cx);
-                    app.focus_terminal(window, cx);
+                    app.close_active_document(window, cx);
                 }
                 cx.notify();
             }),
@@ -1658,8 +1673,7 @@ impl TerminalWindow {
                             for key in targets {
                                 if app.document_pane.document_target.as_ref() == Some(&key) {
                                     app.document_pane.document_view = None;
-                                    app.clear_document(cx);
-                                    app.focus_terminal(window, cx);
+                                    app.close_active_document(window, cx);
                                 }
                                 app.document_pane.drafts.remove(&key);
                             }

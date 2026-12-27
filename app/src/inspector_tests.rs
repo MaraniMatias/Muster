@@ -5641,6 +5641,134 @@ async fn open(cx: &mut TestAppContext, fixture: &GitFixture, path: &str) {
 }
 
 #[gpui_kit::test]
+async fn closing_the_only_focused_editor_releases_its_input(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    std::fs::write(fixture.root.join("focused.txt"), "contents").unwrap();
+    open(cx, &fixture, "focused.txt").await;
+    assert!(draw_until(&fixture, cx, "close-document"));
+    let weak = cx
+        .update_window(fixture.handle, |_, window, cx| {
+            window.render_frame(cx);
+            click_editor(&fixture, window, cx);
+            let editor = &fixture
+                .view
+                .read(cx)
+                .document_pane
+                .document_view
+                .as_ref()
+                .unwrap()
+                .state;
+            assert!(editor.read(cx).focus_handle(cx).is_focused(window));
+            let weak = editor.downgrade();
+            window.click("close-document", cx);
+            weak
+        })
+        .unwrap();
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update_window(fixture.handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    }
+    assert!(weak.upgrade().is_none());
+    close(&fixture, cx);
+}
+
+/// One window and owner for the entire run, so leftover rows, editors and
+/// PTYs cannot be hidden by constructing a new app between iterations.
+#[gpui_kit::test]
+#[ignore = "repeated real PTY and document lifecycle probe; run serially"]
+async fn soak_session_and_document_turnover(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    for round in 0..100 {
+        let name = format!("cycle-{round}.txt");
+        std::fs::write(fixture.root.join(&name), "text 界\n".repeat(256)).unwrap();
+        open(cx, &fixture, &name).await;
+        assert!(draw_until(&fixture, cx, "close-document"));
+        let (editor, media, id) = cx
+            .update_window(fixture.handle, |_, window, cx| {
+                window.render_frame(cx);
+                let doc = fixture
+                    .view
+                    .read(cx)
+                    .document_pane
+                    .document_view
+                    .as_ref()
+                    .unwrap();
+                let editor = doc.state.downgrade();
+                let media = Arc::downgrade(&doc.media);
+                window.click("close-document", cx);
+                window.render_frame(cx);
+                let id = fixture.view.update(cx, |app, cx| {
+                    let mut request = app.prepare_terminal(&fixture.checkout, cx).unwrap();
+                    request.program = Some("/bin/cat".into());
+                    request.args = Some(Vec::new());
+                    let id = request.id.clone();
+                    app.start_terminal(request, window, cx);
+                    id
+                });
+                (editor, media, id)
+            })
+            .unwrap();
+        cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+            fixture
+                .view
+                .read(cx)
+                .terminals_state
+                .terminals
+                .contains_key(&id)
+        })
+        .await;
+        let shell = cx
+            .update_window(fixture.handle, |_, window, cx| {
+                window.render_frame(cx);
+                let shell = &fixture.view.read(cx).terminals_state.terminals[&id].shell;
+                shell.session.send_text("\x04").unwrap();
+                Arc::downgrade(shell)
+            })
+            .unwrap();
+        cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+            let terminal = &fixture.view.read(cx).terminals_state.terminals[&id];
+            matches!(
+                terminal.shell.session.status().shell,
+                ShellState::Exited { .. }
+            )
+        })
+        .await;
+        cx.update_window(fixture.handle, |_, window, cx| {
+            fixture
+                .view
+                .update(cx, |app, cx| app.close_exited_terminals(window, cx));
+        })
+        .unwrap();
+        cx.wait_for(fixture.handle, Duration::from_secs(10), |_, cx| {
+            fixture.view.read(cx).terminals_state.terminals.is_empty()
+        })
+        .await;
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update_window(fixture.handle, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+        cx.update_window(fixture.handle, |_, _, cx| {
+            let app = fixture.view.read(cx);
+            assert!(app.navigation.pending.is_empty());
+            assert!(app.navigation.views.is_empty());
+            assert!(app.navigation.session(&id).is_none());
+            assert!(app.document_pane.drafts.is_empty() && app.document_pane.parked.is_empty());
+            assert!(app.files_panel.file_loading.is_empty());
+            assert!(media.upgrade().is_none(), "media retained at {round}");
+            assert!(shell.upgrade().is_none(), "shell retained at {round}");
+            assert!(editor.upgrade().is_none(), "editor retained at {round}");
+        })
+        .unwrap();
+        if (round + 1) % 25 == 0 {
+            eprintln!("completed {} turnover cycles", round + 1);
+        }
+    }
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
 async fn navigating_keeps_both_editors_and_only_close_asks_for_a_decision(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
     std::fs::write(fixture.root.join("first.txt"), "original").unwrap();
