@@ -491,8 +491,12 @@ fn the_repository_heading_left_aligns_its_name_and_path(cx: &mut TestAppContext)
         let content = window.find(format!("heading-content-{repo}")).bounds();
         let name = window.find(format!("repo-name-{repo}")).bounds();
         let path = window.find(format!("repo-path-{repo}")).bounds();
-        let folder = window.find(format!("repo-glyph-{repo}")).bounds();
-        let disclosure = window.find(format!("repo-disclosure-{repo}")).bounds();
+        let folder = window
+            .find(format!("checkout-glyph-{}", fixture.checkout))
+            .bounds();
+        let disclosure = window
+            .find(format!("fold-checkout-{}", fixture.checkout))
+            .bounds();
         assert!(disclosure.right() <= folder.left() && folder.right() <= content.left());
         assert_eq!(
             window
@@ -1909,45 +1913,28 @@ fn figures_right_of(window: &mut Window, checkout: &str) -> f32 {
 }
 
 #[gpui_kit::test]
-fn the_new_terminal_action_spans_the_panel_and_aligns_with_sessions(cx: &mut TestAppContext) {
+fn plain_directory_has_one_row_with_a_terminal_icon(cx: &mut TestAppContext) {
     let fixture = open(cx);
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
-        let action = window
-            .find(format!("new-terminal-content-{}", fixture.checkout))
-            .bounds();
-        let row = window
-            .find(format!("new-terminal-{}", fixture.checkout))
-            .bounds();
-        // A session row is the panel's own width, indented on the left only,
-        // so it is what says how wide the panel is from here.
-        let terminal = window
-            .find(format!("select-session-{}", fixture.sessions[0]))
-            .bounds();
+        let id = &fixture.checkout;
+        let repo = &fixture.view.read(cx).navigation.repos[0].id;
+        let heading = window.find(format!("heading-{repo}")).bounds();
+        let action = window.find(format!("new-terminal-{id}")).bounds();
+        let name = window.find(format!("repo-name-{repo}")).bounds();
+        assert!(window.try_find(format!("checkout-name-{id}")).is_none());
+        assert!(heading.contains(&name.center()));
+        assert!(heading.contains(&action.center()));
+        assert_eq!(action.size.width, px(20.));
+        assert!(window
+            .try_find(format!("new-terminal-label-{id}"))
+            .is_none());
         assert!(
-            (row.right().as_f32() - terminal.right().as_f32()).abs() <= 1.,
-            "the row is {}px narrower than the panel's rows",
-            terminal.right().as_f32() - row.right().as_f32()
-        );
-        let label = window
-            .find(format!("new-terminal-label-{}", fixture.checkout))
-            .bounds();
-        let session = window
-            .find(format!("session-name-{}", fixture.sessions[0]))
-            .bounds();
-        let branch = window
-            .find(format!("checkout-name-{}", fixture.checkout))
-            .bounds();
-        assert!(
-            (label.left() - session.left()).as_f32().abs() <= 1.,
-            "{label:?} vs {session:?}"
-        );
-        assert!(session.left() >= branch.left() + px(12.));
-        assert_eq!(row.size.height, px(26.));
-        let offset = action.center().x.as_f32() - row.center().x.as_f32();
-        assert!(
-            offset.abs() <= 1.,
-            "New terminal content sits {offset}px off the row's middle"
+            window
+                .find(format!("session-name-{}", fixture.sessions[0]))
+                .bounds()
+                .left()
+                > name.left()
         );
     })
     .unwrap();
@@ -3349,8 +3336,10 @@ async fn a_new_terminal_takes_the_preview_and_a_later_preview_keeps_the_keyboard
         fixture.view.update(cx, |app, cx| {
             app.document_pane.open_document =
                 Some((fixture.checkout.clone(), preview("first.txt")));
-            app.request_terminal(&fixture.checkout, window, cx);
+            cx.notify();
         });
+        window.render_frame(cx);
+        window.click(format!("new-terminal-{}", fixture.checkout), cx);
     })
     .unwrap();
     fixture.view.read_with(cx, |app, _| {
@@ -3649,10 +3638,13 @@ fn sidebar_drag_appends_the_only_session_past_a_pending_launch(cx: &mut TestAppC
         let first = format!("select-session-{}", fixture.sessions[0]);
         let append = format!("new-terminal-{}", fixture.checkout);
         let from = window.find(first).bounds().center();
-        let to = window.find(append.clone()).bounds().center();
+        let to = window.find(append).bounds().center();
         pointer_down(window, from, cx);
         pointer_move(window, to, Some(MouseButton::Left), cx);
-        assert!(to.y < window.find(append).bounds().top());
+        let marker = window
+            .find(format!("drop-slot-{}-0", fixture.checkout))
+            .bounds();
+        assert!(marker.top() > to.y);
         pointer_up(window, to, cx);
         assert!(fixture
             .view
@@ -3682,11 +3674,14 @@ fn sidebar_drag_lands_after_the_preview_at_the_append_marker(cx: &mut TestAppCon
         let second = format!("select-session-{}", fixture.sessions[1]);
         let append = format!("new-terminal-{}", fixture.checkout);
         let from = window.find(first.clone()).bounds().center();
-        let to = window.find(append.clone()).bounds().center();
+        let to = window.find(append).bounds().center();
         pointer_down(window, from, cx);
         pointer_move(window, to, Some(MouseButton::Left), cx);
-        assert!(window.find("select-view-code.rs").bounds().bottom() <= to.y);
-        assert!(to.y < window.find(append).bounds().top());
+        let marker = window
+            .find(format!("drop-slot-{}-1", fixture.checkout))
+            .bounds();
+        assert!(marker.top() > to.y);
+        assert!(window.find("select-view-code.rs").bounds().bottom() <= marker.top());
         pointer_up(window, to, cx);
         let file = window.find("select-view-code.rs").bounds();
         assert!(window.find(second).bounds().bottom() <= file.top());
@@ -3839,7 +3834,7 @@ fn sidebar_drag_autoscrolls_near_the_scroll_viewport_edge(cx: &mut TestAppContex
     let directory = tempfile::tempdir().unwrap();
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
-            for index in 0..16 {
+            for index in 0..36 {
                 let path = directory.path().join(format!("root-{index}"));
                 std::fs::create_dir(&path).unwrap();
                 let repo = Repo::plain(&path, format!("extra-{index}")).unwrap();

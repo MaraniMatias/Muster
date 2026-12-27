@@ -28,19 +28,15 @@ fn clock(cx: &TestAppContext, by: Duration) {
 #[gpui_kit::test]
 fn every_trigger_waits_its_own_time(cx: &mut TestAppContext) {
     let fixture = open(cx);
-    let repo = fixture
-        .view
-        .read_with(cx, |app, _| app.navigation.repos[0].id.clone());
     let checkout = fixture.checkout.clone();
 
-    // Two triggers in one window, both naming what they are: the worktree row
-    // and the repository heading above it.
-    let (row, heading) = cx
+    // The directory and its terminal button are separate tooltip triggers.
+    let (row, add) = cx
         .update_window(fixture.handle, |_, window, cx| {
             window.render_frame(cx);
             (
                 window.find(format!("select-checkout-{checkout}")).bounds(),
-                window.find(format!("fold-repo-{repo}")).bounds(),
+                window.find(format!("new-terminal-{checkout}")).bounds(),
             )
         })
         .unwrap();
@@ -50,11 +46,11 @@ fn every_trigger_waits_its_own_time(cx: &mut TestAppContext) {
             window.try_find("tooltip").is_none(),
             "a tooltip before the pointer had arrived"
         );
-        pointer_move(window, heading.center(), None, cx);
+        pointer_move(window, add.center(), None, cx);
         window.render_frame(cx);
         assert!(
             window.try_find("tooltip").is_none(),
-            "the row answered a pointer that had not rested on it"
+            "the button answered a pointer that had not rested on it"
         );
     })
     .unwrap();
@@ -148,7 +144,7 @@ fn a_disabled_row_still_names_itself(cx: &mut TestAppContext) {
             break;
         }
     }
-    assert!(drawn, "the missing worktree is on screen");
+    assert!(drawn, "the missing directory is on screen");
 
     cx.update_window(fixture.handle, |_, window, cx| {
         // The row is the missing-checkout one, which is the disabled branch:
@@ -156,8 +152,8 @@ fn a_disabled_row_still_names_itself(cx: &mut TestAppContext) {
         let row = window.find(format!("select-checkout-{checkout}"));
         assert!(
             row.label()
-                .is_some_and(|label| label.starts_with("Unavailable worktree")),
-            "the fixture's own worktree is not the one that is missing"
+                .is_some_and(|label| label.starts_with("Unavailable directory")),
+            "the fixture's own directory is not the one that is missing"
         );
         let row = row.bounds();
         pointer_move(window, row.center(), None, cx);

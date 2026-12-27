@@ -73,7 +73,7 @@ const SELECTION_COLOR: (u8, u8, u8, u8) = (0x74, 0xad, 0xe8, 0x3d);
 
 /// The grid overlays its thumb at the same inset and minimum size as the
 /// toolkit scrollbar, rather than reserving a text column for it.
-const SCROLLBAR_WIDTH: Pixels = px(6.);
+const SCROLLBAR_WIDTH: Pixels = crate::theme::SCROLLBAR_WIDTH;
 const SCROLLBAR_INSET: Pixels = px(4.);
 const MIN_SCROLLBAR_THUMB: f32 = 48.;
 const SELECTION_SCROLL_INTERVAL: Duration = Duration::from_millis(40);

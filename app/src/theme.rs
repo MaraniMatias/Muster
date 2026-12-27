@@ -512,6 +512,7 @@ pub(crate) fn apply_overlay_material(material: crate::material::Material, cx: &m
         theme.popover = surface;
         theme.overlay = scrim;
     });
+    style_scrollbar_thumbs(cx);
 }
 
 /// Install just the visual theme, without loading a user profile or registering grammars.
@@ -638,8 +639,8 @@ fn install_scaled_palette(cx: &mut App, editor_font_size: f32, ui_font_size: f32
         theme.drag_border = accent;
         theme.drop_target = selected;
         theme.scrollbar = transparent;
-        theme.scrollbar_thumb = rgba(0xc8ccd44c).into();
-        theme.scrollbar_thumb_hover = theme.scrollbar_thumb;
+        theme.scrollbar_thumb = rgba(0xc8ccd421).into();
+        theme.scrollbar_thumb_hover = rgba(0xc8ccd44c).into();
         theme.overlay = base.alpha(0.8);
         theme.link = accent;
         theme.link_hover = accent;
@@ -683,6 +684,21 @@ fn install_scaled_palette(cx: &mut App, editor_font_size: f32, ui_font_size: f32
         theme.focus_ring = false;
         theme.highlight_theme = Arc::new(content_highlight_theme(theme));
     });
+    style_scrollbar_thumbs(cx);
+}
+
+pub(crate) const SCROLLBAR_WIDTH: gpui_kit::Pixels = px(2.);
+
+/// Theme updates replace Base's projection. Narrow only the paint, not the drag track.
+fn style_scrollbar_thumbs(cx: &mut App) {
+    let scrollbar = &mut gpui_kit::base::Theme::global_mut(cx).scrollbar;
+    let styles = scrollbar
+        .styles()
+        .clone()
+        .thumb(|style| style.width(SCROLLBAR_WIDTH))
+        .thumb_hover(|style| style.width(px(4.)))
+        .thumb_active(|style| style.width(px(4.)));
+    *scrollbar = scrollbar.clone().with_styles(styles);
 }
 
 /// Every capture name a grammar this app compiles in can emit, and the Legacy

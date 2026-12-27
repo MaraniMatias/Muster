@@ -273,22 +273,24 @@ test('a release carries a build for every supported target', () => {
 });
 
 function smoke(dir, app, window, deadline = false) {
-  const executable = (name, body) => {
-    const file = path.join(dir, name);
-    writeFileSync(file, `#!/bin/bash\n${body}\n`, { mode: 0o755 });
-    return file;
-  };
-  const appPath = executable('app', app);
-  executable('setsid', 'exec "$@"');
-  executable('timeout', 'shift; exec "$@"');
-  executable('sleep', '/bin/sleep 0.03');
-  executable('xwininfo', window);
+  // Load the doubles once instead of launching fresh Bash scripts for every poll.
+  // The app still runs in the background and the outer deadline stays real.
+  const helpers = path.join(dir, 'helpers.bash');
+  writeFileSync(helpers, `
+    fake_app() { ${app}; }
+    setsid() { "$@"; }
+    timeout() { shift; "$@"; }
+    sleep() { /bin/sleep 0.03; }
+    xwininfo() { ${window}; }
+  `);
   const command = deadline ? '/usr/bin/timeout' : 'bash';
-  const args = [path.join(root, 'scripts/linux-window-smoke.sh'), path.join(dir, 'log'), appPath];
+  const args = [path.join(root, 'scripts/linux-window-smoke.sh'), path.join(dir, 'log'), 'fake_app'];
   if (deadline) args.unshift('--kill-after=1s', '0.2s', 'bash');
-  return spawnSync(command, args, {
-    env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, encoding: 'utf8', timeout: 5000,
+  const result = spawnSync(command, args, {
+    env: { ...process.env, BASH_ENV: helpers }, encoding: 'utf8', timeout: 5000,
   });
+  assert.ifError(result.error);
+  return result;
 }
 
 test('startup smoke rejects a clean exit before any window', () => temporary(dir => {

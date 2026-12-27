@@ -80,6 +80,7 @@ pub(crate) const HEADING_PATH_SIZE: f32 = 11.;
 const ROW_GAP: f32 = 6.;
 const DISCLOSURE: f32 = 14.;
 const BRANCH_STEP: f32 = 14.;
+const NEW_TERMINAL_SLOT: f32 = 24.;
 const SESSION_INSET: f32 = 11.;
 const GUIDE_LEFT: f32 = INSET + BRANCH_STEP + DISCLOSURE + ROW_GAP + ICON / 2.;
 const CHILD_ICON: f32 = GUIDE_LEFT + 1. + SESSION_INSET;
@@ -700,6 +701,7 @@ pub(crate) fn sidebar_drop_marker(
         .id(SharedString::from(format!(
             "drop-slot-{checkout_id}-{index}"
         )))
+        .test_support()
         .relative()
         .flex()
         .items_center()
@@ -1039,16 +1041,18 @@ impl TerminalWindow {
                     .is_some_and(|items| items.iter().any(|item| item.shown_by(self))),
         };
         for (repo_index, repo) in self.navigation.repos.iter().enumerate() {
-            rows.push(self.repo_heading_row(
-                window,
-                cx,
-                (repo, repo_index),
-                drag_rows.clone(),
-                layout,
-                state,
-            ));
-            if self.navigation.folded_repos.contains(&repo.id) {
-                continue;
+            if repo.kind == RepoKind::Git {
+                rows.push(self.repo_heading_row(
+                    window,
+                    cx,
+                    (repo, repo_index, None),
+                    drag_rows.clone(),
+                    layout,
+                    state,
+                ));
+                if self.navigation.folded_repos.contains(&repo.id) {
+                    continue;
+                }
             }
             for checkout in &repo.checkouts {
                 if self.navigation.archived.contains(&checkout.id) {
@@ -1056,15 +1060,26 @@ impl TerminalWindow {
                 }
                 let id = checkout.id.clone();
                 let title = checkout_title(repo, checkout);
-                let folded = self.navigation.folded_checkouts.contains(&id);
-                let row = self.workdir_row(
-                    window,
-                    cx,
-                    repo,
-                    (checkout, &title),
-                    drag_rows.clone(),
-                    state,
-                );
+                let folded = self.workdir_folded(repo, checkout);
+                let row = if repo.kind == RepoKind::Plain {
+                    self.repo_heading_row(
+                        window,
+                        cx,
+                        (repo, repo_index, Some(checkout)),
+                        drag_rows.clone(),
+                        layout,
+                        state,
+                    )
+                } else {
+                    self.workdir_row(
+                        window,
+                        cx,
+                        repo,
+                        (checkout, &title, None),
+                        drag_rows.clone(),
+                        state,
+                    )
+                };
                 let marker = drag.and_then(|drag| {
                     drag.terminal_marker(&self.navigation, checkout, drag.target.as_ref()?)
                 });
@@ -1167,7 +1182,6 @@ impl TerminalWindow {
                         &checkout.id,
                         row,
                         checkout_children,
-                        None,
                     ));
                     continue;
                 }
@@ -1179,15 +1193,12 @@ impl TerminalWindow {
                 for item in items {
                     checkout_children.push(self.item_row(window, cx, item, &title));
                 }
-                // The full row is clickable; the plus sits on the session glyph axis.
-                let new_terminal_row =
-                    Self::new_terminal_row(cx, checkout, &title, drag_rows.clone(), state);
+
                 rows.push(Self::workdir_group(
                     cx,
                     &checkout.id,
                     row,
                     checkout_children,
-                    Some(new_terminal_row),
                 ));
             }
         }
@@ -1288,7 +1299,7 @@ impl TerminalWindow {
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        repo: (&Repo, usize),
+        repo: (&Repo, usize, Option<&Checkout>),
         drag_rows: Rc<RefCell<Vec<SidebarRowBounds>>>,
         layout: (f32, Option<usize>),
         state: SidebarRowState,
@@ -1301,7 +1312,7 @@ impl TerminalWindow {
             dragging_workdir,
             ..
         } = state;
-        let (repo, repo_index) = repo;
+        let (repo, repo_index, plain_checkout) = repo;
         let id = repo.id.clone();
         let folded = self.navigation.folded_repos.contains(&id);
         let toggle_id = id.clone();
@@ -1323,6 +1334,7 @@ impl TerminalWindow {
         });
         let heading = div()
             .id(SharedString::from(format!("heading-{id}")))
+            .test_support()
             .group(SharedString::from(format!("repo-heading-{id}")))
             .relative()
             .flex()
@@ -1337,6 +1349,9 @@ impl TerminalWindow {
                 header.border_t_1().border_color(roles.border)
             })
             .pb(px(6.))
+            .when(plain_checkout.is_some(), |heading| {
+                heading.pl_0().pb_0().items_center()
+            })
             // The workdir that is being carried is still on the panel, and
             // it is dimmed while it is held.
             .when(carried, |heading| heading.opacity(0.42))
@@ -1358,189 +1373,217 @@ impl TerminalWindow {
                     SidebarDropRegion::Workdir { index: repo_index },
                     drag_rows.clone(),
                 ))
-            })
+            });
+        let content = div()
+            .id(SharedString::from(format!("heading-content-{id}")))
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .justify_start()
+            // Bottom, not baseline: the flex engine is handed no
+            // baseline to align, so `items_baseline` degrades to the
+            // top, and a 13px name and an 11px path each sit half
+            // their own leading below the line they share. The two
+            // boxes are aligned at the foot here, and the path's own
+            // margin is what puts its baseline on the name's.
+            .items_end()
+            .gap(px(8.))
             .child(
-                Button::new(SharedString::from(format!("fold-repo-{id}")))
-                    .text()
-                    // The toolkit's text variant asks for a pointing hand,
-                    // which is for links. This is a command.
-                    .cursor_default()
-                    .absolute()
-                    .left_0()
-                    .right(px(if has_menu { 36. } else { 8. }))
-                    .top_0()
-                    .bottom_0()
-                    .p_0()
-                    .when(dragging, |button| {
-                        button.cursor(gpui_kit::CursorStyle::ClosedHand)
-                    })
-                    .aria_expanded(!folded)
-                    .resting_tooltip(repo.root.clone())
-                    .accessibility_label(format!(
-                        "{} repository {} — {}",
-                        if folded { "Expand" } else { "Collapse" },
-                        repo.name,
-                        repo.root
-                    ))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener({
-                            let drag_id = drag_id.clone();
-                            move |app, event: &MouseDownEvent, _, cx| {
-                                app.begin_workdir_drag(&drag_id, event.position, cx);
-                            }
-                        }),
-                    )
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        // A row that was picked up and put down is not a
-                        // row that was folded.
-                        if app.interaction.suppress_sidebar_click {
-                            app.interaction.suppress_sidebar_click = false;
-                            return;
-                        }
-                        toggle(&mut app.navigation.folded_repos, &toggle_id);
-                        cx.notify();
-                    })),
+                div()
+                    .id(SharedString::from(format!("repo-name-{id}")))
+                    .test_support()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    // One line, always: a name that does not fit is
+                    // cut with an ellipsis, never wrapped onto a
+                    // second line that spills out of the row.
+                    .whitespace_nowrap()
+                    .text_size(px(HEADING_NAME_SIZE))
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .child(repo.name.clone()),
             )
             .child(
                 div()
-                    .id(format!("repo-disclosure-{id}"))
+                    .id(SharedString::from(format!("repo-path-{id}")))
                     .test_support()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .h(px(20.))
-                    .text_color(roles.text_muted)
-                    .child(
-                        Icon::new(if folded {
-                            IconName::ChevronRight
-                        } else {
-                            IconName::ChevronDown
-                        })
-                        .size(px(DISCLOSURE)),
-                    ),
-            )
-            .child(
-                div()
-                    .id(format!("repo-glyph-{id}"))
-                    .test_support()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .h(px(20.))
-                    .text_color(if folded { roles.text_muted } else { roles.text })
-                    .child(Icon::new(IconName::Folder).size(px(ICON))),
-            )
-            .child(
-                div()
-                    .id(SharedString::from(format!("heading-content-{id}")))
-                    .test_support()
+                    // Give the name its natural width before allocating the path.
                     .flex_1()
                     .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_size(px(HEADING_PATH_SIZE))
+                    .text_color(roles.text_muted)
+                    // Onto the name's baseline, which the foot of
+                    // this box is not: the path is smaller, and a
+                    // smaller text's baseline is nearer its own
+                    // foot. See `path_lift`.
+                    .mb(px(path_lift))
+                    .child(sidebar_repo_path(
+                        window,
+                        &repo.root,
+                        &repo.name,
+                        self.navigation.sidebar_width
+                            - if plain_checkout.is_some() {
+                                NEW_TERMINAL_SLOT
+                            } else {
+                                0.
+                            },
+                        has_menu,
+                    )),
+            );
+        let heading = if let Some(checkout) = plain_checkout {
+            let row = self.workdir_row(
+                window,
+                cx,
+                repo,
+                (checkout, &repo.name, Some(content.into_any_element())),
+                drag_rows,
+                state,
+            );
+            heading.child(
+                div()
+                    .id(format!("fold-repo-{id}"))
+                    .test_support()
+                    .h(px(HEADER_HEIGHT))
                     .flex()
-                    .justify_start()
-                    // Bottom, not baseline: the flex engine is handed no
-                    // baseline to align, so `items_baseline` degrades to the
-                    // top, and a 13px name and an 11px path each sit half
-                    // their own leading below the line they share. The two
-                    // boxes are aligned at the foot here, and the path's own
-                    // margin is what puts its baseline on the name's.
-                    .items_end()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("repo-name-{id}")))
-                            .test_support()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            // One line, always: a name that does not fit is
-                            // cut with an ellipsis, never wrapped onto a
-                            // second line that spills out of the row.
-                            .whitespace_nowrap()
-                            .text_size(px(HEADING_NAME_SIZE))
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child(repo.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("repo-path-{id}")))
-                            .test_support()
-                            // Give the name its natural width before allocating the path.
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_size(px(HEADING_PATH_SIZE))
-                            .text_color(roles.text_muted)
-                            // Onto the name's baseline, which the foot of
-                            // this box is not: the path is smaller, and a
-                            // smaller text's baseline is nearer its own
-                            // foot. See `path_lift`.
-                            .mb(px(path_lift))
-                            .child(sidebar_repo_path(
-                                window,
-                                &repo.root,
-                                &repo.name,
-                                self.navigation.sidebar_width,
-                                has_menu,
-                            )),
-                    ),
+                    .flex_col()
+                    .justify_center()
+                    .flex_1()
+                    .min_w_0()
+                    .child(row),
             )
-            .when(has_menu, |heading| {
-                let menu_id = id.clone();
-                let menu_view = weak.clone();
-                heading.child(
-                    div()
+        } else {
+            heading
+                .child(
+                    Button::new(SharedString::from(format!("fold-repo-{id}")))
+                        .text()
+                        // The toolkit's text variant asks for a pointing hand,
+                        // which is for links. This is a command.
+                        .cursor_default()
                         .absolute()
-                        .right(px(8.))
-                        .top(px((HEADER_HEIGHT - 20.) / 2.))
-                        .w(px(20.))
-                        .h(px(20.))
-                        // The trigger stays lit while its menu is open, on the
-                        // surface the button paints rather than on the
-                        // button: a hover refines after the rest style and
-                        // would paint the trigger's own transparent hover
-                        // back over it.
-                        .when(
-                            self.interaction.open_repo_menu.as_deref() == Some(&id),
-                            |trigger| trigger.bg(roles.hover),
+                        .left_0()
+                        .right(px(if has_menu { 36. } else { 8. }))
+                        .top_0()
+                        .bottom_0()
+                        .p_0()
+                        .when(dragging, |button| {
+                            button.cursor(gpui_kit::CursorStyle::ClosedHand)
+                        })
+                        .aria_expanded(!folded)
+                        .resting_tooltip(repo.root.clone())
+                        .accessibility_label(format!(
+                            "{} repository {} — {}",
+                            if folded { "Expand" } else { "Collapse" },
+                            repo.name,
+                            repo.root
+                        ))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener({
+                                let drag_id = drag_id.clone();
+                                move |app, event: &MouseDownEvent, _, cx| {
+                                    app.begin_workdir_drag(&drag_id, event.position, cx);
+                                }
+                            }),
                         )
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            // A row that was picked up and put down is not a
+                            // row that was folded.
+                            if app.interaction.suppress_sidebar_click {
+                                app.interaction.suppress_sidebar_click = false;
+                                return;
+                            }
+                            toggle(&mut app.navigation.folded_repos, &toggle_id);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .id(format!("repo-disclosure-{id}"))
+                        .test_support()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .h(px(20.))
+                        .text_color(roles.text_muted)
                         .child(
-                            Button::new(SharedString::from(format!("actions-{id}")))
-                                .text()
-                                .cursor_default()
-                                .text_color(roles.text_muted)
-                                .group_hover(
-                                    SharedString::from(format!("repo-heading-{id}")),
-                                    |style| style.text_color(roles.text),
-                                )
-                                .focus(|style| style.text_color(roles.text))
-                                .h(px(20.))
-                                .w(px(20.))
-                                .p_0()
-                                .when(dragging, |button| {
-                                    button.cursor(gpui_kit::CursorStyle::ClosedHand)
-                                })
-                                .icon(Icon::new(IconName::Ellipsis).size(px(14.)))
-                                .accessibility_label(format!("Actions for {}", repo.name))
-                                .dropdown_menu(Self::repo_menu(id.clone(), weak.clone()))
-                                .on_open_change(move |open, _, cx| {
-                                    let _ = menu_view.update(cx, |app, cx| {
-                                        if *open {
-                                            app.interaction.open_repo_menu = Some(menu_id.clone());
-                                        } else if app.interaction.open_repo_menu.as_deref()
-                                            == Some(&menu_id)
-                                        {
-                                            app.interaction.open_repo_menu = None;
-                                        }
-                                        cx.notify();
-                                    });
-                                }),
+                            Icon::new(if folded {
+                                IconName::ChevronRight
+                            } else {
+                                IconName::ChevronDown
+                            })
+                            .size(px(DISCLOSURE)),
                         ),
                 )
-            });
+                .child(
+                    div()
+                        .id(format!("repo-glyph-{id}"))
+                        .test_support()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .h(px(20.))
+                        .text_color(if folded { roles.text_muted } else { roles.text })
+                        .child(Icon::new(IconName::Folder).size(px(ICON))),
+                )
+                .child(content)
+        };
+        let heading = heading.when(has_menu, |heading| {
+            let menu_id = id.clone();
+            let menu_view = weak.clone();
+            heading.child(
+                div()
+                    .absolute()
+                    .right(px(8.))
+                    .top(px((HEADER_HEIGHT - 20.) / 2.))
+                    .w(px(20.))
+                    .h(px(20.))
+                    // The trigger stays lit while its menu is open, on the
+                    // surface the button paints rather than on the
+                    // button: a hover refines after the rest style and
+                    // would paint the trigger's own transparent hover
+                    // back over it.
+                    .when(
+                        self.interaction.open_repo_menu.as_deref() == Some(&id),
+                        |trigger| trigger.bg(roles.hover),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("actions-{id}")))
+                            .text()
+                            .cursor_default()
+                            .text_color(roles.text_muted)
+                            .group_hover(
+                                SharedString::from(format!("repo-heading-{id}")),
+                                |style| style.text_color(roles.text),
+                            )
+                            .focus(|style| style.text_color(roles.text))
+                            .h(px(20.))
+                            .w(px(20.))
+                            .p_0()
+                            .when(dragging, |button| {
+                                button.cursor(gpui_kit::CursorStyle::ClosedHand)
+                            })
+                            .icon(Icon::new(IconName::Ellipsis).size(px(14.)))
+                            .accessibility_label(format!("Actions for {}", repo.name))
+                            .dropdown_menu(Self::repo_menu(id.clone(), weak.clone()))
+                            .on_open_change(move |open, _, cx| {
+                                let _ = menu_view.update(cx, |app, cx| {
+                                    if *open {
+                                        app.interaction.open_repo_menu = Some(menu_id.clone());
+                                    } else if app.interaction.open_repo_menu.as_deref()
+                                        == Some(&menu_id)
+                                    {
+                                        app.interaction.open_repo_menu = None;
+                                    }
+                                    cx.notify();
+                                });
+                            }),
+                    ),
+            )
+        });
         if has_menu {
             heading
                 .context_menu(Self::repo_menu(id, weak.clone()))
@@ -1652,12 +1695,17 @@ impl TerminalWindow {
             )
     }
 
+    fn workdir_folded(&self, repo: &Repo, checkout: &Checkout) -> bool {
+        self.navigation.folded_checkouts.contains(&checkout.id)
+            || (repo.kind == RepoKind::Plain && self.navigation.folded_repos.contains(&repo.id))
+    }
+
     fn workdir_row(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
         repo: &Repo,
-        checkout: (&Checkout, &str),
+        checkout: (&Checkout, &str, Option<AnyElement>),
         drag_rows: Rc<RefCell<Vec<SidebarRowBounds>>>,
         state: SidebarRowState,
     ) -> AnyElement {
@@ -1668,8 +1716,17 @@ impl TerminalWindow {
             pane_selected,
             ..
         } = state;
-        let (checkout, title) = checkout;
-        let folded = self.navigation.folded_checkouts.contains(&checkout.id);
+        let (checkout, title, heading_content) = checkout;
+        let plain = repo.kind == RepoKind::Plain;
+        let folded = self.workdir_folded(repo, checkout);
+        let kind = if plain { "directory" } else { "worktree" };
+        let indent = INSET + if plain { 0. } else { BRANCH_STEP };
+        let actions = INSET
+            + if checkout.is_missing {
+                0.
+            } else {
+                NEW_TERMINAL_SLOT
+            };
         let id = checkout.id.clone();
         let fold_id = id.clone();
         let select_id = id.clone();
@@ -1687,8 +1744,8 @@ impl TerminalWindow {
             };
             sidebar_text_width(window, &text, 11.).as_f32()
         });
-        let available = self.navigation.sidebar_width
-            - (2. * INSET + BRANCH_STEP + DISCLOSURE + ICON + 3. * ROW_GAP);
+        let available =
+            self.navigation.sidebar_width - (actions + indent + DISCLOSURE + ICON + 3. * ROW_GAP);
         let files = self
             .files_panel
             .git_status
@@ -1768,8 +1825,8 @@ impl TerminalWindow {
             .rounded(px(CONTROL_RADIUS))
             .h(px(ROW_HEIGHT))
             .gap(px(ROW_GAP))
-            .pl(px(INSET + BRANCH_STEP))
-            .pr(px(INSET))
+            .pl(px(indent))
+            .pr(px(actions))
             .when(
                 !dragging && checkout.is_missing,
                 |row| row.cursor(gpui_kit::CursorStyle::OperationNotAllowed),
@@ -1808,10 +1865,17 @@ impl TerminalWindow {
                         "{} {title}",
                         if folded { "Expand" } else { "Collapse" }
                     ))
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        cx.stop_propagation();
-                        toggle(&mut app.navigation.folded_checkouts, &fold_id);
-                        cx.notify();
+                    .on_click(cx.listener({
+                        let repo_id = repo.id.clone();
+                        move |app, _, _, cx| {
+                            cx.stop_propagation();
+                            if plain && app.navigation.folded_repos.remove(&repo_id) {
+                                app.navigation.folded_checkouts.remove(&fold_id);
+                            } else {
+                                toggle(&mut app.navigation.folded_checkouts, &fold_id);
+                            }
+                            cx.notify();
+                        }
                     })),
             )
             .child(
@@ -1819,18 +1883,24 @@ impl TerminalWindow {
                     .text()
                     .cursor_default()
                     .absolute()
-                    .left(px(INSET + BRANCH_STEP + DISCLOSURE + ROW_GAP))
+                    .left(px(indent + DISCLOSURE + ROW_GAP))
                     .top(px(0.))
                     .bottom(px(0.))
-                    .right(px(8.))
+                    .right(px(actions))
+                    .when(plain, |button| {
+                        let repo_id = repo.id.clone();
+                        button.on_mouse_down(MouseButton::Left, cx.listener(move |app, event: &MouseDownEvent, _, cx| {
+                            app.begin_workdir_drag(&repo_id, event.position, cx);
+                        }))
+                    })
                     .p_0()
                     .aria_selected(selected)
                     .accessibility_label(if checkout.is_missing {
-                        format!("Unavailable worktree {title}")
+                        format!("Unavailable {kind} {title}")
                     } else if let Some(label) = &summary {
-                        format!("Select worktree {title}, Pi: {label}")
+                        format!("Select {kind} {title}, Pi: {label}")
                     } else {
-                        format!("Select worktree {title}")
+                        format!("Select {kind} {title}")
                     })
                     .resting_tooltip(match &summary {
                         Some(label) => format!("{title} — {} · Pi: {label}", checkout.path),
@@ -1843,18 +1913,28 @@ impl TerminalWindow {
                         let click_id = select_id.clone();
                         move |app, _, window, cx| {
                             cx.stop_propagation();
-                            app.select_checkout_row(&click_id, window, cx);
+                            if !std::mem::take(&mut app.interaction.suppress_sidebar_click) {
+                                app.select_checkout_row(&click_id, window, cx);
+                            }
                         }
                     })),
             )
-            .child(Icon::new(icon).size(px(ICON)).text_color(if checkout.is_missing {
-                roles.text_disabled
-            } else if active {
-                roles.text
-            } else {
-                roles.text_muted
-            }))
             .child(
+                div()
+                    .id(format!("checkout-glyph-{id}"))
+                    .test_support()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(Icon::new(icon).size(px(ICON)).text_color(if checkout.is_missing {
+                        roles.text_disabled
+                    } else if active {
+                        roles.text
+                    } else {
+                        roles.text_muted
+                    })),
+            )
+            .child(heading_content.unwrap_or_else(|| {
                 div()
                     .id(SharedString::from(format!("checkout-name-{id}")))
                     .test_support()
@@ -1873,8 +1953,8 @@ impl TerminalWindow {
                     .when(checkout.is_missing, |label| {
                         label.text_color(roles.text_disabled)
                     })
-                    .child(name),
-            )
+                    .child(name).into_any_element()
+            }))
             .when_some(badge, |row, (compact, label, _)| {
                 let reserve_close = has_close && line_slot.is_none();
                 row.child(
@@ -1943,7 +2023,7 @@ impl TerminalWindow {
                             .ghost()
                             .when(dragging, |button| button.cursor(gpui_kit::CursorStyle::ClosedHand))
                             .absolute()
-                            .right(px(8.))
+                            .right(px(actions))
                             .top(px(3.))
                             .h(px(20.))
                             .w(px(20.))
@@ -1968,6 +2048,27 @@ impl TerminalWindow {
                     )
                 },
             );
+        if !checkout.is_missing {
+            let create_id = id.clone();
+            row = row.child(
+                Button::new(SharedString::from(format!("new-terminal-{id}")))
+                    .ghost()
+                    .absolute()
+                    .right(px(8.))
+                    .top(px(3.))
+                    .w(px(20.))
+                    .h(px(20.))
+                    .p_0()
+                    .icon(Icon::new(IconName::Plus).size(px(14.)))
+                    .text_color(sidebar_faint_ink(cx))
+                    .accessibility_label(format!("New terminal for {title}"))
+                    .resting_tooltip("New terminal")
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        cx.stop_propagation();
+                        app.request_terminal(&create_id, window, cx)
+                    })),
+            );
+        }
         row = row.when(
             self.interaction.sidebar_drag.as_ref().is_some_and(|drag| {
                 drag.started
@@ -2005,7 +2106,6 @@ impl TerminalWindow {
         checkout_id: &str,
         checkout_row: AnyElement,
         children: Vec<AnyElement>,
-        new_terminal_row: Option<AnyElement>,
     ) -> AnyElement {
         let roles = Roles::of(cx);
         let group = SharedString::from(format!("checkout-children-{checkout_id}"));
@@ -2024,7 +2124,6 @@ impl TerminalWindow {
             .w_full()
             .child(checkout_row)
             .child(guide)
-            .children(new_terminal_row)
             .into_any_element()
     }
 
@@ -2693,73 +2792,6 @@ impl TerminalWindow {
                     .text_ellipsis()
                     .whitespace_nowrap()
                     .child(format!("Starting terminal in {title}…")),
-            )
-            .into_any_element()
-    }
-
-    fn new_terminal_row(
-        cx: &mut Context<Self>,
-        checkout: &Checkout,
-        title: &str,
-        drag_rows: Rc<RefCell<Vec<SidebarRowBounds>>>,
-        state: SidebarRowState,
-    ) -> AnyElement {
-        let roles = Roles::of(cx);
-        let SidebarRowState {
-            dragging,
-            dragging_terminal,
-            ..
-        } = state;
-        let create_id = checkout.id.clone();
-        div()
-            .relative()
-            .w_full()
-            .hover(|style| style.bg(roles.hover))
-            .when(dragging_terminal, |row| {
-                row.child(sidebar_drag_geometry(
-                    SidebarDropRegion::Append {
-                        checkout_id: checkout.id.clone(),
-                        index: checkout.sessions.len(),
-                    },
-                    drag_rows.clone(),
-                ))
-            })
-            .child(
-                // The hit area spans the panel; the plus aligns with terminal icons.
-                BaseButton::new(SharedString::from(format!("new-terminal-{}", checkout.id)))
-                    .h(px(ROW_HEIGHT))
-                    .w_full()
-                    .p_0()
-                    .justify_center()
-                    .when(dragging, |button| {
-                        button.cursor(gpui_kit::CursorStyle::ClosedHand)
-                    })
-                    .text_color(sidebar_faint_ink(cx))
-                    .hover(|style| style.text_color(roles.text))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "new-terminal-content-{}",
-                                checkout.id
-                            )))
-                            .test_support()
-                            .flex()
-                            .w_full()
-                            .pl(px(CHILD_ICON))
-                            .items_center()
-                            .gap(px(ROW_GAP))
-                            .child(Icon::new(IconName::Plus).size(px(ICON)))
-                            .child(
-                                div()
-                                    .id(format!("new-terminal-label-{}", checkout.id))
-                                    .test_support()
-                                    .child("New terminal"),
-                            ),
-                    )
-                    .accessibility_label(format!("New terminal for {title}"))
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        app.request_terminal(&create_id, window, cx)
-                    })),
             )
             .into_any_element()
     }
