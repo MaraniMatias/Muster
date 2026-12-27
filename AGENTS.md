@@ -13,13 +13,13 @@ app/assets/       the icon and the fonts the app draws with
 core/             muster-core   PTY + workspace shapes + Git discovery, and the shapes the app's own files hold. No toolkit.
 vendor/           the vendored crates the RustSec audit hash-pins
 scripts/          release gate and packaging for both platforms, the RustSec audit and the vendored-crate hash pins
-docs/             the agent-facing docs (rules, decisions, product), the migration plan, and what the port has to satisfy
+docs/             product behavior, decisions, rules, validation, release notes and README images
 ```
 
 ## Where the documentation lives
 
-The agent-facing documentation is split into three files. Read the one that
-answers your question; do not read all three by default.
+Use the guide that answers your question. For releases, start with
+`docs/release-safety.md` and use `docs/native-validation.md` for manual checks.
 
 - **`docs/product.md`** — the behaviour contract: the layout, the native UI
   design system, the sidebar and the workdir order, the Files panel, the
@@ -101,6 +101,19 @@ release)
   bump, even when it changes a stored shape or public contract. Leave versions
   unchanged while the user tests the work.
 
+**Release scope** (read `docs/release-safety.md` before preparing a release)
+
+- Ship exactly three native targets: macOS 15+ Apple Silicon (arm64, DMG
+  and ZIP), Ubuntu 24.04 x86_64 (amd64 DEB) and Ubuntu 24.04 arm64 (DEB).
+  No Intel Mac build. Keep Ubuntu amd64 and the tests rejecting Intel Mach-O
+  binaries in Apple Silicon packages.
+- Check the release workflow, finalizer, tests, README and release notes
+  together. Use Docker for Linux checks from a Mac; record the architecture.
+  A local build or a green CI job is not a published release.
+- Validate the exact release commit on all three targets, inspect the retained
+  artifact and record manual desktop checks before publishing. After publication,
+  verify the tag, downloads, notes and Latest status on GitHub.
+
 **The audit gate** (`docs/rules.md` → Security, and The vendored parser)
 
 - `scripts/audit-rust.mjs` reads the locked graph of `core/Cargo.toml` and
@@ -113,6 +126,10 @@ release)
 
 **House rules**
 
-- Destructive shell or Git operations, deletions of files, renames of public
-  symbols, and commits require explicit approval. Do not stage, stash or push.
+- Destructive shell or Git operations, file deletions and public symbol renames
+  require explicit approval. Do not stash.
+- Stage, commit and push only with explicit user approval. A request to publish
+  a GitHub release authorizes these steps for the reviewed release changes only.
+  Verify the remote and branch, exclude unrelated changes and never force-push.
+  Follow `docs/release-safety.md`, including manual validation before publication.
 - Code, identifiers, comments and technical artifacts are written in English.

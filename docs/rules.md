@@ -50,12 +50,8 @@ of how the version scheme got here.
   `core::navigation`. It is **not** the Legacy SQLite database and nothing reads
   the old one. It holds roots, archived checkout ids, the active checkout, the
   sidebar width, the Files panel's width, the column's split and the review
-  export location. Live sessions and terminal
-  layouts are never written; review notes stay in window memory until exported,
-- Review notes are window-local. Only an explicit Markdown export writes a review file.
-  certainty. The same confirmation also offers an explicit last-resort reset that
-  removes settled rounds and their claims; unchanged delivered notes can then be
-  sent again. Neither action touches queued, dispatching or unknown rounds.
+  export location. Review notes are window-local. Only an explicit Markdown
+  export writes a review file.
   A restart creates a fresh shell in the selected checkout; it never revives
   processes that are gone.
   The window's own size lives in `~/.muster/native-window.json`, written by
@@ -168,7 +164,13 @@ packages it covers, and the reason it cannot be reached in this tree. An
 accepted advisory is reported on every run, with its reason, and it does not
 block the release: it is never silently dropped, and an entry that no longer
 applies to the locked tree says so, so the list cannot outlive the advisory it
-names. The accepted list is currently empty.
+names. The static exception list is empty. Separately, `scripts/patched-zbus.mjs`
+recognizes RUSTSEC-2026-0724 only for the verified zbus 5.19.0 backport, never
+for a registry copy. Its digest excludes only the crate's real top-level
+`target/` build directory. A symlink there is rejected. Nested source directories
+named `target` remain covered. Run the tests in
+[`vendor/zbus-5.19.0/PATCHES.md`](../vendor/zbus-5.19.0/PATCHES.md) with the
+specified external target directory.
 
 ## The vendored parser
 

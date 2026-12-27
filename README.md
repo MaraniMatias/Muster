@@ -1,46 +1,44 @@
 # Muster
 
-Muster brings your repositories, worktrees, terminals, and code reviews together in one desktop window. Work with coding agents in separate worktrees, try their changes, and leave feedback on the lines that need attention.
+Muster is a native desktop app for working across Git worktrees and regular folders. Run a coding agent in one terminal, start the project in another, and review the changes beside the files.
 
-Copy reviews or save them as Markdown. Muster does not run AI models itself.
-
-![Muster screenshot](./docs/screanshot/screenshot_home_v2.png)
+![Muster showing a Rust diff, a suggested replacement and review notes in the Atlas workspace](docs/images/review.png)
 
 ## Install
 
-The current release is **v1.12.0**:
+The current release is **v1.10.1**:
 
-- [macOS, Apple Silicon](https://github.com/MaraniMatias/Muster/releases/download/v1.12.0/Muster_1.12.0_macOS_arm64.dmg)
-- [Ubuntu, x86_64](https://github.com/MaraniMatias/Muster/releases/download/v1.12.0/muster_1.12.0_amd64.deb)
-- [Ubuntu, arm64](https://github.com/MaraniMatias/Muster/releases/download/v1.12.0/muster_1.12.0_arm64.deb)
+- [macOS, Apple Silicon](https://github.com/MaraniMatias/Muster/releases/download/v1.10.1/Muster_1.10.1_macOS_arm64.dmg)
+- [Ubuntu, x86_64](https://github.com/MaraniMatias/Muster/releases/download/v1.10.1/muster_1.10.1_amd64.deb)
+- [Ubuntu, arm64](https://github.com/MaraniMatias/Muster/releases/download/v1.10.1/muster_1.10.1_arm64.deb)
 
-This is a stable release. Earlier candidates are on the [Releases page](https://github.com/MaraniMatias/Muster/releases).
+[Latest release and checksums](https://github.com/MaraniMatias/Muster/releases/latest) · [All releases](https://github.com/MaraniMatias/Muster/releases)
+
+The screenshots and instructions below follow `main`. Some features may not be in the published build yet.
 
 ### macOS
 
-Muster requires macOS 15 or later on Apple Silicon. For ZIP downloads (including v1.2.0), unzip yours and move `Muster.app` to Applications.
-
-macOS downloads include a clearly named `Muster_<version>_macOS_<architecture>.dmg`. Open it and drag `Muster.app` to Applications, or run **Install Muster.command** inside the image. The script asks you to confirm that you trust the download, copies the app to `/Applications`, and removes quarantine from that copy only. Quit Muster and move any existing copy to the Trash before using the script; your data in `~/.muster` is untouched. ZIPs remain available as an alternative.
+Muster requires macOS 15 or later on Apple Silicon. Open the DMG and drag **Muster.app** to **Applications**, or run **Install Muster.command**. The installer asks for confirmation, copies the app to `/Applications` and removes quarantine from that copy only. It won't overwrite an existing app. Quit Muster and move the old app aside before upgrading. Your data stays in `~/.muster`.
 
 The app and installer are not notarized by Apple. If macOS blocks the installer, open Terminal and run `/bin/bash "/Volumes/Muster/Install Muster.command"` (adjust the volume name if Finder changed it). Only do this if you trust the source. For manual installation, see [the Gatekeeper instructions](#why-does-macos-say-the-app-is-damaged-or-cant-be-opened).
 
 ### Ubuntu
 
-Muster provides packages for Ubuntu 24.04 on x86_64 and arm64. Download the package for your computer, open a terminal in the download folder, and install it with:
+Choose the Ubuntu 24.04 package for your processor. In the download folder, replace the filename below with the one you downloaded:
 
 ```sh
 sudo apt install ./muster_<version>_<architecture>.deb
 ```
 
-Replace the filename with the one you downloaded. Packages for other Linux distributions and an AppImage are not currently provided.
+Muster needs a working Vulkan driver. Other Linux distributions and AppImage packages are not supported.
 
 ## Get started
 
-1. Open Muster and add a Git repository from the sidebar. You can also add a regular folder.
-2. Select the repository or one of its worktrees, or create a worktree in Muster.
-3. Open a terminal and start your usual tools or coding agent. Open another terminal if you want to run the project alongside it.
-4. Select **Changes** to inspect the diff. Add notes to individual lines or ranges as you review.
-5. Copy the review or save it as Markdown.
+1. Click **+** beside **Workspaces** to open a repository or regular folder.
+2. Choose a worktree, or stay in the folder you opened.
+3. Click **New terminal** below the sessions to start a shell. Add another for a build or coding agent.
+4. Open **Files** to edit a file. In a Git checkout, open **Changes** to review a diff.
+5. Select a line or range to leave a note or suggest a replacement. Copy the review or export it as Markdown.
 
 A worktree is a separate directory connected to a Git repository. It lets you work on another branch without changing the files in your main checkout.
 
@@ -54,12 +52,13 @@ Open multiple terminals in each worktree, search their output, and use the CLI t
 
 ### Browse files and review changes
 
-Use **Files** to browse a checkout, preview files, and make quick edits. Markdown and SVG files open as a rendered view, with a toggle for their source. Use **Changes** to inspect Git diffs and leave notes on added or removed lines, including ranges. Notes whose referenced code has changed are marked outdated. The diff's header says what it is measured from: the commits above the merge base with the default branch, or the uncommitted changes on disk.
+Preview a file, then double-click it or start editing to keep it open. Switch between files without losing unsaved edits. Markdown and SVG previews have a **Source** view.
 
-The sidebar shows files with unsaved edits and files with review notes, so you can return to unfinished work. You can place the Files and Changes panel beside the main area or below the sidebar using the button in its header.
+![Markdown preview with the workspace sidebar on the left and the file tree on the right](docs/images/markdown.png)
+
+In **Changes**, check the diff header to see whether you're reviewing uncommitted changes or commits since the merge base. The sidebar marks files with edits or review notes. If the lines you commented on change, Muster marks the note as outdated.
 
 ### Work with agents
-
 
 - **Pi:** Install [Pi](https://github.com/earendil-works/pi) v1.1.0. Muster shows its activity in the terminal's row and keeps a worktree it is working in from being removed.
 - **Other CLI agents:** Run them in Muster's terminals and export your review notes as Markdown to share with them.
@@ -68,7 +67,7 @@ Muster is a workspace and review companion, not a full IDE or a GitHub or GitLab
 
 ### Make the workspace yours
 
-Open **Settings** to adjust terminal and editor sizes, terminal behavior, and review export options. The app uses a dark appearance. Changes to terminal and editor sizes require a restart.
+In **Settings → Interface**, choose Automatic, Glass or Graphite. Automatic uses Glass on eligible Macs. Change the opacity of terminals, editors and diffs separately. Appearance changes apply immediately; restart to pick up new font sizes.
 
 ### Keyboard shortcuts
 
@@ -128,11 +127,13 @@ If the error says other users have access to `~/.muster`, check that it is your 
 
 If Muster can’t load the workspace, choose **Open folder** to inspect the file or **Don’t save** to continue without saving workspace changes. **Start fresh…** is available only for a regular file without symbolic or hard links. It asks for confirmation before moving the unreadable file into a new `workspace-backup-N` folder beside it and saving the current session. This does not reset reviews or remove project files.
 
-If the error names a review state file, back it up before removing it. Deleting it starts that store empty; it does not remove your repository files.
+If Settings reports an unsupported `terminal.followWorktree` value after upgrading, [back up and repair the settings file](docs/product.md#recovering-an-unsupported-follow-mode).
 
 ## Development
 
-See [AGENTS.md](AGENTS.md) for the rules you need on every session, [docs/rules.md](docs/rules.md) for development and verification notes, [docs/product.md](docs/product.md) for the behaviour contract, [docs/decisions.md](docs/decisions.md) for why things are the way they are, and the [release safety checklist](docs/release-safety.md) for builds and releases.
+- [Project guide](AGENTS.md) and [build and test instructions](docs/rules.md)
+- [Product behavior](docs/product.md) and [design decisions](docs/decisions.md)
+- [Native validation](docs/native-validation.md) and [release checklist](docs/release-safety.md)
 
 ## License
 

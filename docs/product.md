@@ -517,7 +517,7 @@ and survive clean editor eviction. Pictures and discarded edits are not
 reused. Up to six inactive patch viewers share a 32 MiB source
 budget. After eviction or a patch revision change, a surviving source
 line can still anchor the viewport. A changed file does not inherit an
-old selection. See the [navigation checks](muster-glass/13-compact-migration.md#p07e-and-p07f--navigation-and-workdir-order).
+old selection. See the [navigation checks](native-validation.md#navigation-and-focus).
 
 ## A delimited file read as a table
 

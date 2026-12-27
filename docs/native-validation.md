@@ -1,6 +1,14 @@
-# 11 · Acceptance and regression program
+# Native validation
 
-[Guide](README.md) · [Isolation first](00-isolation.md) · [Record results](12-decisions.md)
+Use a disposable VM or a separate OS account with no personal mounts, credentials,
+SSH agent, synced clipboard or live services. Use independent fixture repositories,
+not worktrees of the product repository. Test real Pi only with an authorized test account.
+
+Launch the exact binary by path with `--dev /absolute/path/to/fixture` and check
+for **DEV** before editing. [Dev mode](product.md#running-muster-dev) separates
+Muster state, not checkout files, Git metadata, shell startup or external services.
+Check fixture and profile state before and after each run. If the wrong workspace
+opens, stop without saving or resetting it. Never install over an existing copy.
 
 This is a test plan, **not** a results report. Test names below are baseline anchors. Add focused regressions in the nearest existing module. Keep manual results distinct from tests, mockups and static source checks.
 
@@ -39,16 +47,16 @@ git diff --check
 git status --short --branch --untracked-files=all
 ```
 
-Review the full diff, including new files (not present in `git diff` by default). Run any additional mandated checks from [rules](../rules.md) when their scope applies. Record unrelated baseline failures instead of disabling tests. Cross-compilation or a successful debug build does not establish a working native interaction.
+Review the full diff, including new files (not present in `git diff` by default). Run any additional mandated checks from [rules](rules.md) when their scope applies. Record unrelated baseline failures instead of disabling tests. Cross-compilation or a successful debug build does not establish a working native interaction.
 
 | Test area | Existing anchors | New evidence to add |
 | --- | --- | --- |
-| Material and theme | [theme](../../app/src/theme.rs), [app tests](../../app/src/app_tests.rs) | Exhaustive policy table, unknown capability, accessibility precedence, color pair and content-opacity assertions, independent second window. |
-| Layout and menus | [sidebar tests](../../app/src/sidebar_tests.rs), [app tests](../../app/src/app_tests.rs) | Minimum title width, duplicate workdirs, 11/14/20 UI scale, stable action hit region, late resize, selected-hover, hidden focus, no extra PTY. |
-| Terminal | [input](../../app/src/terminal/input.rs), [Pi status](../../app/src/terminal/pi_status.rs), [core PTY](../../core/src/pty/mod.rs) | Trusted and unconfirmed states, neutral reset, application key dispatch vs child bytes, paste and unchanged grid after a visual-only update. |
-| Picker and readers | [inspector tests](../../app/src/inspector_tests.rs), [Quick Find](../../core/src/files/quick_find.rs) | Result identity after close/rename, stale source, dirty transitions, empty results, new header route parity, one catalog and one document. |
-| Review | [review](../../app/src/review.rs), [inspector tests](../../app/src/inspector_tests.rs) | Counts, scope, duplicate invocation, snapshot races and failures. |
-| Dialogs | [settings tests](../../app/src/settings_tests.rs), [navigation tests](../../core/src/navigation/tests.rs) | Invalid appearance, unreadable file, delayed save/defaults, preview versus actual location, duplicate creation, Escape while busy. |
+| Material and theme | [theme](../app/src/theme.rs), [app tests](../app/src/app_tests.rs) | Exhaustive policy table, unknown capability, accessibility precedence, color pair and content-opacity assertions, independent second window. |
+| Layout and menus | [sidebar tests](../app/src/sidebar_tests.rs), [app tests](../app/src/app_tests.rs) | Minimum title width, duplicate workdirs, 11/14/20 UI scale, stable action hit region, late resize, selected-hover, hidden focus, no extra PTY. |
+| Terminal | [input](../app/src/terminal/input.rs), [Pi status](../app/src/terminal/pi_status.rs), [core PTY](../core/src/pty/mod.rs) | Trusted and unconfirmed states, neutral reset, application key dispatch vs child bytes, paste and unchanged grid after a visual-only update. |
+| Picker and readers | [inspector tests](../app/src/inspector_tests.rs), [Quick Find](../core/src/files/quick_find.rs) | Result identity after close/rename, stale source, dirty transitions, empty results, new header route parity, one catalog and one document. |
+| Review | [review](../app/src/review.rs), [inspector tests](../app/src/inspector_tests.rs) | Counts, scope, duplicate invocation, snapshot races and failures. |
+| Dialogs | [settings tests](../app/src/settings_tests.rs), [navigation tests](../core/src/navigation/tests.rs) | Invalid appearance, unreadable file, delayed save/defaults, preview versus actual location, duplicate creation, Escape while busy. |
 
 Exercise GPUI behavior through actual mounted views, actions, key dispatch and stable test IDs. Await the framework's task/layout completion rather than introducing sleeps. Assert target focus, side effects and retained data, not just the presence of a label. Do not duplicate production logic in tests.
 
@@ -63,7 +71,6 @@ node --test scripts/perf-native.test.mjs
 
 ## Native acceptance paths
 
-When the user requests the macOS pass, follow [G00](00-isolation.md).
 Record the candidate revision and binary hash. Use the same identified
 build across cases; earlier task launchers and screenshots are not
 evidence for the current candidate.
@@ -74,13 +81,15 @@ Record branch, HEAD, candidate diff, compiler, binary path and PID. Open a lab-o
 
 ### A01 · Material and fallback (F5)
 
-Follow [G01](03-materials.md). Move the window across the test backdrops. The lab control stays solid. In Muster check the terminal, editor and diff separately at 90% and 100%: only their default canvas may show the blurred backdrop below 100%. Text, explicit cell colors and controls keep their own opacity. Toggle accessibility while running and before launch. Confirm solid fallback without losing the child. Compare a second window and a cold launch for unexpected transparency. Measure final contrast, not just tokens.
+Compare Graphite and Glass on macOS using the [probe](../app/examples/glass_lab.rs) and Muster. Move the window across the test backdrops. The probe’s center stays solid. In Muster check the terminal, editor and diff separately at 90% and 100%: only their default canvas may show the blurred backdrop below 100%. Text, explicit cell colors and controls keep their own opacity. Toggle accessibility while running and before launch. Confirm solid fallback without losing the child. Compare a second window and a cold launch for unexpected transparency. Measure final contrast, not just tokens.
 
 ### A02 · Geometry (F1 + F5)
 
 Test Side, Below, sidebar only, hidden, restore, then native window resize, maximize/unmaximize and relaunch. Repeat with saved bounds arriving late and at width/height limits. Check handles at both ends, footer reachability, title drag versus menus, traffic lights and keyboard focus. Verify no unexpected cells lost relative to the same baseline configuration.
 
-### A03 · Navigation and focus (F1)
+### Navigation and focus
+
+A03 · F1
 
 Inspect two equally named workdirs. Reorder by drag, cancel the next drag with Escape, collapse a checkout, reopen it and activate a pin. Verify Home, saved order, selected row, live session identity and focus. Test the workdir, checkout and session crumbs, palette and Settings by mouse and keyboard with a modal already open. One click must never invoke both navigation and close.
 
@@ -90,7 +99,7 @@ Start with unconfirmed text, then the trusted session lifecycle, a blocked state
 
 ### A05 · Neovim (F2 + F5)
 
-Use the [keyboard matrix](06-terminal.md) in normal and insert mode. Confirm splits, completion, mouse-reporting selection, Unicode, paste confirmation and Escape. Toggle visibility and move the inspector, change display scale and return from Pi. Compare cell markers, terminal dimensions, buffer state and focus. Capture Linux conflicts separately. No successful app action should also inject child bytes.
+In normal and insert mode, check Ctrl+W with a direction, Ctrl+N/P, Ctrl+C/D, Tab, Escape and the [app shortcuts](../README.md#keyboard-shortcuts). Confirm splits, completion, mouse-reporting selection, Unicode, paste confirmation and Escape. Toggle visibility and move the inspector, change display scale and return from Pi. Compare cell markers, terminal dimensions, buffer state and focus. Capture Linux conflicts separately. No successful app action should also inject child bytes.
 
 ### A06 · Switcher (F1 + F3)
 
@@ -102,7 +111,7 @@ Compare Commands and Files search for identical query, error and canceled worktr
 
 ### A08 · Review round trip (F4)
 
-Compare On disk, Staged and a branch. Change origin during a slow request. Compose on removed and added lines; change a range, insert a newline, save and cancel. Inspect saved versus eligible counts with outdated notes excluded. Copy a single note and verify it stays. Run the [snapshot race](08-review.md), simulate refused clipboard and failed export. Paste into the intended lab Pi session only by a separate action. Check the same flow with inspector hidden.
+Compare On disk, Staged and a branch. Change origin during a slow request. Compose on removed and added lines; change a range, insert a newline, save and cancel. Inspect saved versus eligible counts with outdated notes excluded. Copy a single note and verify it stays. Start copying notes A and B with outdated C excluded. Edit and save B and add D before completion. Only A should disappear. Repeat with A open: saving its draft must not overwrite the completed note. Test clipboard refusal and failed export. Paste into the intended lab Pi session only by a separate action. Check the same flow with inspector hidden.
 
 ### A09 · Dialogs and safeguards (F1)
 
@@ -116,10 +125,8 @@ Open all sections, edit sizes, cancel, reopen and verify no writes. Repeat with 
 
 Compare the same build profile, hardware, scale, viewport, session count and input workload. Record three warmed runs per variant plus a separate cold open. Measure idle redraws, active terminal frame intervals, resize responsiveness, picker latency, memory after repeated open/close, and read counts during tree scroll. Exercise a busy PTY behind a modal. Record tool, duration and median/p95 where meaningful. Proposed investigation trigger: repeatable >10% regression in median or p95 versus Graphite; collect more samples before attributing a noisy result. Any lost input, perpetual idle redraw, unbounded resource growth or new UI-thread scan blocks acceptance regardless of timing.
 
-The [P10 measurements and limits](13-compact-migration.md#p10--runtime-performance-and-stability)
-cover paired offscreen toggle and search runs, retained editor/diff
-redraws and modal input isolation. Keep interactive and offscreen results
-in separate rows when completing this check.
+Record interactive and offscreen results separately for panel toggles, search,
+retained editor and diff redraws, and modal input isolation.
 
 ### A12 · Accessibility and platform parity (F5)
 
@@ -137,7 +144,7 @@ To check all offscreen states without keeping images, set
 `MUSTER_DISCARD_CAPTURES=1` for the test process. The fixture uses its
 own temporary directory under the lab target and removes only that run
 on drop. Omit the variable to keep a gallery. Never point a cleanup job
-at a profile or the committed comparison sheets.
+at a profile or another run’s output.
 
 For native testing on an isolated desktop, bring the display out of sleep
 and unlock it first. Accessibility is for automating controls and keyboard
@@ -175,9 +182,9 @@ while the window stays solid. The Xvfb package check alone cannot pass A12.
 
 | Environment | Modes to verify | Required notes |
 | --- | --- | --- |
-| macOS 15 on supported hardware | Graphite, Automatic, accessibility fallback | Deployment baseline, scale, Apple window behavior, native frame and key ownership |
-| Current supported macOS | Graphite, eligible Glass, reduced transparency and high contrast | Exact OS/build, display changes, fullscreen and activation |
-| Linux Wayland | Graphite; explicit blur experiment only if separately authorized | Desktop/compositor and advertised capabilities, tiling, mixed scaling, Ctrl shortcuts |
-| Linux X11 | Graphite | Window-manager decorations, focus and shortcut routing |
+| macOS 15 on Apple Silicon | Graphite, Automatic, accessibility fallback | Deployment baseline, scale, Apple window behavior, native frame and key ownership |
+| Current macOS on Apple Silicon | Graphite, eligible Glass, reduced transparency and high contrast | Exact OS/build, display changes, fullscreen and activation |
+| Ubuntu 24.04 Wayland (x86_64 / arm64) | Graphite; explicit blur experiment only if separately authorized | Desktop/compositor and advertised capabilities, tiling, mixed scaling, Ctrl shortcuts |
+| Ubuntu 24.04 X11 (x86_64 / arm64) | Graphite | Window-manager decorations, focus and shortcut routing |
 
 For every cell report **pass**, **fail**, **blocked** or **not run**. Include the case ID and observed behavior, not a generic “works”. Record debug versus bundle explicitly. Do not claim native input parity from the headless suite.
