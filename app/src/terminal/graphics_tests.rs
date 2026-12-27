@@ -293,6 +293,35 @@ fn classic_placements_follow_output_after_history_is_full() {
 }
 
 #[test]
+fn clearing_history_keeps_visible_image_rows_without_restoring_erased_pixels() {
+    let mut core = core();
+    red(&mut core, "i=1,c=1,r=3");
+    core.feed(b"\x1b[6;1H\n");
+    let before = core.graphic_snapshots();
+    assert_eq!((before[0].row, before[0].clip[0]), (-1, 0));
+    core.feed(b"\x1b[3J");
+    assert_eq!(core.history_size(), 0);
+    assert_eq!(core.graphic_snapshots(), before);
+    core.feed(b"\n");
+    core.scroll_by(1);
+    let restored = core.graphic_snapshots();
+    assert_eq!((restored[0].row, restored[0].clip[0]), (-1, 0));
+}
+
+#[test]
+fn clearing_the_viewport_keeps_the_history_part_of_an_image() {
+    let mut core = core();
+    red(&mut core, "i=1,c=1,r=3");
+    core.feed(b"\x1b[6;1H\n\x1b[2J");
+    assert!(core.graphic_snapshots().is_empty());
+    send(&mut core, "a=d,d=A,q=2", b"");
+    core.scroll_by(1);
+    let history = core.graphic_snapshots();
+    assert_eq!(history.len(), 1);
+    assert_eq!((history[0].row, history[0].clip), (0, [0, 1]));
+}
+
+#[test]
 fn scroll_regions_and_insert_delete_lines_move_only_their_images() {
     let mut core = core();
     red(&mut core, "i=1,c=1,r=1");
@@ -449,6 +478,11 @@ fn aggregate_chunk_budget_is_bounded_and_the_next_upload_still_works() {
     let upload = graphics.buffers[0].upload.as_ref().unwrap();
     assert!(upload.refused);
     assert!(upload.encoded.is_empty());
+    assert_eq!(
+        upload.encoded.capacity(),
+        0,
+        "refused upload still owns its buffer"
+    );
     graphics.apply(b"Gm=0;", &mut term);
     assert!(graphics.buffers[0].images.is_empty());
     graphics.apply(b"Ga=T,f=32,s=1,v=1,C=1,c=1,r=1,i=2;/wAA/w==", &mut term);

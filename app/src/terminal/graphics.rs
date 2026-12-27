@@ -50,6 +50,12 @@ pub struct GraphicSnapshot {
 #[derive(Clone, Default)]
 struct Control(BTreeMap<u8, String>);
 
+impl GraphicSnapshot {
+    fn visible_rows(&self) -> Range<i32> {
+        self.row.max(self.clip[0])..(self.row + self.rows as i32).min(self.clip[1])
+    }
+}
+
 impl Control {
     fn parse(bytes: &[u8]) -> Result<Self> {
         let text = std::str::from_utf8(bytes).map_err(|_| "EINVAL: invalid controls")?;
@@ -149,7 +155,7 @@ impl Graphics {
     }
     pub(super) fn abort(&mut self, alt: bool) {
         if let Some(upload) = &mut self.buffer(alt).upload {
-            upload.encoded.clear();
+            upload.encoded = Vec::new();
             upload.refused = true;
         }
     }
@@ -180,9 +186,10 @@ impl Graphics {
                 continue;
             }
             let g = &mut p.graphic;
-            let top = g.row.max(g.clip[0]);
-            let bottom = (g.row + g.rows as i32).min(g.clip[1]);
-            if top >= region.end || bottom <= region.start && (region.start != 0 || delta < 0) {
+            let visible = g.visible_rows();
+            if visible.start >= region.end
+                || visible.end <= region.start && (region.start != 0 || delta < 0)
+            {
                 continue;
             }
             // A full-screen upward scroll moves history too, including when
@@ -196,29 +203,35 @@ impl Graphics {
             g.clip[0] = g.clip[0].saturating_sub(delta).max(min);
             g.clip[1] = g.clip[1].saturating_sub(delta).min(region.end);
         }
-        buffer.placements.retain(|p| {
-            p.virtual_
-                || p.graphic.row.max(p.graphic.clip[0])
-                    < (p.graphic.row + p.graphic.rows as i32).min(p.graphic.clip[1])
-        });
+        buffer
+            .placements
+            .retain(|p| p.virtual_ || !p.graphic.visible_rows().is_empty());
     }
 
     pub(super) fn clear(&mut self, alt: bool, mode: &alacritty_terminal::vte::ansi::ClearMode) {
         use alacritty_terminal::vte::ansi::ClearMode;
-        self.buffer(alt).placements.retain(|p| {
-            p.virtual_
-                || match mode {
-                    ClearMode::All => p.graphic.row + p.graphic.rows as i32 <= 0,
-                    ClearMode::Saved => p.graphic.row >= 0,
-                    _ => true,
-                }
+        // A placement can straddle the history boundary. Keep its origin
+        // so the surviving pixels still map to the same source rows.
+        self.buffer(alt).placements.retain_mut(|p| {
+            if p.virtual_ {
+                return true;
+            }
+            let g = &mut p.graphic;
+            match mode {
+                ClearMode::All => g.clip[1] = g.clip[1].min(0),
+                ClearMode::Saved => g.clip[0] = g.clip[0].max(0),
+                _ => return true,
+            }
+            !g.visible_rows().is_empty()
         });
     }
 
     pub(super) fn prune(&mut self, alt: bool, history: usize) {
-        self.buffer(alt)
-            .placements
-            .retain(|p| p.virtual_ || p.graphic.row + p.graphic.rows as i32 > -(history as i32));
+        self.buffer(alt).placements.retain(|p| {
+            p.virtual_
+                || (p.graphic.row + p.graphic.rows as i32).min(p.graphic.clip[1])
+                    > -(history as i32)
+        });
     }
 
     pub(super) fn apply<T: EventListener>(
@@ -272,7 +285,8 @@ impl Graphics {
                     upload.refused = true;
                 }
                 if upload.refused {
-                    upload.encoded.clear();
+                    // A rejected sender may never terminate the chunk sequence.
+                    upload.encoded = Vec::new();
                 } else {
                     upload.encoded.extend_from_slice(data);
                 }
@@ -366,7 +380,7 @@ impl Graphics {
             g.row += offset;
             g.clip[0] = g.clip[0].saturating_add(offset).max(0);
             g.clip[1] = g.clip[1].saturating_add(offset).min(height);
-            if g.row < g.clip[1] && g.row + g.rows as i32 > g.clip[0] {
+            if !g.visible_rows().is_empty() {
                 graphics.push(g);
             }
         }
@@ -612,9 +626,8 @@ impl Buffer {
                 b'i' => p.id == id && (placement == 0 || p.placement == placement),
                 b'r' => p.id >= c.n(b'x').unwrap_or(0) && p.id <= c.n(b'y').unwrap_or(0),
                 _ => {
-                    !p.virtual_
-                        && p.graphic.row < term.screen_lines() as i32
-                        && p.graphic.row + p.graphic.rows as i32 > 0
+                    let visible = p.graphic.visible_rows();
+                    !p.virtual_ && visible.start < term.screen_lines() as i32 && visible.end > 0
                 }
             };
             if selected {

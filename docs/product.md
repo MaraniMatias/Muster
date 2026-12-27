@@ -1036,6 +1036,9 @@ including full history and scroll regions; history growth is not a scroll counte
 Unicode placeholders use the parser's actual cells, raw foreground/underline IDs and
 protocol diacritics, not font glyphs or theme colours. The painter clips shared raster
 buffers and releases atlas entries on deletion, invisibility and view release.
+Clearing scrollback clips only the historical rows of a classic placement;
+clearing the screen preserves rows that are already in history. Aborted
+and oversized uploads release their payload without waiting for a final chunk.
 Classic placements are invalidated on resize so a TUI redraws rather than retaining
 an incorrect reflow anchor. Never modify the hash-pinned parser for graphics.
 
