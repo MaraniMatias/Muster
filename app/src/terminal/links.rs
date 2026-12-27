@@ -94,11 +94,11 @@ fn candidates(line: &str) -> Vec<Candidate> {
         let start = start + offset;
         // A page is a page: the address on screen is the address the browser is
         // asked for, and nothing is asked about the disk.
-        if let Some(url) = web_url(&chars[start..end], &body) {
+        if is_web_url(&body) {
             found.push(Candidate {
                 start,
-                end: start + url.chars().count(),
-                target: LinkTarget::Url(url),
+                end: start + body.chars().count(),
+                target: LinkTarget::Url(body),
             });
             continue;
         }
@@ -171,59 +171,32 @@ fn trimmed(run: &[char]) -> Option<(String, usize)> {
         .iter()
         .take_while(|character| matches!(character, '[' | '(' | '<' | '\'' | '"' | '`'))
         .count();
-    let body: String = run[offset..].iter().collect();
-    let body = body
-        .trim_end_matches(|character| {
-            matches!(
-                character,
-                '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '\'' | '"' | '`'
-            )
-        })
-        .to_owned();
-    if body.is_empty() {
-        return None;
-    }
-    Some((body, offset))
-}
-
-/// The page a run names, when it names one.
-///
-/// A parenthesis is legal inside a URL and common in one -- every article with a
-/// qualifier in its title carries one -- so trimming it off hands back an address
-/// that is not the one on screen, and the browser opens a page that does not
-/// exist. A close with nothing open in front of it is the sentence's, and stays
-/// trimmed.
-fn web_url(run: &[char], body: &str) -> Option<String> {
-    let restored = match run.last() {
-        Some(')') if has_unclosed_parenthesis(body) => format!("{body})"),
-        _ => body.to_owned(),
-    };
-    let lower = restored.to_ascii_lowercase();
-    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
-        return None;
-    }
-    // The opener refuses a control character and a space, so an address holding
-    // either is not a page that could be opened.
-    if !restored
-        .chars()
-        .all(|character| !character.is_whitespace() && !character.is_control())
-    {
-        return None;
-    }
-    Some(restored)
-}
-
-/// Whether a run still holds a `(` that the trailing trimmer closed on its behalf.
-fn has_unclosed_parenthesis(body: &str) -> bool {
-    let mut open = 0;
-    for character in body.chars() {
-        if character == '(' {
-            open += 1;
-        } else if character == ')' {
-            open -= 1;
+    // Keep the last paired closer, even when followed by punctuation or
+    // another wrapper. Work in character offsets, as the hit test does.
+    let mut open = Vec::new();
+    let mut end = offset;
+    for (index, &ch) in run.iter().enumerate().skip(offset) {
+        match ch {
+            '(' => open.push(')'),
+            '[' => open.push(']'),
+            '{' => open.push('}'),
+            ')' | ']' | '}' if open.last() == Some(&ch) => {
+                open.pop();
+            }
+            '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '\'' | '"' | '`' => continue,
+            _ => {}
         }
+        end = index + 1;
     }
-    open > 0
+    (end > offset).then(|| (run[offset..end].iter().collect(), offset))
+}
+
+fn is_web_url(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    (lower.starts_with("http://") || lower.starts_with("https://"))
+        && body
+            .chars()
+            .all(|ch| !ch.is_whitespace() && !ch.is_control())
 }
 
 /// Whether a name could be a file, judged by its shape and by the line it sits on.
@@ -379,6 +352,49 @@ mod tests {
         // The space around it is not part of the address.
         assert_eq!(link_at(line, 4), None);
         assert_eq!(link_at(line, 29), None);
+    }
+
+    #[test]
+    fn links_keep_balanced_delimiters_but_not_sentence_punctuation() {
+        for url in [
+            "https://example.org/wiki/Tool_(software)",
+            "https://example.org/f(a(b))",
+            "https://example.org/a_(x.)",
+            "http://[::1]",
+            "https://example.org/api?tag[]=a&key[0]",
+        ] {
+            for (prefix, suffix) in [("", "."), ("(", "),"), ("[", "]"), ("", "!"), ("", "")] {
+                let line = format!("see {prefix}{url}{suffix} now");
+                let start = 4 + prefix.len();
+                let end = start + url.len();
+                assert_eq!(link_at(&line, start - 1), None);
+                assert_eq!(
+                    link_at(&line, end - 1),
+                    Some(LinkTarget::Url(url.into())),
+                    "{line}"
+                );
+                assert_eq!(link_at(&line, end), None, "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn paths_keep_a_paired_suffix_before_a_location_or_trailing_comma() {
+        for line in [
+            "see (src/file(2)),",
+            "see src/file(2):42:7",
+            "see src/file(2).",
+        ] {
+            assert_eq!(
+                link_at(line, 6),
+                Some(LinkTarget::Path("src/file(2)".into()))
+            );
+            assert_eq!(
+                link_at(line, line.find(')').unwrap()),
+                Some(LinkTarget::Path("src/file(2)".into()))
+            );
+            assert_eq!(link_at(line, line.find(')').unwrap() + 1), None);
+        }
     }
 
     #[test]

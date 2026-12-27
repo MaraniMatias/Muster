@@ -1069,8 +1069,9 @@ pane does not move.
 
 **A page is the browser's.** An address names a page rather than a file, so it
 is its own evidence: it is offered from the text itself and nothing is asked
-about the disk. `http` and `https` only, which is the pair the opener refuses
-everything outside of.
+about the disk. Only `http` and `https` are accepted. Matching closing
+brackets and parentheses belong to the link, including an IPv6 host's
+closing bracket. Sentence punctuation and an outer wrapper are not clickable.
 
 The rules it depends on, each pinned by a test:
 
