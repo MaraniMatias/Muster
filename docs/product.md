@@ -107,11 +107,10 @@ selected row's hover must preserve its selected treatment.
 An executable has no icon of its own on macOS: the icon, the name Finder and
 the menu bar show, the version in Get Info and the category are what
 `Info.plist` says about the `.app` around it. `scripts/bundle-macos.sh` is that
-`.app`, and it carries Legacy's identifier, name, copyright and artwork so the
-OS files this build as the same application rather than a second one that looks
-like it. `app/assets/icon.icns` is the bundle's icon and `icon.png` is the
-same 512×512 the About panel draws; the artwork came out of the old Tauri build
-and is not hand-edited.
+`.app`. It keeps Legacy's identifier, name and copyright. The bundle uses
+`app/assets/icon.icns` for the Summit icon, a dark M on an amber gradient.
+The About panel and Linux package use the same artwork at 512×512 in
+`app/assets/icon.png`.
 
 The menu bar is `app/src/menus.rs`, and it is macOS-only by call site: the
 same two submenus the Tauri build had. The Edit
@@ -322,9 +321,10 @@ Workspaces groups 32 px repository headings and 26 px worktree and session
 rows. A repository keeps its disclosure, folder and actions visible even
 when folded. The path yields to the repository name first. Indentation
 separates repositories, worktrees and sessions. The active worktree name
-stays bold when its terminal or document owns the selection. The plus
-and label in **New terminal** line up with the sessions; the entire row
-remains clickable.
+stays bold when its terminal or document owns the selection. A directory
+outside Git has one heading with its name and path, and its sessions
+appear directly below it. The **+** button on each available directory
+or worktree starts a terminal there, without a separate action row.
 
 Each session keeps its activation and close controls, keyboard order and
 drag targets even outside the scrolled viewport. Only the noninteractive
@@ -346,7 +346,7 @@ to another file, diff, terminal or worktree keeps the editor and original
 disk baseline in memory. Saving or undoing back to the baseline removes
 the dot without turning the document back into a preview.
 
-Review notes form a separate group at the end, above New terminal.
+Review notes form a separate group at the end.
 `ReviewState::noted_paths` groups included notes by file. The same
 include-outdated setting applies to counts and review output. A note row
 is a jump to a saved annotation, not a duplicate of the diff's return

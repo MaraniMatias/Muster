@@ -1,9 +1,10 @@
 # Changelog
 
-## 1.11.0
+## 1.12.0
 
 - Show non-Git folders once and start terminals from the **+** on each directory or worktree instead of a separate row.
 - Introduce the Summit app icon and slimmer, quieter scrollbars.
+- Fix Linux D-Bus disconnections on unknown header fields and flags (RUSTSEC-2026-0724) with zbus 6.9.0 and a pinned backport for clients on 5.19.0.
 - Glass panels and overlays respect reduced transparency and contrast preferences. The editor and diff fill the main pane.
 - Keep worktree terminals, files and diffs in opening order. Browse in temporary preview rows, or keep a file with a double-click or edit.
 - Switch between unsaved documents without a prompt. Save all checks each original file before writing; drafts live in memory only.
