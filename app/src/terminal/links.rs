@@ -173,16 +173,17 @@ fn trimmed(run: &[char]) -> Option<(String, usize)> {
         .count();
     // Keep the last paired closer, even when followed by punctuation or
     // another wrapper. Work in character offsets, as the hit test does.
-    let mut open = Vec::new();
+    // URL delimiters can match without nesting, as in `?q=([)`.
+    let (mut parens, mut brackets, mut braces) = (0usize, 0usize, 0usize);
     let mut end = offset;
     for (index, &ch) in run.iter().enumerate().skip(offset) {
         match ch {
-            '(' => open.push(')'),
-            '[' => open.push(']'),
-            '{' => open.push('}'),
-            ')' | ']' | '}' if open.last() == Some(&ch) => {
-                open.pop();
-            }
+            '(' => parens += 1,
+            '[' => brackets += 1,
+            '{' => braces += 1,
+            ')' if parens > 0 => parens -= 1,
+            ']' if brackets > 0 => brackets -= 1,
+            '}' if braces > 0 => braces -= 1,
             '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '\'' | '"' | '`' => continue,
             _ => {}
         }
@@ -375,6 +376,21 @@ mod tests {
                 );
                 assert_eq!(link_at(&line, end), None, "{line}");
             }
+        }
+    }
+
+    #[test]
+    fn links_keep_a_matching_closer_while_another_delimiter_is_open() {
+        for (url, suffix) in [
+            ("https://example.org/search?q=opening+bracket+([)", ")."),
+            ("https://example.org/café?[{]", "],"),
+            ("https://example.org/{(}", "}!"),
+            ("https://example.org/([)]", "."),
+        ] {
+            let line = format!("{url}{suffix}");
+            let end = url.chars().count();
+            assert_eq!(link_at(&line, end - 1), Some(LinkTarget::Url(url.into())));
+            assert_eq!(link_at(&line, end), None, "{line}");
         }
     }
 
