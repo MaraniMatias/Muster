@@ -2,7 +2,7 @@
 
 ## 1.12.0
 
-- Show non-Git folders once and start terminals from the **+** on each directory or worktree instead of a separate row.
+- Show non-Git folders once. Open directories with **+** in the Workspaces header instead of a duplicate footer button. Keep **New terminal** below the sessions.
 - Introduce the Summit app icon and slimmer, quieter scrollbars.
 - Fix Linux D-Bus disconnections on unknown header fields and flags (RUSTSEC-2026-0724) with zbus 6.9.0 and a pinned backport for clients on 5.19.0.
 - Glass panels and overlays respect reduced transparency and contrast preferences. The editor and diff fill the main pane.

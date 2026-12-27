@@ -15,7 +15,7 @@ Muster 1.12.0 makes it easier to switch between terminals, edit several files at
 
 ## What's new
 
-- **Workspaces:** A folder outside Git now appears once, with its path and sessions together. Use **+** on a folder or worktree to open a terminal there. Terminals, files and diffs keep their opening order.
+- **Workspaces:** A folder outside Git now appears once, with its path and sessions together. Use **+** beside Workspaces to open a directory. **New terminal** stays below the sessions in each folder or worktree. Terminals, files and diffs keep their opening order.
 - **Editing:** Browse files in a temporary preview. Double-click or edit to keep one open. Switch between unsaved documents without a prompt. Save All checks each original file before writing.
 - **Review:** Select line ranges, collapse drafts and propose replacements. Copy and Markdown export recheck excerpts against the selected Git comparison, even for files you haven't opened.
 - **Appearance:** Meet Summit, the new amber M icon. Scrollbars are thinner and less prominent. Glass panels respect reduced transparency and contrast preferences. You can adjust interface text independently of terminal and editor text.

@@ -80,7 +80,6 @@ pub(crate) const HEADING_PATH_SIZE: f32 = 11.;
 const ROW_GAP: f32 = 6.;
 const DISCLOSURE: f32 = 14.;
 const BRANCH_STEP: f32 = 14.;
-const NEW_TERMINAL_SLOT: f32 = 24.;
 const SESSION_INSET: f32 = 11.;
 const GUIDE_LEFT: f32 = INSET + BRANCH_STEP + DISCLOSURE + ROW_GAP + ICON / 2.;
 const CHILD_ICON: f32 = GUIDE_LEFT + 1. + SESSION_INSET;
@@ -1182,6 +1181,7 @@ impl TerminalWindow {
                         &checkout.id,
                         row,
                         checkout_children,
+                        None,
                     ));
                     continue;
                 }
@@ -1194,11 +1194,14 @@ impl TerminalWindow {
                     checkout_children.push(self.item_row(window, cx, item, &title));
                 }
 
+                let new_terminal =
+                    Self::new_terminal_row(cx, checkout, &title, drag_rows.clone(), state);
                 rows.push(Self::workdir_group(
                     cx,
                     &checkout.id,
                     row,
                     checkout_children,
+                    Some(new_terminal),
                 ));
             }
         }
@@ -1226,7 +1229,7 @@ impl TerminalWindow {
             );
         }
         let ghost = self.sidebar_drag_ghost();
-        self.sidebar_panel(window, cx, rows, drag_dispatcher, ghost, state.dragging)
+        self.sidebar_panel(cx, rows, drag_dispatcher, ghost, state.dragging)
     }
 
     fn sidebar_drag_dispatcher_element(
@@ -1425,12 +1428,7 @@ impl TerminalWindow {
                         window,
                         &repo.root,
                         &repo.name,
-                        self.navigation.sidebar_width
-                            - if plain_checkout.is_some() {
-                                NEW_TERMINAL_SLOT
-                            } else {
-                                0.
-                            },
+                        self.navigation.sidebar_width,
                         has_menu,
                     )),
             );
@@ -1721,12 +1719,7 @@ impl TerminalWindow {
         let folded = self.workdir_folded(repo, checkout);
         let kind = if plain { "directory" } else { "worktree" };
         let indent = INSET + if plain { 0. } else { BRANCH_STEP };
-        let actions = INSET
-            + if checkout.is_missing {
-                0.
-            } else {
-                NEW_TERMINAL_SLOT
-            };
+
         let id = checkout.id.clone();
         let fold_id = id.clone();
         let select_id = id.clone();
@@ -1745,7 +1738,7 @@ impl TerminalWindow {
             sidebar_text_width(window, &text, 11.).as_f32()
         });
         let available =
-            self.navigation.sidebar_width - (actions + indent + DISCLOSURE + ICON + 3. * ROW_GAP);
+            self.navigation.sidebar_width - (INSET + indent + DISCLOSURE + ICON + 3. * ROW_GAP);
         let files = self
             .files_panel
             .git_status
@@ -1826,7 +1819,7 @@ impl TerminalWindow {
             .h(px(ROW_HEIGHT))
             .gap(px(ROW_GAP))
             .pl(px(indent))
-            .pr(px(actions))
+            .pr(px(INSET))
             .when(
                 !dragging && checkout.is_missing,
                 |row| row.cursor(gpui_kit::CursorStyle::OperationNotAllowed),
@@ -1886,7 +1879,7 @@ impl TerminalWindow {
                     .left(px(indent + DISCLOSURE + ROW_GAP))
                     .top(px(0.))
                     .bottom(px(0.))
-                    .right(px(actions))
+                    .right(px(INSET))
                     .when(plain, |button| {
                         let repo_id = repo.id.clone();
                         button.on_mouse_down(MouseButton::Left, cx.listener(move |app, event: &MouseDownEvent, _, cx| {
@@ -2023,7 +2016,7 @@ impl TerminalWindow {
                             .ghost()
                             .when(dragging, |button| button.cursor(gpui_kit::CursorStyle::ClosedHand))
                             .absolute()
-                            .right(px(actions))
+                            .right(px(INSET))
                             .top(px(3.))
                             .h(px(20.))
                             .w(px(20.))
@@ -2048,27 +2041,7 @@ impl TerminalWindow {
                     )
                 },
             );
-        if !checkout.is_missing {
-            let create_id = id.clone();
-            row = row.child(
-                Button::new(SharedString::from(format!("new-terminal-{id}")))
-                    .ghost()
-                    .absolute()
-                    .right(px(8.))
-                    .top(px(3.))
-                    .w(px(20.))
-                    .h(px(20.))
-                    .p_0()
-                    .icon(Icon::new(IconName::Plus).size(px(14.)))
-                    .text_color(sidebar_faint_ink(cx))
-                    .accessibility_label(format!("New terminal for {title}"))
-                    .resting_tooltip("New terminal")
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        cx.stop_propagation();
-                        app.request_terminal(&create_id, window, cx)
-                    })),
-            );
-        }
+
         row = row.when(
             self.interaction.sidebar_drag.as_ref().is_some_and(|drag| {
                 drag.started
@@ -2106,6 +2079,7 @@ impl TerminalWindow {
         checkout_id: &str,
         checkout_row: AnyElement,
         children: Vec<AnyElement>,
+        new_terminal_row: Option<AnyElement>,
     ) -> AnyElement {
         let roles = Roles::of(cx);
         let group = SharedString::from(format!("checkout-children-{checkout_id}"));
@@ -2124,6 +2098,7 @@ impl TerminalWindow {
             .w_full()
             .child(checkout_row)
             .child(guide)
+            .children(new_terminal_row)
             .into_any_element()
     }
 
@@ -2796,6 +2771,73 @@ impl TerminalWindow {
             .into_any_element()
     }
 
+    fn new_terminal_row(
+        cx: &mut Context<Self>,
+        checkout: &Checkout,
+        title: &str,
+        drag_rows: Rc<RefCell<Vec<SidebarRowBounds>>>,
+        state: SidebarRowState,
+    ) -> AnyElement {
+        let roles = Roles::of(cx);
+        let SidebarRowState {
+            dragging,
+            dragging_terminal,
+            ..
+        } = state;
+        let create_id = checkout.id.clone();
+        div()
+            .relative()
+            .w_full()
+            .hover(|style| style.bg(roles.hover))
+            .when(dragging_terminal, |row| {
+                row.child(sidebar_drag_geometry(
+                    SidebarDropRegion::Append {
+                        checkout_id: checkout.id.clone(),
+                        index: checkout.sessions.len(),
+                    },
+                    drag_rows.clone(),
+                ))
+            })
+            .child(
+                // The hit area spans the panel; the plus aligns with terminal icons.
+                BaseButton::new(SharedString::from(format!("new-terminal-{}", checkout.id)))
+                    .h(px(ROW_HEIGHT))
+                    .w_full()
+                    .p_0()
+                    .justify_center()
+                    .when(dragging, |button| {
+                        button.cursor(gpui_kit::CursorStyle::ClosedHand)
+                    })
+                    .text_color(sidebar_faint_ink(cx))
+                    .hover(|style| style.text_color(roles.text))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "new-terminal-content-{}",
+                                checkout.id
+                            )))
+                            .test_support()
+                            .flex()
+                            .w_full()
+                            .pl(px(CHILD_ICON))
+                            .items_center()
+                            .gap(px(ROW_GAP))
+                            .child(Icon::new(IconName::Plus).size(px(ICON)))
+                            .child(
+                                div()
+                                    .id(format!("new-terminal-label-{}", checkout.id))
+                                    .test_support()
+                                    .child("New terminal"),
+                            ),
+                    )
+                    .accessibility_label(format!("New terminal for {title}"))
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        app.request_terminal(&create_id, window, cx)
+                    })),
+            )
+            .into_any_element()
+    }
+
     fn sidebar_drag_ghost(&self) -> Option<((f32, f32), String, bool)> {
         self.interaction
             .sidebar_drag
@@ -2825,53 +2867,8 @@ impl TerminalWindow {
             })
     }
 
-    fn sidebar_footer(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-        dragging: bool,
-    ) -> AnyElement {
-        let roles = Roles::of(cx);
-        // Leave room for the compact button's icon, padding and both gaps.
-        let label = "Open directory";
-        let room =
-            self.navigation.sidebar_width - 48. - sidebar_text_width(window, label, 14.).as_f32();
-        div()
-            .border_t_1()
-            .border_color(roles.border)
-            .child(
-                Button::new("open-directory")
-                    .text()
-                    .cursor_default()
-                    .text_color(sidebar_faint_ink(cx))
-                    .small()
-                    .compact()
-                    .w_full()
-                    .h(px(ROW_HEIGHT))
-                    .icon(IconName::FolderPlus)
-                    .label(label)
-                    .children(shortcut_hint(
-                        window,
-                        "open-directory-hint",
-                        crate::app::OPEN_DIRECTORY_HINT,
-                        room,
-                        roles.text_muted,
-                    ))
-                    .accessibility_label(label)
-                    .resting_tooltip(format!("{label} — {}", crate::app::OPEN_DIRECTORY_HINT))
-                    .disabled(self.interaction.opening || self.interaction.closing)
-                    .when(
-                        dragging && !self.interaction.opening && !self.interaction.closing,
-                        |button| button.cursor(gpui_kit::CursorStyle::ClosedHand),
-                    )
-                    .on_click(cx.listener(|app, _, window, cx| app.choose_directory(window, cx))),
-            )
-            .into_any_element()
-    }
-
     fn sidebar_panel(
         &self,
-        window: &Window,
         cx: &mut Context<Self>,
         rows: Vec<AnyElement>,
         drag_dispatcher: Option<AnyElement>,
@@ -2935,7 +2932,10 @@ impl TerminalWindow {
                                     .compact()
                                     .icon(IconName::Plus)
                                     .accessibility_label("Open directory")
-                                    .resting_tooltip("Open directory")
+                                    .resting_tooltip(format!(
+                                        "Open directory — {}",
+                                        crate::app::OPEN_DIRECTORY_HINT
+                                    ))
                                     .disabled(
                                         self.interaction.opening
                                             || self.interaction.closing
@@ -2949,7 +2949,6 @@ impl TerminalWindow {
                     .children(rows)
                     .vertical_scrollbar(&self.frame.scroll),
             )
-            .child(self.sidebar_footer(window, cx, dragging))
             .when_some(drag_dispatcher, |panel, dispatcher| panel.child(dispatcher))
             .when_some(ghost, |panel, (position, name, terminal)| {
                 panel.child(

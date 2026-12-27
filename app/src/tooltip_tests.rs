@@ -30,13 +30,13 @@ fn every_trigger_waits_its_own_time(cx: &mut TestAppContext) {
     let fixture = open(cx);
     let checkout = fixture.checkout.clone();
 
-    // The directory and its terminal button are separate tooltip triggers.
+    // The directory row and the Workspaces button are separate tooltip triggers.
     let (row, add) = cx
         .update_window(fixture.handle, |_, window, cx| {
             window.render_frame(cx);
             (
                 window.find(format!("select-checkout-{checkout}")).bounds(),
-                window.find(format!("new-terminal-{checkout}")).bounds(),
+                window.find("add-workspace").bounds(),
             )
         })
         .unwrap();

@@ -1913,7 +1913,7 @@ fn figures_right_of(window: &mut Window, checkout: &str) -> f32 {
 }
 
 #[gpui_kit::test]
-fn plain_directory_has_one_row_with_a_terminal_icon(cx: &mut TestAppContext) {
+fn plain_directory_has_one_heading_and_a_full_width_new_terminal_row(cx: &mut TestAppContext) {
     let fixture = open(cx);
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
@@ -1924,18 +1924,18 @@ fn plain_directory_has_one_row_with_a_terminal_icon(cx: &mut TestAppContext) {
         let name = window.find(format!("repo-name-{repo}")).bounds();
         assert!(window.try_find(format!("checkout-name-{id}")).is_none());
         assert!(heading.contains(&name.center()));
-        assert!(heading.contains(&action.center()));
-        assert_eq!(action.size.width, px(20.));
-        assert!(window
-            .try_find(format!("new-terminal-label-{id}"))
-            .is_none());
-        assert!(
-            window
-                .find(format!("session-name-{}", fixture.sessions[0]))
-                .bounds()
-                .left()
-                > name.left()
-        );
+        let label = window.find(format!("new-terminal-label-{id}")).bounds();
+        let session = window
+            .find(format!("session-name-{}", fixture.sessions[0]))
+            .bounds();
+        let row = window
+            .find(format!("select-session-{}", fixture.sessions[0]))
+            .bounds();
+        assert!(action.top() >= row.bottom());
+        assert!(action.contains(&label.center()));
+        assert!((action.right() - row.right()).as_f32().abs() <= 1.);
+        assert!((label.left() - session.left()).as_f32().abs() <= 1.);
+        assert!(session.left() > name.left());
     })
     .unwrap();
     dispose(&fixture, cx);
@@ -3638,13 +3638,10 @@ fn sidebar_drag_appends_the_only_session_past_a_pending_launch(cx: &mut TestAppC
         let first = format!("select-session-{}", fixture.sessions[0]);
         let append = format!("new-terminal-{}", fixture.checkout);
         let from = window.find(first).bounds().center();
-        let to = window.find(append).bounds().center();
+        let to = window.find(append.clone()).bounds().center();
         pointer_down(window, from, cx);
         pointer_move(window, to, Some(MouseButton::Left), cx);
-        let marker = window
-            .find(format!("drop-slot-{}-0", fixture.checkout))
-            .bounds();
-        assert!(marker.top() > to.y);
+        assert!(to.y < window.find(append).bounds().top());
         pointer_up(window, to, cx);
         assert!(fixture
             .view
@@ -3674,14 +3671,11 @@ fn sidebar_drag_lands_after_the_preview_at_the_append_marker(cx: &mut TestAppCon
         let second = format!("select-session-{}", fixture.sessions[1]);
         let append = format!("new-terminal-{}", fixture.checkout);
         let from = window.find(first.clone()).bounds().center();
-        let to = window.find(append).bounds().center();
+        let to = window.find(append.clone()).bounds().center();
         pointer_down(window, from, cx);
         pointer_move(window, to, Some(MouseButton::Left), cx);
-        let marker = window
-            .find(format!("drop-slot-{}-1", fixture.checkout))
-            .bounds();
-        assert!(marker.top() > to.y);
-        assert!(window.find("select-view-code.rs").bounds().bottom() <= marker.top());
+        assert!(window.find("select-view-code.rs").bounds().bottom() <= to.y);
+        assert!(to.y < window.find(append).bounds().top());
         pointer_up(window, to, cx);
         let file = window.find("select-view-code.rs").bounds();
         assert!(window.find(second).bounds().bottom() <= file.top());
@@ -6661,7 +6655,7 @@ async fn native_directory_picker_adds_a_checkout_without_spawning_a_shell(cx: &m
     let canonical = directory.path().canonicalize().unwrap();
     let checkout = muster_core::workspace::checkout_id_for_path(canonical.to_str().unwrap());
     cx.update_window(fixture.handle, |_, window, cx| {
-        window.click("open-directory", cx)
+        window.click("add-workspace", cx)
     })
     .unwrap();
     assert!(cx.did_prompt_for_paths());
@@ -6703,7 +6697,7 @@ async fn native_directory_picker_adds_a_checkout_without_spawning_a_shell(cx: &m
         window.render_frame(cx);
         assert!(window.find(format!("select-checkout-{checkout}")).visible());
         assert!(window.try_find("worktree-crumb").is_none());
-        window.click("open-directory", cx)
+        window.click("add-workspace", cx)
     })
     .unwrap();
     cx.simulate_path_prompt_response(|_| None);
@@ -6823,7 +6817,7 @@ async fn a_plain_folder_with_a_running_terminal_still_leaves_the_panel(cx: &mut 
     let checkout = muster_core::workspace::checkout_id_for_path(canonical.to_str().unwrap());
     let repo_id = muster_core::workspace::repo_id_for_path(canonical.to_str().unwrap());
     cx.update_window(fixture.handle, |_, window, cx| {
-        window.click("open-directory", cx)
+        window.click("add-workspace", cx)
     })
     .unwrap();
     cx.simulate_path_prompt_response(|_| Some(vec![canonical.clone()]));
@@ -7323,18 +7317,10 @@ async fn a_pi_terminal_row_says_what_pi_is_doing(cx: &mut TestAppContext) {
     dispose(&fixture, cx);
 }
 
-/// The button that adds a directory stays inside the window.
-///
-/// A tree taller than the panel used to push the footer below the window's
-/// edge, where the panel's own clip hid it: the panel held the height of its
-/// tree against the group of panels, and that group was the whole window, so
-/// the title bar's height and the tree's height both landed below the edge.
 #[gpui_kit::test]
-fn the_sidebar_keeps_its_footer_inside_the_window(cx: &mut TestAppContext) {
+fn only_the_workspaces_header_opens_directories_in_the_sidebar(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
-    // More rows than fit above the footer: the panel is the window's height
-    // less the title bar and the footer, and a tree taller than that is what
-    // used to take the footer with it.
+    // A long tree must still fit its panel without a pinned footer.
     let directory = tempfile::tempdir().unwrap();
     for index in 0..12 {
         let root = directory.path().join(format!("root-{index}"));
@@ -7359,17 +7345,10 @@ fn the_sidebar_keeps_its_footer_inside_the_window(cx: &mut TestAppContext) {
         assert_eq!(open.label(), Some("Open directory"));
         assert!(open.bounds().right() <= panel.bounds().right());
         assert_eq!(heading.size.height, px(32.));
-        let footer = window.find("open-directory");
-        let hint = window.find("open-directory-hint");
-        assert!(hint.visible());
-        assert!(hint.bounds().right() <= footer.bounds().right());
-        assert!(footer.bounds().right() <= panel.bounds().right());
-        assert!(
-            footer.bounds().bottom() <= viewport.height,
-            "the footer that adds a directory hangs below the window: {:?} in {:?}",
-            footer.bounds(),
-            viewport
-        );
+        assert!(heading.contains(&open.bounds().center()));
+        assert!(open.visible());
+        assert!(window.try_find("open-directory").is_none());
+        assert!(window.try_find("open-directory-hint").is_none());
     })
     .unwrap();
     close(&fixture, cx);

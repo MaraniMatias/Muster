@@ -148,9 +148,8 @@ alone; a successful retry updates it. If a picker is canceled as it opens,
 its deferred focus request must not take focus from the restored view
 or a newer picker.
 
-The scrollable Workspaces header and the pinned Open directory footer
-open the same directory chooser. Where space permits, the toolbar and
-footer display the same key combinations as the shortcuts reference.
+The **+** in the scrollable Workspaces header opens the directory chooser.
+Its tooltip shows the keyboard shortcut. There is no duplicate footer button.
 
 Commands → Switch session… includes folded worktrees. Each search word
 must match the session, repository or branch, ignoring case. Full session
@@ -323,8 +322,8 @@ when folded. The path yields to the repository name first. Indentation
 separates repositories, worktrees and sessions. The active worktree name
 stays bold when its terminal or document owns the selection. A directory
 outside Git has one heading with its name and path, and its sessions
-appear directly below it. The **+** button on each available directory
-or worktree starts a terminal there, without a separate action row.
+appear directly below it. The **New terminal** row below each expanded,
+available directory or worktree spans the panel and aligns with its sessions.
 
 Each session keeps its activation and close controls, keyboard order and
 drag targets even outside the scrolled viewport. Only the noninteractive
@@ -389,14 +388,9 @@ per platform — so the two share the name's baseline and the path's caps start
 where the name's lowercase starts. `the_repository_heading_shares_one_baseline`
 in `app/src/sidebar_tests.rs` pins it.
 
-The footer that adds a directory is **the room under the tree**, and the tree
-scrolls above it. The panels take the window's height less the title bar's, and
-not the window's height: a group sized to the window hangs a title bar's height
-below the window's edge, and a tree taller than its own panel then held that
-height against the group and took the footer with it. The button that adds a
-directory — the only way to add one from the panel — was simply not there.
-`the_sidebar_keeps_its_footer_inside_the_window` in `app/src/sidebar_tests.rs`
-pins it.
+The Workspaces header scrolls with the tree, which fits inside the panel
+below the title bar. See `only_the_workspaces_header_opens_directories_in_the_sidebar`
+in `app/src/sidebar_tests.rs`.
 
 ## The order of the workdirs
 

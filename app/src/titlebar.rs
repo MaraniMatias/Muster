@@ -372,7 +372,8 @@ fn crumb_menu(
         Some(action) => menu.footer(move |_, _, _| {
             div()
                 .w_full()
-                .px(px(4.))
+                // Match Command's rem-based list inset at every interface scale.
+                .px_1()
                 .pt(px(4.))
                 .pb(px(4.))
                 .child(
@@ -1285,6 +1286,8 @@ impl TerminalWindow {
             .ghost()
             .small()
             .compact()
+            .w(px(CONTROL_HEIGHT))
+            .h(px(CONTROL_HEIGHT))
             .mr(px(4.))
             .icon(IconName::Settings)
             .accessibility_label("Settings")
