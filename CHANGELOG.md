@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.11.0
+
+- Glass panels and overlays respect reduced transparency and contrast preferences. The editor and diff fill the main pane.
+- Keep worktree terminals, files and diffs in opening order. Browse in temporary preview rows, or keep a file with a double-click or edit.
+- Switch between unsaved documents without a prompt. Save all checks each original file before writing; drafts live in memory only.
+- Review line ranges, collapse drafts and propose replacements. Copy and Markdown export recheck even unopened files against the selected Git comparison.
+- Improve terminal focus, image cleanup, link detection, file search, table parsing and Pi status updates.
+- **Settings:** the review service integration was removed. If Settings reports an unsupported `terminal.followWorktree` value, back up the file, choose `"cd"` or `"off"` and restart. See [manual recovery](docs/product.md#recovering-an-unsupported-follow-mode). Existing files are not migrated.
+
 ## 1.8.0
 
 - **Reopening a change set brings the note being written back.** Closing a
