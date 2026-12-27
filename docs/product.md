@@ -317,9 +317,12 @@ The rules it depends on, each pinned by a test:
 
 ## Compact sidebar
 
-Workspaces groups 32 px repository headings and 26 px worktree and session
-rows. A repository keeps its disclosure, folder and actions visible even
-when folded. The path yields to the repository name first. Indentation
+The Workspaces heading and its **+** button stay fixed while the tree scrolls.
+An 8 px gap separates workdirs, expanded or folded, without a divider.
+Repository headings are 32 px tall, worktree and session rows 26 px.
+Long branch names keep their prefix and truncate only at the end. Hover
+to see the full name. A repository keeps its disclosure, folder and
+actions visible even when folded. The path yields to the repository name first. Indentation
 separates repositories, worktrees and sessions. The active worktree name
 stays bold when its terminal or document owns the selection. A directory
 outside Git has one heading with its name and path, and its sessions

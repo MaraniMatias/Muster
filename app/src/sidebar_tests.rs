@@ -7340,6 +7340,34 @@ async fn a_pi_terminal_row_says_what_pi_is_doing(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn workdir_spacing_is_the_same_after_expanded_and_folded_repositories(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    let directory = tempfile::tempdir().unwrap();
+    let opened = navigation::open_directory(directory.path()).unwrap();
+    let next = format!("heading-{}", opened.repo.id);
+    fixture.view.update(cx, |app, cx| {
+        app.navigation.merge(opened, false);
+        cx.notify();
+    });
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        let last = window
+            .find(format!("new-terminal-{}", fixture.checkout))
+            .bounds();
+        assert_eq!(
+            window.find(next.clone()).bounds().top() - last.bottom(),
+            px(8.)
+        );
+        window.click(format!("fold-repo-{}", fixture.repo_id), cx);
+        window.render_frame(cx);
+        let folded = window.find(format!("heading-{}", fixture.repo_id)).bounds();
+        assert_eq!(window.find(next).bounds().top() - folded.bottom(), px(8.));
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
 fn only_the_workspaces_header_opens_directories_in_the_sidebar(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
     // A long tree must still fit its panel without a pinned footer.
@@ -7371,6 +7399,17 @@ fn only_the_workspaces_header_opens_directories_in_the_sidebar(cx: &mut TestAppC
         assert!(open.visible());
         assert!(window.try_find("open-directory").is_none());
         assert!(window.try_find("open-directory-hint").is_none());
+
+        let scroll = fixture.view.read(cx).frame.scroll.clone();
+        assert_eq!(heading.bottom(), scroll.bounds().top());
+        assert!(scroll.max_offset().y > px(0.));
+        let add = open.bounds();
+        scroll.set_offset(gpui_kit::point(px(0.), -scroll.max_offset().y));
+        window.render_frame(cx);
+        assert!(scroll.offset().y < px(0.));
+        assert_eq!(window.find("workspaces-heading").bounds(), heading);
+        assert_eq!(window.find("add-workspace").bounds(), add);
+        assert!(window.find("add-workspace").visible());
     })
     .unwrap();
     close(&fixture, cx);

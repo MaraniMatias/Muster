@@ -1348,9 +1348,7 @@ impl TerminalWindow {
             .hover(|style| style.bg(roles.hover))
             .px(px(INSET))
             .when(has_menu, |header| header.pr(px(36.)))
-            .when(repo_index > 0, |header| {
-                header.border_t_1().border_color(roles.border)
-            })
+            .when(repo_index > 0, |header| header.mt(px(INSET)))
             .pb(px(6.))
             .when(plain_checkout.is_some(), |heading| {
                 heading.pl_0().pb_0().items_center()
@@ -1790,11 +1788,17 @@ impl TerminalWindow {
                 (room - width >= 24.).then_some((true, count, width))
             }
         });
-        let name = sidebar_name(
-            window,
-            title,
-            room - badge.as_ref().map_or(0., |(_, _, width)| *width),
-        );
+        // Only paths get leading elision. Let the row truncate a branch once,
+        // at its actual width after the status and close controls are laid out.
+        let name = if checkout.branch.is_some() {
+            title.to_owned()
+        } else {
+            sidebar_name(
+                window,
+                title,
+                room - badge.as_ref().map_or(0., |(_, _, width)| *width),
+            )
+        };
         let icon = if checkout.is_missing {
             IconName::FolderX
         } else if self.navigation.home.as_deref() == Some(&id) {
@@ -2896,6 +2900,43 @@ impl TerminalWindow {
             .bg(self.frame.material.panel(&roles))
             .child(
                 div()
+                    .id("workspaces-heading")
+                    .test_support()
+                    .h(px(HEADER_HEIGHT))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .pl(px(INSET))
+                    .pr(px(6.))
+                    .text_size(px(ROW_TEXT_PX))
+                    .text_color(roles.text)
+                    .child(
+                        div()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child("Workspaces"),
+                    )
+                    .child(
+                        Button::new("add-workspace")
+                            .text()
+                            .small()
+                            .compact()
+                            .icon(IconName::Plus)
+                            .accessibility_label("Open directory")
+                            .resting_tooltip(format!(
+                                "Open directory — {}",
+                                crate::app::OPEN_DIRECTORY_HINT
+                            ))
+                            .disabled(
+                                self.interaction.opening || self.interaction.closing || dragging,
+                            )
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                app.choose_directory(window, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
                     .id("navigation-scroll")
                     .flex_1()
                     .min_h_0()
@@ -2905,47 +2946,6 @@ impl TerminalWindow {
                     .flex_col()
                     .overflow_y_scroll()
                     .track_scroll(&self.frame.scroll)
-                    // Scroll away with the tree. A fixed header would take
-                    // another row from the shortest stacked layout.
-                    .child(
-                        div()
-                            .id("workspaces-heading")
-                            .test_support()
-                            .h(px(HEADER_HEIGHT))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .pl(px(INSET))
-                            .pr(px(6.))
-                            .text_size(px(ROW_TEXT_PX))
-                            .text_color(roles.text)
-                            .child(
-                                div()
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .child("Workspaces"),
-                            )
-                            .child(
-                                Button::new("add-workspace")
-                                    .text()
-                                    .small()
-                                    .compact()
-                                    .icon(IconName::Plus)
-                                    .accessibility_label("Open directory")
-                                    .resting_tooltip(format!(
-                                        "Open directory — {}",
-                                        crate::app::OPEN_DIRECTORY_HINT
-                                    ))
-                                    .disabled(
-                                        self.interaction.opening
-                                            || self.interaction.closing
-                                            || dragging,
-                                    )
-                                    .on_click(cx.listener(|app, _, window, cx| {
-                                        app.choose_directory(window, cx);
-                                    })),
-                            ),
-                    )
                     .children(rows)
                     .vertical_scrollbar(&self.frame.scroll),
             )

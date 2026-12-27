@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.12.2
+
+- Keep **Workspaces** and the **+** button visible while the tree scrolls.
+- Separate workdirs with the same gap whether expanded or folded, without horizontal lines.
+- Shorten long branch names only at the end, keeping prefixes such as `fix/` visible.
+
 ## 1.12.1
 
 - Keep the tenth command fully visible above the palette footer when interface text scales.
