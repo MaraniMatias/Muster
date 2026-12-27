@@ -2,6 +2,7 @@
 
 ## 1.12.0
 
+- Keep the tenth command fully visible above the palette footer when interface text scales.
 - Show non-Git folders once. Open directories with **+** in the Workspaces header instead of a duplicate footer button. Keep **New terminal** below the sessions.
 - Introduce the Summit app icon and slimmer, quieter scrollbars.
 - Fix Linux D-Bus disconnections on unknown header fields and flags (RUSTSEC-2026-0724) with zbus 6.9.0 and a pinned backport for clients on 5.19.0.

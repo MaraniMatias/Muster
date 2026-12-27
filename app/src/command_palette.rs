@@ -314,7 +314,7 @@ pub(crate) fn open(
         cx,
         state,
         |dialog, cx| compact_dialog(dialog, cx, "Commands"),
-        move |state, _, _| {
+        move |state, window, _| {
             let view = view.clone();
             let actions = actions.clone();
             let items = actions
@@ -367,6 +367,8 @@ pub(crate) fn open(
                 });
             Command::new(state)
                 .aria_label("Commands")
+                // Command's virtual list adds a quarter rem at each end.
+                .max_h(px(10. * ROW_HEIGHT) + rems(0.5).to_pixels(window.rem_size()))
                 .bordered(false)
                 .placeholder("Search commands…")
                 .items(items)

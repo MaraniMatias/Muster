@@ -183,6 +183,7 @@ disables the action without changing the saved panel preference.
 Commands, Find files and Sessions share a compact list and a footer with the
 available keys. Empty lists do not suggest Enter. Commands display their
 existing bindings and keep the selection synchronized with the filtered list.
+The Commands list fits ten compact rows plus its scaled padding above the footer.
 
 The window has two shapes, and the Files and Changes panel is in one of them.
 Beside the body, it is a column of its own at the right of the window; under

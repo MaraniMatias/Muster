@@ -6368,6 +6368,25 @@ fn cancelling_a_picker_on_its_first_frame_preserves_terminal_focus(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn command_palette_fits_ten_results_above_the_footer(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    add_terminal(&fixture, cx);
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("titlebar-commands", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        let last = window.find("command-result-9").bounds();
+        assert!(last.bottom() <= window.find("commands-footer").bounds().top());
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
 fn command_palette_opens_all_changes_and_blocks_shortcuts_while_searching(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
     let prefix = if cfg!(target_os = "macos") {

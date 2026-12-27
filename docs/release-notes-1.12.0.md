@@ -18,6 +18,7 @@ Muster 1.12.0 makes it easier to switch between terminals, edit several files at
 - **Editing:** Browse files in a temporary preview. Double-click or edit to keep one open. Switch between unsaved documents without a prompt. Save All checks each original file before writing.
 - **Review:** Select line ranges, collapse drafts and propose replacements. Copy and Markdown export recheck excerpts against the selected Git comparison, even for files you haven't opened.
 - **Appearance:** Meet Summit, the new amber M icon. Scrollbars are thinner and less prominent. Glass panels respect reduced transparency and contrast preferences. You can adjust interface text independently of terminal and editor text.
+- **Commands:** The first ten results fit above the keyboard hints without clipping the last row.
 - **Terminal and files:** Improved focus, pasted text handling, image cleanup, link detection, file search, table parsing and Pi status updates.
 
 ## Linux security fix
