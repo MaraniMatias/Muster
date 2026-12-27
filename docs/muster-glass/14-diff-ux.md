@@ -4,7 +4,7 @@
 
 **P07d.1–4 implemented locally.** [Action plan](13-compact-migration.md#current-work-and-queued-requests). Headless macOS captures cover in-place editing and collapsed drafts at both sizes. Native interaction remains unverified.
 
-**Keep:** click or drag in the + lane, immediate focus below the range, draggable endpoints, independent source selection and copy, keyboard access, and separate Save and Send actions. Preserve old/new coordinates, hunk and byte limits, stale-anchor protection and delivery rules.
+**Keep:** click or drag in the + lane, immediate focus below the range, draggable endpoints, independent source selection and copy, keyboard access, and separate Save note, Copy review and Save as Markdown actions. Preserve old/new coordinates, hunk and byte limits, stale-anchor protection and export rules.
 
 **Before P07d:** four arrows compete with the range label. The input starts at one line while two blue borders, instructions and actions take most of the space. Editing duplicates the saved text above the editor. Suggest changes is in the toolbar, away from the writing area. On wide screens the buttons sit far from the text.
 
@@ -64,8 +64,8 @@ The place where the pointer goes down decides what the drag means. Only the narr
 
 - [Pointer handling](../../app/src/diff/comment_lane.rs) uses the public marker and decoration APIs. The lane costs one row-height of width and does not expand on hover. Wrapped source, pinned headers and annotations use painted positions. A drag can finish over source. Releasing off the patch cancels. Holding within 28 px of a valid edge advances one source row per 85 ms tick.
 - [Range validation](../../app/src/review/range.rs) uses [patch coordinates](../../core/src/review.rs) from a single loaded file and hunk. The 8 KiB limit includes UTF-8 and newlines. A mixed-side drag is rejected. Moving the start explicitly from an addition to the removed block above it selects old code. Context uses its actual old or new number.
-- [Draft ownership](../../app/src/review.rs) stays with the same text input. Neither the preview nor the saved mark takes the toolkit's selection. The editor, Copy note, Copy review and delivery retain their separate actions. A different comparison cannot inherit an unfinished range. No vendor or persistence changes.
-- With the diff focused, select lines with Shift+Up/Down, then Option+Return (Alt+Enter). While writing, Ctrl+Alt+Up/Down moves the start. Add Shift to move the end. Plain Return inserts a newline. Cmd+Return saves on macOS. Escape cancels a held gesture before it cancels a draft.
+- [Draft ownership](../../app/src/review.rs) stays with the same text input. Neither the preview nor the saved mark takes the toolkit's selection. The editor, Copy note, Copy review and Markdown file export retain their separate actions. A different comparison cannot inherit an unfinished range. No vendor or persistence changes.
+- With the diff focused, select lines with Shift+Up/Down, then Option+Return (Alt+Enter). While writing, Ctrl+Alt+Up/Down moves the start. Add Shift to move the end. Plain Return inserts a newline. Cmd+Return saves on macOS. Escape cancels a held gesture first. In the editor it folds changed work and closes an empty or unchanged draft.
 
 ## Verification
 

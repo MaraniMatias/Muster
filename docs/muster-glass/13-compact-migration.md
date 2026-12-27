@@ -1,4 +1,4 @@
-# Compact migration · P01 audit and P02 design system
+# Muster Glass · Implementation status and acceptance plan
 
 [Guide](README.md) · [Concept gallery](10-gallery.md) · [Product behavior](../product.md) · [Acceptance cases](11-validation.md)
 
@@ -6,7 +6,21 @@
 
 ## Current work and queued requests
 
-- **[P07f.2 · Multiple unsaved files](#p07e-and-p07f--navigation-and-workdir-order)** implemented locally after the preview pass. Native confirmation pending on the Drafts build.
+**Checkpoint · 2026-12-26 · macOS arm64 · `1d9491d` · Rust 1.100.1.** This section takes precedence over earlier per-slice instructions. P01–P10 have implementation and automated evidence. P11 has automated coverage, not native sign-off. P12 has not started. An earlier screenshot or an older launcher cannot establish acceptance of this revision.
+
+| Step | Status and next action |
+| --- | --- |
+| Local checks | **Passed.** Locked workspace: 973 tests (777 app, 191 core, 5 integration). Clippy with warnings denied, formatting and the three Node runner tests passed. All 12 opt-in nonvisual tests passed serially in Release, including 100 editor/PTY cycles and six idle PTYs. The thirteenth opt-in test, the Metal gallery, was deliberately not run. The eight focused checks in [validation](11-validation.md#automated-checks) are a subset, not another eight passes. |
+| 1 · Settings preflight | **Open.** The baseline could write `terminal.followWorktree` as `both` or `agent`; [current settings](../../core/src/settings.rs) accept only `off` and `cd`. A rejected file makes [startup](../../app/src/settings.rs) use defaults for the whole profile. Verify both cases in temporary fixtures, preserve the original bytes and document manual recovery. No migration, silent conversion or production-profile edit. This is a source comparison, not a finding about the user's files. |
+| 2 · Native handoff | **Prepare after preflight.** Use [G00](00-isolation.md) and a fresh, identified Release binary from the final candidate. Record its source revision, hash, DEV profile and fixture identities. The P07, Preview, Drafts and Compact launchers are historical. Use separate disposable fixtures for multi-worktree edits, staged vs disk context, and review export. Do not rely on a specific temporary folder surviving. |
+| 3 · macOS acceptance | **Waiting for the user.** Refresh the gallery only when authorized. Run [A01–A12](11-validation.md#native-acceptance-paths) on the same candidate. Recheck saved and dirty files, notes, controls, focus and real Pi. Record native input, IME, materials, trackpad, mixed displays, sleep/wake, relaunch and resource measurements separately. Package launch and OS notifications need the appropriate build and permission. Resolve failures before advancing. |
+| 4 · Linux | **Last, on hold.** After macOS acceptance and explicit permission, use [P12](11-validation.md#linux-native-checks). No Linux work, distribution, version change or publication is implied. |
+
+The next macOS CI run is independent evidence, not something local tests can certify. The earlier performance samples below are historical comparisons, not native latency guarantees. No new drag-and-drop work or dedicated screen-reader pass is in scope. Preserve existing controls and native accessibility.
+
+### Implemented work awaiting native checks
+
+- **[P07f.2 · Multiple unsaved files](#p07e-and-p07f--navigation-and-workdir-order)** implemented locally after the preview pass. Verify on the final candidate.
 - **[P07i · Range controls](14-diff-ux.md#p07i--range-controls)** implemented locally. Mouse and trackpad validation is still open.
 - **[P07g · Expand context](#p07g--expand-context)**, **[P07h · File actions](#p07h--file-actions)** and **[P07j · Review suggestions](#p07j--review-suggestions)** committed locally through `77299b1`.
 - **P07k · Review menu** committed through `a5794f9`. **P07l · Glass overlays** committed in `4b52381`. [Release measurements](#post-p07l--release-measurements) refreshed after the feedback pass.
@@ -17,7 +31,7 @@
 - **P11 · Terminal lifecycle:** automated pass complete. See [results and remaining manual checks](#terminal-lifecycle-and-recovery).
 - **Last · P12:** Linux desktop checks wait until all UI/UX work and native macOS validation are complete. Distribution is a separate decision.
 
-**Compact work surfaces · Local follow-up.** Removed the editor's outer inset and matched source and patch toolbars to their pane backgrounds with 2 px edge padding. At 900 and 1440 px, headless bounds and pixel checks cover Graphite and Glass. Compare the terminal, Files and Changes in the Compact DEV build before native sign-off.
+**Compact work surfaces · Local follow-up.** Removed the editor's outer inset and matched source and patch toolbars to their pane backgrounds with 2 px edge padding. At 900 and 1440 px, headless bounds and pixel checks cover Graphite and Glass. Compare the terminal, Files and Changes on the final DEV candidate before sign-off.
 
 ## P07e and P07f · Navigation and workdir order
 
@@ -644,7 +658,7 @@ and Glass on white, black and blue. Not every scene has every variant.
 the system folder picker, real window controls and menus,
 keyboard focus, Reduce Transparency, mixed-scale displays, panel resizing,
 fast trackpad scrolling, busy close, sleep/wake and relaunch. Check host
-permissions, notifications and external agent delivery separately. Fix
+permissions, notifications and manual Markdown export separately. Fix
 any issues found here before starting P12. No Linux work in this pass.
 
 ## Post-P07l · Release measurements
@@ -773,7 +787,7 @@ macOS arm64, Rust 1.100.1: the combined Release turnover and idle probes finishe
 | CI reliability · P10 | [Prior failure](https://github.com/MaraniMatias/Muster/actions/runs/49703791027): Bash 3.2 treated an empty profile argument array as unset. The [runner](../../scripts/perf-native.sh) now includes the harness separator in both profiles. | Check the next macOS CI run. The [regression test](../../scripts/perf-native.test.mjs) is part of CI and local release checks. |
 | P03–P04 | [Sidebar](../../app/src/sidebar.rs) builds expanded rows and action closures on render. | [Session row follow-up](#sidebar-follow-up--256-sessions) reduced redraw cost. Profile large real trees before introducing caches or virtualizing controls. Preserve drag regions, active-item reveal, focus and the pinned footer. |
 | P05–P06 | [Session results](../../app/src/command_palette/sessions.rs) and the [tree](../../app/src/inspector.rs) still prepare data beyond visible controls. | Measure filter churn, repeated folder walks, width cache growth and repaint costs. Preserve normalized search, current-owner validation, fixed scroll stride and late async-result rejection. |
-| P07–P09 | Review actions and presentation, document lifecycle and settings layout span large modules. | Extract reusable presentation only at a verified second use. Keep one authority for dirty navigation, draft and delivery state. Audit empty, loading, no-result, denied, stale, recovery, disabled, drag and hover states for each surface. |
+| P07–P09 | Review actions and presentation, document lifecycle and settings layout span large modules. | Extract reusable presentation only at a verified second use. Keep one authority for dirty navigation, draft and export state. Audit empty, loading, no-result, denied, stale, recovery, disabled, drag and hover states for each surface. |
 | P10 | The short PTY test and headless timings do not measure interactive memory or foreground latency. | Profile real idle and active CPU, memory, long-session growth, large document open vs retained redraw and Glass vs Graphite. Review dependency warnings and duplicate code independently of visual acceptance. |
 | P11 | The synthetic scenes cannot establish native parity. | Recheck the whole macOS workflow in an isolated profile. Include menus, context actions, accessibility, full screen, mixed scale, recovery, package launch and notifications. |
 | P12 | No native Linux observation. | Run [the Linux checklist](11-validation.md#linux-native-checks) last. Treat distribution as a separate decision. |

@@ -1,6 +1,6 @@
 # Muster Glass · implementation guide
 
-**Active: [compact migration](13-compact-migration.md) in `feat/muster-glass`.** The baseline is `923e809`. The [first-pass assessment](12-decisions.md#macos-candidate) covers functionality, not visual acceptance. Work on macOS first and leave [Linux desktop checks](11-validation.md#linux-native-checks) for P12.
+**Active: [compact migration](13-compact-migration.md) in `feat/muster-glass`.** Start with the [current checkpoint and remaining checks](13-compact-migration.md#current-work-and-queued-requests). The baseline is `923e809`. The [first-pass assessment](12-decisions.md#macos-candidate) covers functionality, not visual acceptance. Work on macOS first and leave [Linux desktop checks](11-validation.md#linux-native-checks) for P12.
 
 Optimize the everyday loop: watch Pi in one worktree, edit in Neovim in another, review the changes, then take a Markdown review back to Pi. A person should be able to see who needs attention, where input will go and which checkout a review belongs to without opening a menu. Prioritize macOS. Keep the same actions and information on Linux with opaque Graphite panels.
 

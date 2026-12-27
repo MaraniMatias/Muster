@@ -13,7 +13,7 @@ Use synthetic data in an isolated lab or an existing Rust test harness. Do not c
 | F1 · Navigation | Independent test repository with main, feat/quick-find and fix/scroll; a second repository with a matching basename; a plain directory; nested root; long branch; Unicode path; live Pi, nvim and shell sessions in more than one checkout. Include folded and unavailable targets. |
 | F2 · Input | Disposable PTY input recorder for benign test sequences, known cell markers, alternate-screen and mouse-mode fixture; clean Neovim plus representative config; verified Pi only if available in the lab. Never capture personal keystrokes. |
 | F3 · Readers | Markdown with links and fenced code, SVG, Rust text, empty and read-only files, same names in siblings, deep directories, CSV/TSV/PSV with quoted multiline fields and mixed values, wide rows, files at and above existing parser limits. |
-| F4 · Review | Changes on both sides, removed file, staged content different from disk, missing named base in the second repository, note on each side, outdated note, draft and delayed completion. Use the project's test doubles for service states, not a production endpoint. |
+| F4 · Review | Changes on both sides, removed file, staged content different from disk, missing named base in the second repository, note on each side, outdated note, draft and delayed completion. Use a disposable export folder and the test clipboard. No external delivery provider is required. |
 | F5 · Appearance | Black, white, saturated and patterned synthetic backdrops; 900×600, 1440×884 and a large display; minimum, default and maximum fonts; standard and increased contrast; transparency enabled and reduced. |
 
 ## Automated checks
@@ -27,6 +27,9 @@ rustup run 1.100.1 cargo test --locked -p muster-core pty::
 rustup run 1.100.1 cargo test --locked -p muster --lib the_files_panel_can_be_moved_under_the_sidebar
 rustup run 1.100.1 cargo test --locked -p muster --lib command_palette_filters_commands_and_restores_terminal_focus
 rustup run 1.100.1 cargo test --locked -p muster --lib a_pi_row_says_what_pi_is_doing
+rustup run 1.100.1 cargo test --locked -p muster --lib a_pi_terminal_row_says_what_pi_is_doing
+rustup run 1.100.1 cargo test --locked -p muster --lib returning_from_source_restores_the_patch_and_editor_independently
+rustup run 1.100.1 cargo test --locked -p muster --lib save_all_rechecks_edits_made_while_another_file_is_being_written
 rustup run 1.100.1 cargo test --locked -p muster --lib copying_a_review_completes_only_the_included_notes_without_saving
 rustup run 1.100.1 cargo test --locked -p muster --lib a_finished_save_cannot_close_a_replacement_draft
 rustup run 1.100.1 cargo fmt --all --check
@@ -49,7 +52,21 @@ Review the full diff, including new files (not present in `git diff` by default)
 
 Exercise GPUI behavior through actual mounted views, actions, key dispatch and stable test IDs. Await the framework's task/layout completion rather than introducing sleeps. Assert target focus, side effects and retained data, not just the presence of a label. Do not duplicate production logic in tests.
 
+For the optional nonvisual pass, use a separate lab target. These commands
+exclude the gallery, do not launch the desktop and do not exercise Linux:
+
+```sh
+rustup run 1.100.1 cargo test --locked --release --target-dir target/glass-lab/checkpoint -p muster --lib -- --ignored --skip capture_workspace_surfaces --test-threads=1 --nocapture
+rustup run 1.100.1 cargo test --locked --release --target-dir target/glass-lab/checkpoint -p muster-core --lib -- --ignored --test-threads=1
+node --test scripts/perf-native.test.mjs
+```
+
 ## Native acceptance paths
+
+When the user requests the macOS pass, follow [G00](00-isolation.md).
+Record the candidate revision and binary hash. Use the same identified
+build across cases; earlier task launchers and screenshots are not
+evidence for the current candidate.
 
 ### A00 · Isolation and identity (F1)
 
@@ -77,7 +94,7 @@ Use the [keyboard matrix](06-terminal.md) in normal and insert mode. Confirm spl
 
 ### A06 · Switcher (F1 + F3)
 
-Search a duplicate session by branch and confirm it. Cancel a second search. In a dirty document select a terminal, cancel the prompt, then exercise Save, failed Save and Discard independently. Simulate target exit between selection and continuation. No accidental fallback, lost draft or stale dialog close. Verify keyboard-only recovery with zero matches.
+Search a duplicate session by branch and confirm it. Cancel a second search. Select a terminal from a dirty document without a prompt. Return and check text, caret and scroll. Close the edited row and cancel. Exercise Save, failed Save, Discard and closing with multiple drafts independently. Simulate target exit between selection and continuation. No accidental fallback, lost draft or stale dialog close. Verify keyboard-only recovery with zero matches.
 
 ### A07 · Files and readers (F3)
 
@@ -106,7 +123,7 @@ in separate rows when completing this check.
 
 ### A12 · Accessibility and platform parity (F5)
 
-Run keyboard-only and with available screen readers. Inspect names for close, disclosure, dock, note buttons, settings choices and picker results. Check selected-hover, focus-visible, disabled-primary, errors and high contrast. Keep system-owned Linux controls usable in both tiled and floating modes. No new animation. Check every essential action in opaque mode.
+Run keyboard-only and inspect the native accessibility tree. No dedicated screen-reader pass is required. Inspect names for close, disclosure, dock, note buttons, settings choices and picker results. Check selected-hover, focus-visible, disabled-primary, errors and high contrast. Keep system-owned Linux controls usable in both tiled and floating modes. No new animation. Check every essential action in opaque mode.
 
 ## macOS checks without desktop automation
 
