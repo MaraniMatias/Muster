@@ -3,6 +3,8 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { PATCHED_ZBUS_DIR, PATCHED_ZBUS_TREE_SHA256 } from "./patched-zbus.mjs";
+import { vendoredTreeSha256 } from "./vendor-tree.mjs";
 import {
   acceptedAdvisory,
   auditPackages,
@@ -543,6 +545,41 @@ test("the former block-buffer exception no longer bypasses the audit", () => {
   assert.equal(acceptedAdvisory({ ...advisory, packages: ["block-buffer@0.12.0"] }), null);
   assert.equal(blockingAdvisories([{ ...advisory, packages: ["block-buffer@0.12.0"] }]).length, 1);
   assert.equal(acceptedAdvisory({ ...advisory, identifiers: ["GHSA-0000-0000-0000"] }), null);
+});
+
+test("only the verified zbus backport covers the D-Bus advisory", async () => {
+  const pkg = {
+    id: "path+file:///fixture#zbus@5.19.0", name: "zbus", version: "5.19.0",
+    source: null, manifest_path: join(PATCHED_ZBUS_DIR, "Cargo.toml"),
+  };
+  const parse = (entry) => parseCargoMetadata({ workspace_members: [APP_ID], packages: [entry] })[0];
+  const patched = parse(pkg);
+  const registry = parse({ ...pkg, source: CRATES_IO_SOURCE });
+  assert.throws(() => parse({ ...pkg, manifest_path: "/other/Cargo.toml" }), /unsupported external path/);
+  const check = (packages, id = "RUSTSEC-2026-0724", aliases = ["GHSA-pw6x-mf6v-82h4"]) =>
+    auditPackages(packages, {
+      fetchImpl: async (_, { method }) => method === "POST"
+        ? queryResult(packages.map(() => id))
+        : jsonResponse(vuln(id, aliases)),
+    });
+  const findings = await check([patched]);
+  assert.equal(findings.length, 1);
+  assert.match(acceptedAdvisory(findings[0]).reason, /verified backport/);
+  assert.equal(blockingAdvisories(findings).length, 0);
+  for (const copies of [[registry], [patched, registry], [{ ...patched }]]) {
+    assert.equal(blockingAdvisories(await check(copies)).length, 1);
+  }
+  assert.equal(blockingAdvisories(await check([patched], "RUSTSEC-2026-9999", [])).length, 1);
+  assert.equal(blockingAdvisories(await check([patched], "RUSTSEC-2026-0724", ["OTHER"])).length, 1);
+});
+
+test("changing the zbus parser invalidates its pin", (t) => {
+  const copy = mkdtempSync(join(tmpdir(), "muster-zbus-"));
+  t.after(() => rmSync(copy, { recursive: true, force: true }));
+  cpSync(PATCHED_ZBUS_DIR, copy, { recursive: true });
+  assert.equal(vendoredTreeSha256(copy), PATCHED_ZBUS_TREE_SHA256);
+  writeFileSync(join(copy, "src/message/header.rs"), "// modified");
+  assert.notEqual(vendoredTreeSha256(copy), PATCHED_ZBUS_TREE_SHA256);
 });
 
 test("OSV identifiers and aliases deduplicate across affected packages", async () => {

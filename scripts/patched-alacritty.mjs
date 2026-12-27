@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { realpathSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { vendoredTreeSha256 } from "./vendor-tree.mjs";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -17,33 +17,7 @@ export const PATCHED_ALACRITTY_TREE_SHA256 = "845b19ba05d064dc640dab2261d895fd45
 const VERIFIED_PATCH = Symbol("verified patched alacritty");
 
 export function patchedAlacrittyTreeSha256(root = PATCHED_ALACRITTY_DIR) {
-  const rootInfo = lstatSync(root);
-  if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) throw new Error("vendored alacritty root is not a directory");
-
-  const files = [];
-  function visit(directory) {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const path = join(directory, entry.name);
-      const info = lstatSync(path);
-      if (info.isSymbolicLink()) throw new Error("vendored alacritty contains a symbolic link");
-      if (info.isDirectory()) visit(path);
-      else if (info.isFile()) files.push(path);
-      else throw new Error("vendored alacritty contains a non-regular file");
-    }
-  }
-  visit(root);
-
-  const hash = createHash("sha256");
-  for (const path of files.sort((a, b) => {
-    const left = relative(root, a);
-    const right = relative(root, b);
-    return left < right ? -1 : left > right ? 1 : 0;
-  })) {
-    const contents = readFileSync(path);
-    hash.update(relative(root, path).split(sep).join("/")).update("\0");
-    hash.update(String(contents.length)).update("\0").update(contents).update("\0");
-  }
-  return hash.digest("hex");
+  return vendoredTreeSha256(root);
 }
 
 export function isPatchedAlacrittyMetadata(pkg) {
