@@ -274,6 +274,27 @@ impl Navigation {
         }
     }
 
+    /// A drop lands immediately before the next live session, after the views
+    /// and pending launches drawn above it. Menu moves only swap live sessions.
+    pub(crate) fn move_drop_slot(&mut self, checkout: &str, from: usize, to: usize) {
+        self.remove_slot(checkout, self.session_slot(checkout, from));
+        self.insert_slot(checkout, to);
+    }
+
+    fn insert_slot(&mut self, target: &str, index: usize) {
+        let slot = self.session_slot(target, index);
+        for view in &mut self.views {
+            if view.pin.checkout_id == target && view.before > slot {
+                view.before += 1;
+            }
+        }
+        for (id, before) in &mut self.pending_slots {
+            if *before >= slot && self.pending.get(id).is_some_and(|owner| owner == target) {
+                *before += 1;
+            }
+        }
+    }
+
     pub(crate) fn slot_count(&self, checkout: &str) -> usize {
         self.checkout(checkout).map_or(0, |c| c.sessions.len())
             + self
@@ -435,23 +456,13 @@ impl Navigation {
                 .sessions
                 .len(),
         );
-        let slot = self.session_slot(target, index);
+        self.insert_slot(target, index);
         let destination = self
             .repos
             .iter_mut()
             .flat_map(|repo| &mut repo.checkouts)
             .find(|checkout| checkout.id == target)
             .expect("validated destination");
-        for view in &mut self.views {
-            if view.pin.checkout_id == target && view.before > slot {
-                view.before += 1;
-            }
-        }
-        for (id, before) in &mut self.pending_slots {
-            if *before >= slot && self.pending.get(id).is_some_and(|owner| owner == target) {
-                *before += 1;
-            }
-        }
         destination
             .sessions
             .insert(index.min(destination.sessions.len()), session);
@@ -1126,6 +1137,35 @@ mod tests {
         });
         nav.finish_terminal_request("failed");
         assert_eq!(slots(&nav), [0, 1, 2]);
+    }
+
+    #[test]
+    fn drop_slots_preserve_view_and_pending_launch_order_in_both_directions() {
+        let (_dir, mut nav, id) = fixture();
+        let pin = |kind| ViewPin {
+            checkout_id: id.clone(),
+            kind,
+            path: Some("same.rs".into()),
+        };
+        nav.add_session(session("one", &id), None);
+        nav.pin_view(pin(ViewKind::Preview));
+        nav.add_session(session("two", &id), None);
+        nav.reserve_terminal("pending", &id);
+        nav.pin_view(pin(ViewKind::Diff));
+        nav.add_session(session("three", &id), None);
+        let slots = |nav: &Navigation| nav.views_in(&id).map(|(n, _)| n).collect::<Vec<_>>();
+
+        nav.move_session("one", &id, 1).unwrap();
+        assert_eq!(slots(&nav), [1, 3]);
+        assert!(nav.pending_slot(&id, 2));
+        nav.move_drop_slot(&id, 0, 1);
+        assert_eq!(slots(&nav), [0, 2]);
+        assert!(nav.pending_slot(&id, 1));
+
+        nav.move_session("one", &id, 0).unwrap();
+        nav.move_drop_slot(&id, 1, 0);
+        assert_eq!(slots(&nav), [0, 3]);
+        assert!(nav.pending_slot(&id, 2));
     }
 
     #[test]

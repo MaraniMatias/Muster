@@ -804,6 +804,32 @@ impl TerminalWindow {
         }
     }
 
+    pub(crate) fn drop_terminal(
+        &mut self,
+        id: &str,
+        target: &str,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let position = |app: &Self| {
+            app.navigation
+                .checkout(target)?
+                .sessions
+                .iter()
+                .position(|session| session.id == id)
+        };
+        let from = position(self);
+        self.move_terminal(id, target, index, window, cx);
+        // Cross-checkout moves already remove and insert the entire slot.
+        if let Some(from) = from
+            && from != index
+            && position(self) == Some(index)
+        {
+            self.navigation.move_drop_slot(target, from, index);
+        }
+    }
+
     // Re-read the source when opening a menu and again on activation.
     // A foreground process can cause a follow-worktree move in between.
     fn menu_session_index(&self, id: &str, source: &str) -> Option<(usize, usize)> {

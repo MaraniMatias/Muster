@@ -3226,7 +3226,7 @@ impl TerminalWindow {
                     if let Some(source_index) = source_index {
                         let index = *index;
                         if checkout_id != source_checkout || index != source_index {
-                            self.move_terminal(session_id, checkout_id, index, window, cx);
+                            self.drop_terminal(session_id, checkout_id, index, window, cx);
                         }
                     }
                 }

@@ -3409,6 +3409,39 @@ fn sidebar_drag_reorders_a_terminal_and_retains_its_pty(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn sidebar_drag_lands_after_the_preview_at_the_append_marker(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    let preview = ViewPin {
+        checkout_id: fixture.checkout.clone(),
+        kind: ViewKind::Preview,
+        path: Some("code.rs".into()),
+    };
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            app.navigation.preview_view(preview.clone());
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let first = format!("select-session-{}", fixture.sessions[0]);
+        let second = format!("select-session-{}", fixture.sessions[1]);
+        let append = format!("new-terminal-{}", fixture.checkout);
+        let from = window.find(first.clone()).bounds().center();
+        let to = window.find(append.clone()).bounds().center();
+        pointer_down(window, from, cx);
+        pointer_move(window, to, Some(MouseButton::Left), cx);
+        assert!(window.find("select-view-code.rs").bounds().bottom() <= to.y);
+        assert!(to.y < window.find(append).bounds().top());
+        pointer_up(window, to, cx);
+        let file = window.find("select-view-code.rs").bounds();
+        assert!(window.find(second).bounds().bottom() <= file.top());
+        assert!(file.bottom() <= window.find(first).bounds().top());
+        assert!(fixture.view.read(cx).navigation.is_preview(&preview));
+    })
+    .unwrap();
+    dispose(&fixture, cx);
+}
+
+#[gpui_kit::test]
 fn sidebar_drag_moves_a_terminal_to_another_checkout_without_restarting_it(
     cx: &mut TestAppContext,
 ) {
