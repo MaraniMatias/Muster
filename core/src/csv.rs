@@ -105,7 +105,7 @@ impl Table {
 /// The delimiter a text is written with.
 ///
 /// A hint answers outright: `.tsv` and `.psv` are written with a character no
-/// detection would have to guess. Otherwise the first lines are counted, and
+/// detection would have to guess. Otherwise the first records are counted, and
 /// the delimiter that separates the same number of fields on every one of them
 /// wins; a file that holds none of the four is a comma, because a file named
 /// `.csv` is a comma-separated one more often than it is anything else.
@@ -117,7 +117,10 @@ pub fn detect_delimiter(text: &str, hint: Option<Delimiter>) -> Delimiter {
     let mut best_score = 0usize;
     let mut best_fallback = 0usize;
     for candidate in Delimiter::CANDIDATES {
-        let counts = field_counts(text, candidate);
+        let counts = records_of(text, candidate)
+            .take(20)
+            .map(|(_, count)| count)
+            .collect::<Vec<_>>();
         // A delimiter that separates nothing is not a delimiter, and one that
         // separates a different number of fields on every line is a character
         // that happens to occur in the text.
@@ -151,34 +154,38 @@ pub fn detect_delimiter(text: &str, hint: Option<Delimiter>) -> Delimiter {
     best
 }
 
-/// The number of fields each of the first lines holds, for one delimiter.
-///
-/// Only the head of the file is read: a delimiter is decided by the shape of
-/// the first records, and counting every line of a large file to learn what its
-/// first line already says is work a preview does not need.
-fn field_counts(text: &str, delimiter: Delimiter) -> Vec<usize> {
+/// Find record boundaries once per candidate without allocating fields.
+/// An empty slice is a blank physical record, not an explicitly quoted "".
+fn records_of(text: &str, delimiter: Delimiter) -> impl Iterator<Item = (&str, usize)> {
     let separator = delimiter.as_char();
-    let mut counts = Vec::new();
-    for line in text.lines().take(20) {
-        let mut fields = 1usize;
+    let mut chars = text.char_indices().peekable();
+    let mut start = 0;
+    std::iter::from_fn(move || {
+        if start == text.len() {
+            return None;
+        }
+        let mut fields = 1;
         let mut quoted = false;
-        let mut characters = line.chars().peekable();
-        while let Some(character) = characters.next() {
-            match character {
-                '"' => {
-                    if quoted && characters.peek() == Some(&'"') {
-                        characters.next();
-                    } else {
-                        quoted = !quoted;
-                    }
+        let mut field_start = true;
+        while let Some((at, ch)) = chars.next() {
+            match ch {
+                '"' if quoted && chars.next_if(|(_, next)| *next == '"').is_some() => {}
+                '"' if quoted || field_start => quoted = !quoted,
+                '\r' | '\n' if !quoted => {
+                    let record = &text[start..at];
+                    let crlf = ch == '\r' && chars.next_if(|(_, next)| *next == '\n').is_some();
+                    start = at + 1 + usize::from(crlf);
+                    return Some((record, fields));
                 }
-                character if character == separator && !quoted => fields += 1,
+                value if !quoted && value == separator => fields += 1,
                 _ => {}
             }
+            field_start = !quoted && ch == separator;
         }
-        counts.push(fields);
-    }
-    counts
+        let record = &text[start..];
+        start = text.len();
+        Some((record, fields))
+    })
 }
 
 /// A delimited text read as a table.
@@ -189,23 +196,23 @@ fn field_counts(text: &str, delimiter: Delimiter) -> Vec<usize> {
 pub fn parse(text: &str, hint: Option<Delimiter>, max_rows: usize) -> Table {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let delimiter = detect_delimiter(text, hint);
-    let mut records = records_of(text, delimiter);
-    // A file that ends with a line break holds no record after it, and a record
-    // of one empty field at the very end is a break that was written twice.
-    if records
-        .last()
-        .is_some_and(|record| record.len() == 1 && record[0].is_empty())
-    {
-        records.pop();
-    }
-    let mut records = records.into_iter();
-    let columns = records.next().unwrap_or_default();
-    let mut rows: Vec<Vec<String>> = Vec::new();
-    let mut total = 0usize;
-    for record in records {
-        total += 1;
-        if rows.len() < max_rows {
-            rows.push(record);
+    // Count the entire source but only allocate cells for the header and
+    // retained records. Ignore the final bare blank line, never a quoted one.
+    let mut records = records_of(text, delimiter).peekable();
+    let mut columns = Vec::new();
+    let mut rows = Vec::new();
+    let mut total = 0;
+    while let Some((record, fields)) = records.next() {
+        if record.is_empty() && records.peek().is_none() {
+            break;
+        }
+        if columns.is_empty() {
+            columns = parse_record(record, delimiter, fields);
+        } else {
+            total += 1;
+            if rows.len() < max_rows {
+                rows.push(parse_record(record, delimiter, fields));
+            }
         }
     }
     let width = rows
@@ -214,7 +221,6 @@ pub fn parse(text: &str, hint: Option<Delimiter>, max_rows: usize) -> Table {
         .chain(std::iter::once(columns.len()))
         .max()
         .unwrap_or(0);
-    let mut columns = columns;
     columns.resize(width, String::new());
     let rows = rows
         .into_iter()
@@ -233,15 +239,10 @@ pub fn parse(text: &str, hint: Option<Delimiter>, max_rows: usize) -> Table {
     }
 }
 
-/// Every record of a text, in order.
-///
-/// A record ends at a line break outside quotes, so a quoted field may hold
-/// one. A doubled quote inside a quoted field is one quote. A break written as
-/// `\r\n` is one break.
-fn records_of(text: &str, delimiter: Delimiter) -> Vec<Vec<String>> {
+/// Unescape a record whose outer line terminator has already been removed.
+fn parse_record(text: &str, delimiter: Delimiter, fields: usize) -> Vec<String> {
     let separator = delimiter.as_char();
-    let mut records = Vec::new();
-    let mut record = Vec::new();
+    let mut record = Vec::with_capacity(fields);
     let mut field = String::new();
     let mut quoted = false;
     let mut field_started_quoted = false;
@@ -262,25 +263,11 @@ fn records_of(text: &str, delimiter: Delimiter) -> Vec<Vec<String>> {
                 record.push(std::mem::take(&mut field));
                 field_started_quoted = false;
             }
-            '\r' if !quoted && characters.peek() == Some(&'\n') => {
-                characters.next();
-                record.push(std::mem::take(&mut field));
-                field_started_quoted = false;
-                records.push(std::mem::take(&mut record));
-            }
-            '\n' | '\r' if !quoted => {
-                record.push(std::mem::take(&mut field));
-                field_started_quoted = false;
-                records.push(std::mem::take(&mut record));
-            }
             character => field.push(character),
         }
     }
-    if !field.is_empty() || !record.is_empty() {
-        record.push(field);
-        records.push(record);
-    }
-    records
+    record.push(field);
+    record
 }
 
 /// How a record of the new side stands against the old one.
@@ -600,6 +587,34 @@ mod tests {
         );
         assert_eq!(table.rows[0], ["one, two", "three\nfour"]);
         assert_eq!(table.rows[1], ["say \"hi\"", "x"]);
+    }
+
+    #[test]
+    fn detection_counts_records_not_physical_lines() {
+        let input = "item,note;count\r\n\"first\r\nsecond, third, fourth\";1\r\nother;2\r\n";
+        let table = parse(input, None, MAX_ROWS);
+        assert_eq!(table.delimiter, Some(Delimiter::Semicolon));
+        assert_eq!(table.columns, ["item,note", "count"]);
+        assert_eq!(table.rows[0], ["first\r\nsecond, third, fourth", "1"]);
+        assert_eq!(table.total_rows, 2);
+    }
+
+    #[test]
+    fn a_final_explicit_empty_record_counts_even_past_the_preview_limit() {
+        for ext in ["csv", "TSV", "psv"] {
+            for ending in ["", "\n", "\r\n"] {
+                let text = format!("name\nfirst\n\"\"{ending}");
+                let hint = Delimiter::from_extension(ext);
+                let table = parse(&text, hint, MAX_ROWS);
+                assert_eq!(table.rows, [["first"], [""]]);
+                let limited = parse(&text, hint, 1);
+                assert_eq!(limited.total_rows, 2);
+                assert!(limited.truncated);
+                assert_eq!(limited.rows, [["first"]]);
+                let old = parse("name\nfirst\n", hint, MAX_ROWS);
+                assert_eq!(diff(&old, &table).rows[1].change, RowChange::Added);
+            }
+        }
     }
 
     #[test]

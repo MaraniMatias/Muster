@@ -527,7 +527,9 @@ are one document and a save rebuilds the table from the text that was saved.
 `core/src/csv.rs` is the reading, and it is in `core` because no window needs
 it: RFC 4180 quotes, a doubled quote, a line break inside a quoted field, and a
 delimiter that `.tsv` and `.psv` state by their extension while `.csv` is
-detected from the shape of its first records. A reading stops at `MAX_ROWS` and
+detected from the first 20 logical records, including quoted line breaks.
+A final quoted empty field counts as a record; a trailing blank line does not.
+A reading retains at most `MAX_ROWS` and
 says how many records the file holds; a comparison stops at `MAX_DIFF_ROWS`,
 because aligning two tables costs the product of their lengths.
 
