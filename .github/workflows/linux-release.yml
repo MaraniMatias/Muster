@@ -7,15 +7,9 @@ on:
         description: Full commit SHA to validate and package
         required: true
         type: string
-      mode:
-        description: Validate only, or publish after all checks pass
-        required: true
-        type: choice
-        options: [validate, publish]
-        default: validate
       tag:
-        description: New matching tag, e.g. v1.0.0-rc.3 (publish only)
-        required: false
+        description: New matching tag to publish after all checks pass, e.g. v1.0.0-rc.3
+        required: true
         type: string
 
 # Every job below is read-only except `publish`, which is the only one that
@@ -25,7 +19,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: native-release-${{ inputs.tag || inputs.sha }}
+  group: native-release-${{ inputs.tag }}
   cancel-in-progress: false
 
 jobs:
@@ -48,7 +42,6 @@ jobs:
         id: metadata
         env:
           SHA: ${{ inputs.sha }}
-          MODE: ${{ inputs.mode }}
           TAG: ${{ inputs.tag }}
         run: |
           [[ "$(git rev-parse HEAD)" == "$SHA" ]]
@@ -56,15 +49,13 @@ jobs:
           lock_version="$(awk '/^name = "muster"$/{f=1;next} f&&/^version = /{gsub(/"/,"");print $3;exit}' Cargo.lock)"
           [[ "$version" =~ ^(0\.[0-9]+\.[0-9]+|1\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?)$ && "$version" == "$lock_version" ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          if [[ "$MODE" == publish ]]; then
-            [[ "$GITHUB_REF" == refs/heads/main && "$TAG" == "v$version" ]]
-            git fetch --no-tags origin main
-            git merge-base --is-ancestor "$SHA" FETCH_HEAD
-            if git ls-remote --exit-code --tags origin "refs/tags/$TAG"; then
-              echo "Tag already exists: $TAG"; exit 1
-            else
-              status=$?; [[ $status == 2 ]]
-            fi
+          [[ "$GITHUB_REF" == refs/heads/main && "$TAG" == "v$version" ]]
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$SHA" FETCH_HEAD
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG"; then
+            echo "Tag already exists: $TAG"; exit 1
+          else
+            status=$?; [[ $status == 2 ]]
           fi
 
   linux:
@@ -231,7 +222,6 @@ jobs:
           retention-days: 30
 
   publish:
-    if: inputs.mode == 'publish'
     needs: finalize
     runs-on: ubuntu-24.04
     permissions:

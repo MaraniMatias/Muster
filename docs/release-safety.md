@@ -89,18 +89,18 @@ If a vendor pin differs, compare a clean archive with the verified upstream
 source and reviewed patch before changing any digest. For zbus, see
 [`docs/rules.md` → Security](rules.md#security). Never skip OSV on a network error.
 
-## Validate without publishing
+## Checks before publication
 
-`.github/workflows/linux-release.yml` is named **Native release**. After the new
-workflow has been merged to the default branch, it can also be dispatched using
-an implementation branch as `--ref` for validation. All jobs build the exact
-40-character commit SHA requested, not a moving branch tip. Set `SHA` to the
-verified commit and `VERSION` to its version without the leading `v`.
+**Native release** (`.github/workflows/linux-release.yml`) always publishes
+after its checks pass. For checks alone, use ordinary CI or the local commands
+above. Set `SHA` to the verified 40-character commit on `main` and `VERSION`
+to its version without the leading `v`.
 
-```sh
-gh workflow run linux-release.yml --ref main \
-  -f sha="$SHA" -f mode=validate
-```
+Before dispatch, manually verify real desktop rendering, terminal input and
+process shutdown, clipboard and links on builds of that exact commit. Follow
+the [native validation checklist](native-validation.md) in an isolated environment.
+Record the SHA, OS, architecture, tested package and manual results. Stop if
+any required result is missing or failed.
 
 All three targets run the checks and create their bundles. Linux installs and
 launches the `.deb` in a fresh Ubuntu 24.04 container of its own architecture,
@@ -109,7 +109,7 @@ unprivileged user with an isolated HOME. Xvfb and Mesa lavapipe provide the test
 display and software Vulkan driver. The bounded check requires an application
 window and a process that remains alive; it is **not** a pixel-render or full
 interaction test. The ordinary pull-request CI exercises Linux packaging and
-this runtime check too, before this manual workflow is available on `main`.
+this runtime check too.
 
 A read-only finalization job checks source SHA, exact file lists, checksums,
 Debian version/architecture/payload and macOS bundle version/architecture, for
@@ -124,30 +124,24 @@ it. It retains one `native-release-<sha>` artifact with the two `.deb`
 packages, one ZIP, one DMG, `SHA256SUMS` and `SOURCE_SHA`. Both macOS formats
 have their checksums and source SHA checked at finalization; bundle metadata is
 read from the ZIP, while the DMG's mounted contents were checked on its macOS
-runner. Validation never creates a tag or release.
+runner. The publish job downloads and inspects this retained artifact before
+creating the tag. A failed check blocks publication.
 
-Check the run's SHA and conclusion. Download the retained artifact into a new
+## Publish
+
+Dispatch **once** from `main`:
+
+```sh
+gh workflow run linux-release.yml --ref main \
+  -f sha="$SHA" -f tag="v$VERSION"
+```
+
+Record the run URL and check its SHA and publication result. Download the retained artifact into a new
 directory and verify its six files: the four downloads above, `SHA256SUMS` and
 `SOURCE_SHA`. From inside the artifact directory:
 
 ```sh
 test "$(cat SOURCE_SHA)" = "$SHA" && shasum -a 256 -c SHA256SUMS
-```
-
-Before publishing, inspect that artifact and manually verify real desktop
-rendering, terminal input/process shutdown, clipboard and links. Follow the
-[native validation checklist](native-validation.md) in an isolated environment. Real GPU/IME,
-Wayland and broader distribution acceptance are not implied by the Xvfb check.
-
-## Publish
-
-Record the run URL, SHA, OS, architecture, tested package and manual results.
-If any required result is missing or failed, stop before publishing. With a
-validated commit on `main`, dispatch **one** publication:
-
-```sh
-gh workflow run linux-release.yml --ref main \
-  -f sha="$SHA" -f mode=publish -f tag="v$VERSION"
 ```
 
 ### Release helper
@@ -200,7 +194,7 @@ in place: neither stored file carries a version, and a file that carries one
 is refused by name rather than read through. It was published as an ordinary
 release, so GitHub filed it as **Latest**.
 
-Publish mode builds and validates every target in the same run, then downloads
+The workflow builds and validates every target in the same run, then downloads
 the final artifact without rebuilding it. Only this last job has write permission;
 it never checks out or executes source. It rechecks checksums and the source SHA,
 refuses existing tags (including a concurrent creation), creates an annotated tag,

@@ -324,9 +324,17 @@ test('an outer deadline bounds a stalled window query', { skip: process.platform
 test('publication is downstream of read-only finalization and never rebuilds source', () => {
   const workflow = read('.github/workflows/linux-release.yml');
   assert.match(workflow, /needs: \[source, linux, macos\]/);
-  assert.match(workflow, /if: inputs\.mode == 'publish'/);
+  assert.doesNotMatch(workflow, /^      mode:|inputs\.mode/m);
+  for (const input of ['sha', 'tag']) {
+    assert.match(workflow, new RegExp(`^      ${input}:\\n        description: .*\\n        required: true$`, 'm'));
+  }
+  assert.ok(workflow.includes('[[ "$GITHUB_REF" == refs/heads/main && "$TAG" == "v$version" ]]'));
+  assert.ok(workflow.includes('git merge-base --is-ancestor "$SHA" FETCH_HEAD'));
+  assert.match(read('scripts/release.sh'), /^  gh workflow run linux-release\.yml --ref main -f sha="\$sha" -f tag="\$tag"$/m);
   const publish = workflow.slice(workflow.indexOf('\n  publish:'));
   assert.match(publish, /needs: finalize/);
+  assert.doesNotMatch(publish, /^    if:/m);
+  assert.match(publish, /gh release edit .*--draft=false/);
   assert.match(publish, /--prerelease --latest=false/);
   assert.match(publish, /Tag already exists/);
   assert.match(publish, /status=\$\?; \[\[ \$status == 2 \]\]/);

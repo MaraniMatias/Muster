@@ -209,7 +209,7 @@ publish() {
   sha="$(git rev-parse HEAD)"
   repo="$(repository)"
   since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  gh workflow run linux-release.yml --ref main -f sha="$sha" -f mode=publish -f tag="$tag"
+  gh workflow run linux-release.yml --ref main -f sha="$sha" -f tag="$tag"
   run_id="$(publish_run "$sha" "$since")"
   url="https://github.com/$repo/actions/runs/$run_id"
   echo "release: publish: the run is $url"
