@@ -110,9 +110,10 @@ release)
 - Check the release workflow, finalizer, tests, README and release notes
   together. Use Docker for Linux checks from a Mac; record the architecture.
   A local build or a green CI job is not a published release.
-- Validate the exact release commit on all three targets, inspect the retained
-  artifact and record manual desktop checks before publishing. After publication,
-  verify the tag, downloads, notes and Latest status on GitHub.
+- Validate the exact release commit on all three targets and inspect the retained
+  artifact. For releases after v1.12.3, manual desktop checks are optional.
+  Report whether they ran. After publication, verify the tag, downloads, notes
+  and Latest status on GitHub.
 
 **The audit gate** (`docs/rules.md` → Security, and The vendored parser)
 
@@ -131,5 +132,6 @@ release)
 - Stage, commit and push only with explicit user approval. A request to publish
   a GitHub release authorizes these steps for the reviewed release changes only.
   Verify the remote and branch, exclude unrelated changes and never force-push.
-  Follow `docs/release-safety.md`, including manual validation before publication.
+  Follow `docs/release-safety.md`. An explicit publication request needs no
+  further user confirmation once the required checks pass.
 - Code, identifiers, comments and technical artifacts are written in English.

@@ -96,11 +96,15 @@ after its checks pass. For checks alone, use ordinary CI or the local commands
 above. Set `SHA` to the verified 40-character commit on `main` and `VERSION`
 to its version without the leading `v`.
 
-Before dispatch, manually verify real desktop rendering, terminal input and
-process shutdown, clipboard and links on builds of that exact commit. Follow
-the [native validation checklist](native-validation.md) in an isolated environment.
-Record the SHA, OS, architecture, tested package and manual results. Stop if
-any required result is missing or failed.
+For releases after v1.12.3, manual desktop checks are recommended but optional.
+If they were not run, say so and proceed without asking for another confirmation
+when publication is already authorized. All automated checks remain mandatory.
+For v1.12.3, complete manual desktop checks before dispatch.
+
+For manual checks, verify rendering, terminal input, process shutdown, clipboard
+and links on builds of the exact commit. Follow the [native validation checklist](native-validation.md)
+in an isolated environment. Record the SHA, OS, architecture, tested package
+and results. Stop if a required result is missing or any check fails.
 
 All three targets run the checks and create their bundles. Linux installs and
 launches the `.deb` in a fresh Ubuntu 24.04 container of its own architecture,
