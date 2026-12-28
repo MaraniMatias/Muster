@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.12.5
+
+- Restore compact terminal and editor rows. At 13 px, rounding no longer adds an extra pixel to terminal rows on macOS.
+- Keep terminal borders and gutter bars continuous across rows. Fit Powerline separators and Nerd Font icons to their cells without changing the grid or the font of adjacent text.
+
 ## 1.12.4
 
 - Terminal and editor rows now hold the icons they draw. A Nerd Font icon no longer reaches into the line above it, and the text sits on the row's own baseline.

@@ -99,6 +99,14 @@ Start with unconfirmed text, then the trusted session lifecycle, a blocked state
 
 ### A05 · Neovim (F2 + F5)
 
+On macOS, run the offscreen regression before the interactive pass. It checks
+the terminal painter with stacked gutter bars, text, Nerd Font icons and
+Powerline separators at 1×, 1.25×, 1.5× and 2×.
+
+```sh
+rustup run 1.100.1 cargo test --locked -p muster --lib stacked_gutter_marks -- --ignored
+```
+
 In normal and insert mode, check Ctrl+W with a direction, Ctrl+N/P, Ctrl+C/D, Tab, Escape and the [app shortcuts](../README.md#keyboard-shortcuts). Confirm splits, completion, mouse-reporting selection, Unicode, paste confirmation and Escape. Toggle visibility and move the inspector, change display scale and return from Pi. Compare cell markers, terminal dimensions, buffer state and focus. Capture Linux conflicts separately. No successful app action should also inject child bytes.
 
 ### A06 · Switcher (F1 + F3)

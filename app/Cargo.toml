@@ -1,6 +1,6 @@
 [package]
 name = "muster"
-version = "1.12.4"
+version = "1.12.5"
 edition = "2024"
 rust-version = "1.100.0"
 publish = false
@@ -132,6 +132,8 @@ image = { version = "0.25", default-features = false, features = [
 # The shell-integration scripts are written to a private directory that has to
 # outlive the spawn and disappear with the session; nothing else owns that.
 tempfile = "3"
+# Map the bundled box and Powerline outlines to terminal cells.
+ttf-parser = "0.25"
 
 # Observe display accessibility changes on the workspace notification center.
 # These packages are already in the locked GPUI graph.
@@ -149,7 +151,3 @@ gpui_apple = { package = "gpui-pre-apple", version = "=0.3.16", features = ["fon
 [dev-dependencies]
 # Same crate, test-support on: unit tests build the same type universe as the app.
 gpui-kit = { version = "0.13.0", features = ["component", "test-support"] }
-# Already compiled into the test binary through the toolkit, so this costs no
-# build: it reads the bundled icon face's own tables, which is how a test can
-# tell that a private use character has a glyph to be drawn with.
-ttf-parser = "0.25"

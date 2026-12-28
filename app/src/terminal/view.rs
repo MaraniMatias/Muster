@@ -11,13 +11,14 @@
 //! * The pen is the *grid*, never the shaped line. A terminal that lets the
 //!   text system's own advances decide where a glyph lands tears the moment a
 //!   fallback face has different metrics, and a grid is the only thing the
-//!   child agreed to. Each cell is therefore shaped on its own and painted at
-//!   `column * cell_width`, and the shaping result is free to be wider,
-//!   narrower or two columns across without moving anything.
+//!   child agreed to. Each compatible run starts at `column * cell_width`,
+//!   regardless of the previous run's advance. Grid symbols get their own cell.
 //! * A wide glyph is painted once. The parser has already given it two columns
 //!   and left a placeholder in the second; drawing that placeholder is how CJK
 //!   output ends up with a ghost character and every column after it half a
 //!   cell out.
+
+mod glyphs;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -53,24 +54,9 @@ pub(crate) fn font_size() -> Pixels {
     px(crate::settings::preferences().terminal.font_size as f32)
 }
 
-/// The tallest ink the bundled icon face draws, as a fraction of the font size.
-///
-/// The icon glyphs are cut to the grid's advance, but not to the text face's
-/// line box: the round powerline family reaches above the face's ascent and
-/// below its descent, so a row that holds only the text face's box lets one of
-/// them reach into the row above it. These are the numbers that hold them.
-const ICON_INK_ASCENT: f32 = 1857.0 / 1950.0;
-const ICON_INK_DESCENT: f32 = 618.0 / 1950.0;
-
-/// A row's height, as a fraction of the font size.
-///
-/// A row holds the ink of every glyph the grid can draw. Fira Code's ascent
-/// plus descent is 2400 of its 1950 units per em, and the icon face's ink
-/// reaches a little further, 2475 units, so 1.2692 of the em. The document
-/// uses the same ratio, so a file read beside a terminal is set like the code
-/// it sits next to; the terminal measures its actual face so a fallback font is
-/// not squeezed into Fira Code's row height.
-pub(crate) const LINE_HEIGHT: f32 = ICON_INK_ASCENT + ICON_INK_DESCENT;
+/// The editor uses Fira Code's line box. The grid measures its actual text
+/// face, including when a fallback is used. Symbols never set the row height.
+pub(crate) const LINE_HEIGHT: f32 = 2400.0 / 1950.0;
 /// `--muster-cursor` from the legacy dark theme, which is also the editor's caret.
 const CURSOR_COLOR: (u8, u8, u8) = (0xc2, 0xc9, 0xf1);
 
@@ -444,12 +430,19 @@ fn rgba((r, g, b, a): (u8, u8, u8, u8)) -> Hsla {
 pub struct CellSize {
     pub width: Pixels,
     pub height: Pixels,
-    /// The baseline's distance from the row's top edge.
-    ///
-    /// The row holds the ink of every face the grid draws with, so the
-    /// baseline sits below the tallest of them: a glyph whose ink reaches
-    /// above the row's top edge reaches into the row above it.
+    /// Baseline of the primary text face, measured from the top of the row.
     pub ascent: Pixels,
+}
+
+fn row_height(line_box: Pixels) -> Pixels {
+    // Core Text reports 16.000061 px for Fira Code at 13 px. Ignore only
+    // sub-millipixel noise around a whole pixel, not real fractional leading.
+    let nearest = line_box.round();
+    if (line_box - nearest).abs() < px(0.001) {
+        nearest
+    } else {
+        line_box.ceil()
+    }
 }
 
 impl CellSize {
@@ -458,9 +451,7 @@ impl CellSize {
     /// The width is the shaped advance of `M` rather than any ratio of the font
     /// size: it is the number the text system itself will use, so a face whose
     /// advance is not a round fraction still produces a grid that lines up.
-    /// The height is the ink every face the grid draws with needs, for the
-    /// same reason: a row that does not hold it lets a glyph reach into the
-    /// row next to it.
+    /// Round the text face's line box up once, independently of the icon font.
     ///
     /// `None` for metrics that came back empty. Every column count below divides
     /// by this, and a zero here is a division by zero rather than a small grid.
@@ -470,16 +461,11 @@ impl CellSize {
         font_size: Pixels,
     ) -> Option<Self> {
         let probe = text_system.shape_line("M".into(), font_size, &[style.to_run(1)], None);
-        // The row holds the ink of every face the grid draws with: the text
-        // face's own line box, and the icon face's, which reaches further.
-        let ascent = probe.ascent.max(font_size * ICON_INK_ASCENT);
-        let descent = px(f32::from(probe.descent).abs()).max(font_size * ICON_INK_DESCENT);
         let measured = Self {
             width: probe.width(),
-            // Fit the ink the row has to hold without multiplying it by another
-            // spacing ratio. Round up only once; descent is signed in the test backend.
-            height: (ascent + descent).ceil(),
-            ascent,
+            // Descent is signed in the test backend.
+            height: row_height(probe.ascent + probe.descent.abs()),
+            ascent: probe.ascent,
         };
         (measured.width > px(0.0) && measured.height > px(0.0)).then_some(measured)
     }
@@ -538,6 +524,7 @@ fn compatible_run_end(cells: &[CellSnapshot], start: usize, wide: bool) -> usize
         return start;
     };
     if wide
+        || glyphs::isolated(first.c)
         || !first.zerowidth.is_empty()
         || (first.c == ' ' && !first.underline && !first.strikethrough)
     {
@@ -546,6 +533,7 @@ fn compatible_run_end(cells: &[CellSnapshot], start: usize, wide: bool) -> usize
     let mut end = start + 1;
     while let Some(next) = cells.get(end) {
         if next.width != 1
+            || glyphs::isolated(next.c)
             || !next.zerowidth.is_empty()
             || next.fg != first.fg
             || next.bg != first.bg
@@ -1902,10 +1890,19 @@ impl Frame {
                 Default::default(),
             ));
         }
-        // The cell's own face: an icon and the text beside it are two runs,
-        // because a font is chosen per run and the icon face answers nothing
-        // else. The cell is still the cell — the glyph is painted inside the
-        // bounds the parser measured it into either way.
+        // A combining sequence or IME preedit must still be shaped as a unit.
+        let symbol = text
+            .chars()
+            .next()
+            .filter(|ch| ch.len_utf8() == text.len() && glyphs::isolated(*ch));
+        let drawn = symbol.is_some_and(|ch| {
+            glyphs::paint(ch, bounds, cursor_colors.foreground, window).is_some()
+        });
+        if drawn && !cell.underline && !cell.strikethrough {
+            return;
+        }
+        // Keep GPUI's text decorations at the same positions as adjacent text.
+        let text = if drawn { " " } else { text };
         let mut style = cell_style(&self.style, text);
         style.color = cursor_colors.foreground;
         style.font_weight = if cell.bold && self.bold_font_loaded {
@@ -1926,32 +1923,31 @@ impl Frame {
             thickness: px(1.0),
             ..StrikethroughStyle::default()
         });
+        let size = style.font_size.to_pixels(window.rem_size());
+        let icon = symbol
+            .filter(|_| !drawn)
+            .and_then(|ch| glyphs::fit_icon(ch, bounds, size, ascent));
         let text = SharedString::from(text.to_owned());
         let run = style.to_run(text.len());
         let shaped = window.text_system().shape_line(
-            text.clone(),
-            style.font_size.to_pixels(window.rem_size()),
+            text,
+            icon.map_or(size, |(size, _)| size),
             &[run],
             None,
         );
-        // Ligature advances can exceed the terminal's fixed grid columns. Paint
-        // within the run's full shaped extent; the next run still starts at its
-        // grid coordinate, so we neither clip nor accumulate shaping advances.
-        // The baseline is the row's own, below the tallest ink the grid draws,
-        // so an icon reaches neither into the row above nor into the one below,
-        // and a block element -- which the face draws across its whole line box
-        // -- fills all but that overhang of the cell it is in.
+        // Don't clip ligatures or wide text. Only isolated icons have a cell
+        // mask, to catch rasterization beyond the measured outline.
         let paint_height = shaped.ascent + shaped.descent;
-        let shift = (ascent - shaped.ascent).max(px(0.0));
-        let paint_origin = point(bounds.origin.x, bounds.origin.y + shift);
-        let paint_result = shaped.paint(
-            paint_origin,
-            paint_height,
-            TextAlign::Left,
-            None,
-            window,
-            cx,
-        );
+        let paint_result = if let Some((_, baseline)) = icon {
+            let origin = point(baseline.x, baseline.y - shaped.ascent);
+            window.with_content_mask(Some(gpui_kit::ContentMask { bounds }), |window| {
+                shaped.paint(origin, paint_height, TextAlign::Left, None, window, cx)
+            })
+        } else {
+            let shift = (ascent - shaped.ascent).max(px(0.0));
+            let origin = point(bounds.origin.x, bounds.origin.y + shift);
+            shaped.paint(origin, paint_height, TextAlign::Left, None, window, cx)
+        };
         if let Err(error) = paint_result {
             log::warn!("muster: a text run was not painted: {error}");
         }
@@ -2675,6 +2671,9 @@ impl gpui_kit::Focusable for TerminalView {
 }
 
 #[cfg(test)]
+mod glyph_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::terminal::MAX_PASTE_BYTES;
@@ -2999,77 +2998,69 @@ mod tests {
             .expect("the block has an outline");
         assert_eq!(ink.y_min, face.descender(), "a block reaches the foot");
         assert_eq!(ink.y_max, face.ascender(), "a block reaches the head");
-        // The line box is the box the glyph is drawn in, so the row has to be at
-        // least that: a row shorter would let the block reach into the row below
-        // it. The row is a little taller, because the icon face's ink reaches
-        // further than the text face's, and it is that overhang the block leaves
-        // empty rather than a gap of its own.
         let line_box = (face.ascender() - face.descender()) as f32 / face.units_per_em() as f32;
-        assert!(
-            LINE_HEIGHT > line_box,
-            "a row of {LINE_HEIGHT} does not hold the icon face's ink above the face's line box of {line_box}"
-        );
-        assert!(
-            LINE_HEIGHT - line_box < 0.05,
-            "a row of {LINE_HEIGHT} is more than a twentieth of an em above the face's line box of {line_box}"
-        );
+        assert_eq!(LINE_HEIGHT, line_box);
     }
 
-    /// The row holds the ink of the tallest icon the bundled face draws.
-    ///
-    /// The row's height is two numbers taken from the icon face's own tables:
-    /// the tallest private use glyph's ink, above the baseline and below it.
-    /// A face regenerated with a taller glyph would otherwise be drawn in a row
-    /// that no longer holds it, which is the defect the numbers were taken to
-    /// avoid, so the file is read here rather than trusted.
     #[test]
-    fn the_row_holds_the_tallest_icon_the_bundled_face_draws() {
+    fn rounding_keeps_real_fractions_but_not_core_text_noise() {
+        assert_eq!(row_height(px(16.000061)), px(16.));
+        assert_eq!(row_height(px(32.000122)), px(32.));
+        assert_eq!(row_height(px(16.01)), px(17.));
+        assert_eq!(row_height(px(22.46)), px(23.));
+    }
+
+    #[test]
+    fn every_bundled_icon_fits_without_changing_the_grid() {
         let face = ttf_parser::Face::parse(
             include_bytes!("../../assets/fonts/NerdSymbols.ttf").as_slice(),
             0,
         )
         .expect("the bundled icon face parses");
-        let mut top = i16::MIN;
-        let mut bottom = i16::MAX;
-        for code in 0xE000..=0xF8FF_u32 {
-            let Some(character) = char::from_u32(code) else {
+        let bounds = Bounds::new(point(px(3.), px(7.)), gpui_kit::size(px(8.), px(16.)));
+        let mut count = 0;
+        for code in (0xe000..=0xf8ff).chain(0xf0000..=0xffffd) {
+            let Some(ch) = char::from_u32(code) else {
                 continue;
             };
-            let Some(glyph) = face.glyph_index(character) else {
+            let Some(ink) = face
+                .glyph_index(ch)
+                .and_then(|id| face.glyph_bounding_box(id))
+            else {
                 continue;
             };
-            let Some(ink) = face.glyph_bounding_box(glyph) else {
-                continue;
-            };
-            top = top.max(ink.y_max);
-            bottom = bottom.min(ink.y_min);
+            let (size, baseline) = glyphs::fit_icon(ch, bounds, px(13.), px(12.)).unwrap();
+            let scale = size / f32::from(face.units_per_em());
+            let epsilon = px(0.001);
+            assert!(size > px(0.) && size <= px(13.) + epsilon);
+            if ink.x_min >= 0 && ink.x_max <= 1200 && ink.y_min >= -600 && ink.y_max <= 1800 {
+                assert!((size - px(13.)).abs() < epsilon, "{ch:?}");
+                assert!(
+                    (baseline.y - bounds.top() - px(12.)).abs() < epsilon,
+                    "{ch:?}"
+                );
+            }
+            assert!(
+                baseline.x + scale * f32::from(ink.x_min) >= bounds.left() - epsilon,
+                "{ch:?}"
+            );
+            assert!(
+                baseline.x + scale * f32::from(ink.x_max) <= bounds.right() + epsilon,
+                "{ch:?}"
+            );
+            assert!(
+                baseline.y - scale * f32::from(ink.y_max) >= bounds.top() - epsilon,
+                "{ch:?}"
+            );
+            assert!(
+                baseline.y - scale * f32::from(ink.y_min) <= bounds.bottom() + epsilon,
+                "{ch:?}"
+            );
+            count += 1;
         }
-        assert!(
-            top > face.ascender(),
-            "no icon in the bundled face reaches above the face's ascent, so the row's overhang is measured on nothing"
-        );
-        let ascent = top as f32 / face.units_per_em() as f32;
-        let descent = -(bottom as f32) / face.units_per_em() as f32;
-        assert_eq!(
-            ascent, ICON_INK_ASCENT,
-            "the tallest icon of the bundled face reaches {ascent} of the size"
-        );
-        assert_eq!(
-            descent, ICON_INK_DESCENT,
-            "the lowest icon of the bundled face reaches {descent} of the size"
-        );
+        assert!(count > 10_000);
     }
 
-    /// A row holds the face's line box.
-    ///
-    /// The row is the box the face's glyphs are drawn in, from its own ascent to
-    /// its own descent. A row shorter than that lets a glyph reach into the row
-    /// below it — a block element, which the face draws across its whole line
-    /// box, always does — and a row much taller would leave a gap above every
-    /// row a block filled, so a bar of blocks read as a row of separate tiles.
-    ///
-    /// The size is the one the preferences say, so the panel does not offer a
-    /// number the grid is not drawn at.
     #[gpui_kit::test]
     fn a_row_holds_the_faces_line_box(cx: &mut gpui_kit::TestAppContext) {
         let session = echo_session();
@@ -3095,35 +3086,18 @@ mod tests {
         let size = font_size();
         // The same face the grid was measured with, so the line box compared here
         // is the one the grid's own row has to hold.
-        let line_box = cx.update(|window, _| {
+        let (ascent, line_box) = cx.update(|window, _| {
             let probe = window
                 .text_system()
                 .shape_line("M".into(), size, &[style.to_run(1)], None);
-            probe.ascent + px(f32::from(probe.descent).abs())
+            (
+                probe.ascent,
+                probe.ascent + px(f32::from(probe.descent).abs()),
+            )
         });
-        assert!(
-            cell.height >= line_box.ceil(),
-            "a row of {} does not hold the face's line box of {line_box}",
-            cell.height
-        );
-        assert!(
-            cell.height <= line_box.ceil() + px(1.),
-            "a row of {} is more than a pixel taller than the face's line box of {line_box}",
-            cell.height
-        );
-        // The row holds the icon face's ink as well, so an icon reaches neither
-        // into the row above nor into the one below it.
-        assert!(
-            cell.ascent >= size * ICON_INK_ASCENT,
-            "the baseline of {} is above the tallest icon the grid draws",
-            cell.ascent
-        );
-        assert!(
-            cell.height - cell.ascent >= size * ICON_INK_DESCENT,
-            "a row of {} leaves {} below its baseline, which is less than the icon's ink",
-            cell.height,
-            cell.height - cell.ascent
-        );
+        assert_eq!(cell.ascent, ascent);
+        assert!(cell.height + px(0.001) >= line_box);
+        assert!(cell.height < line_box + px(1.));
         assert_eq!(
             size,
             px(crate::settings::preferences().terminal.font_size as f32),
@@ -4922,6 +4896,15 @@ mod tests {
             compatible_run_end(&[plain.clone(), plain, cell('中')], 0, true),
             1
         );
+    }
+
+    #[test]
+    fn symbols_cannot_borrow_the_font_or_advance_of_a_neighbor() {
+        for symbol in ['▎', '│', '╭', '█', '\u{e0b0}', '\u{f15b}', '\u{f0001}'] {
+            let cells = row(&format!("a{symbol}b"));
+            assert_eq!(compatible_run_end(&cells, 0, false), 1, "before {symbol}");
+            assert_eq!(compatible_run_end(&cells, 1, false), 2, "after {symbol}");
+        }
     }
 
     #[test]

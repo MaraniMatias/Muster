@@ -30,10 +30,10 @@ the reasons behind these shapes live in `docs/decisions.md`.
 
 ## Native UI design system
 
-The reasoning behind this system — why the terminal palette is separate, why a
-row holds the ink of every glyph the grid draws, why syntax has two tables, why
-file icons have their own palette and generator, and why motion is off — lives
-in `docs/decisions.md`.
+The reasoning behind this system — why the terminal palette is separate, why
+the text face sets the row height, why syntax has two tables, why file icons
+have their own palette and generator, and why motion is off — lives in
+`docs/decisions.md`.
 
 `app/src/theme.rs` owns the app's dark palette, semantic roles, and common
 control styling. UI chrome uses the platform UI font; Fira Code is reserved for

@@ -19,9 +19,10 @@ keeps the 1200-of-1950-unit advance — one cell — the parser lays its cell ou
 on, and the two text faces are left byte-identical rather than carrying a face
 nobody can read.
 
-The terminal draws a private use character with this family and everything else
-with the text faces (`terminal::view::icon_family_for`), which is what the
-`"Muster Nerd Mono", "Muster Nerd Icons"` stack did in the browser.
+The terminal routes private use characters to this family and other text to
+the text faces (`terminal::view::icon_family_for`). Box drawing, block elements
+and Powerline separators use the bundled outlines as cell-relative geometry
+rather than relying on text rasterization to join adjacent cells.
 
 ## The one glyph that is not from the subset
 

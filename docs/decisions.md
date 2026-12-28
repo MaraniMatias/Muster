@@ -32,25 +32,23 @@ colors separate from the UI theme; no chrome role reaches
 
 ### The code's size, and the height of its rows
 
-A row holds **every glyph the grid can draw**: the text face's line box, the
-box its glyphs are drawn in, from the face's own ascent to its own descent,
-and the icon face's ink, which reaches further. The bundled text face's line
-box is 2400 of its 1950 units — 1800 up and 600 down — so 1.2308 of the em, and
-the bundled icon face's tallest private use glyph reaches 1857 up and 618
-down, so 1.2692 of the em. That larger ratio
-(`app/src/terminal/view.rs`) is what the document's rows are drawn at too,
-rather than the toolkit's 1.5, so a file read beside a terminal is set like the
-code it sits next to.
+The **text face** sets the row height. The editor uses Fira Code's line box:
+1800 units above the baseline and 600 below, or 2400/1950 em. The terminal
+measures the actual text face, including fallback fonts, and rounds the sum
+up once to whole pixels. Treat differences below 0.001 px as measurement
+noise near an integer: Core Text reports 16.000061 px at 13 px. Neither
+the tallest icon nor a fixed pixel offset should change the PTY row count.
 
-The grid **measures** its row from the face that draws it, rounding the ascent
-plus descent up to whole pixels, and holds the icon face's ink as well. The
-old 1.2 ratio could make the row shorter than the bundled face's line box. Do
-not multiply that measured line box by another spacing ratio: that adds
-excessive space and separates stacked block glyphs. The baseline sits below
-the tallest ink the row holds, so an icon reaches neither into the row above
-nor into the one below, and a block element — which the face draws across its
-whole line box — fills all but that overhang of the cell it is in. Fallback
-fonts use their own measured line box.
+The terminal paints box drawing, block elements and Powerline separators
+against the cell edges (`app/src/terminal/view/glyphs.rs`). A block drawn
+as ordinary text can leave a seam when the row is rounded up. Fira Code's
+vertical rules have the opposite problem: their outlines extend into the
+next row. Map their nominal line box to the cell and clip overshoot there.
+
+Other Nerd Font icons keep their proportions. Move or shrink the individual
+icon if needed, not the entire row. Isolate symbols from text runs even when
+their colours match, so the first character cannot choose the wrong face
+for its neighbour. Keep ligatures and combining sequences intact.
 
 The sizes are preferences, and the panel's number is the number the surface is
 drawn at: the grid's is `terminal.fontSize`, and the document's and the diff's
