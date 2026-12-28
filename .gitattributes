@@ -1,0 +1,8 @@
+# Linguist reads this file for the language statistics of the repository.
+#
+# The generated icon table and the release tooling are not the app's code: the
+# table is the frozen Catppuccin input `scripts/generate-native-file-icons.mjs`
+# reads, and the scripts are the audit gate and the packaging. Vendoring them
+# keeps the bar saying what the product is written in.
+app/src/file_icons/catppuccin-icons.ts linguist-vendored
+scripts/**/*.mjs linguist-vendored
