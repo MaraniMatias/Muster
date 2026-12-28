@@ -53,12 +53,24 @@ pub(crate) fn font_size() -> Pixels {
     px(crate::settings::preferences().terminal.font_size as f32)
 }
 
+/// The tallest ink the bundled icon face draws, as a fraction of the font size.
+///
+/// The icon glyphs are cut to the grid's advance, but not to the text face's
+/// line box: the round powerline family reaches above the face's ascent and
+/// below its descent, so a row that holds only the text face's box lets one of
+/// them reach into the row above it. These are the numbers that hold them.
+const ICON_INK_ASCENT: f32 = 1857.0 / 1950.0;
+const ICON_INK_DESCENT: f32 = 618.0 / 1950.0;
+
 /// A row's height, as a fraction of the font size.
 ///
-/// Fira Code's ascent plus descent is 2400 of its 1950 units per em.
-/// The document uses this compact ratio; the terminal measures its actual face
-/// so a fallback font is not squeezed into Fira Code's row height.
-pub(crate) const LINE_HEIGHT: f32 = 2400.0 / 1950.0;
+/// A row holds the ink of every glyph the grid can draw. Fira Code's ascent
+/// plus descent is 2400 of its 1950 units per em, and the icon face's ink
+/// reaches a little further, 2475 units, so 1.2692 of the em. The document
+/// uses the same ratio, so a file read beside a terminal is set like the code
+/// it sits next to; the terminal measures its actual face so a fallback font is
+/// not squeezed into Fira Code's row height.
+pub(crate) const LINE_HEIGHT: f32 = ICON_INK_ASCENT + ICON_INK_DESCENT;
 /// `--muster-cursor` from the legacy dark theme, which is also the editor's caret.
 const CURSOR_COLOR: (u8, u8, u8) = (0xc2, 0xc9, 0xf1);
 
@@ -432,6 +444,12 @@ fn rgba((r, g, b, a): (u8, u8, u8, u8)) -> Hsla {
 pub struct CellSize {
     pub width: Pixels,
     pub height: Pixels,
+    /// The baseline's distance from the row's top edge.
+    ///
+    /// The row holds the ink of every face the grid draws with, so the
+    /// baseline sits below the tallest of them: a glyph whose ink reaches
+    /// above the row's top edge reaches into the row above it.
+    pub ascent: Pixels,
 }
 
 impl CellSize {
@@ -440,7 +458,9 @@ impl CellSize {
     /// The width is the shaped advance of `M` rather than any ratio of the font
     /// size: it is the number the text system itself will use, so a face whose
     /// advance is not a round fraction still produces a grid that lines up.
-    /// The height is the face's own line box for the same reason.
+    /// The height is the ink every face the grid draws with needs, for the
+    /// same reason: a row that does not hold it lets a glyph reach into the
+    /// row next to it.
     ///
     /// `None` for metrics that came back empty. Every column count below divides
     /// by this, and a zero here is a division by zero rather than a small grid.
@@ -450,11 +470,16 @@ impl CellSize {
         font_size: Pixels,
     ) -> Option<Self> {
         let probe = text_system.shape_line("M".into(), font_size, &[style.to_run(1)], None);
+        // The row holds the ink of every face the grid draws with: the text
+        // face's own line box, and the icon face's, which reaches further.
+        let ascent = probe.ascent.max(font_size * ICON_INK_ASCENT);
+        let descent = px(f32::from(probe.descent).abs()).max(font_size * ICON_INK_DESCENT);
         let measured = Self {
             width: probe.width(),
-            // Fit the face's line box without multiplying it by another spacing
-            // ratio. Round up only once; descent is signed in the test backend.
-            height: (probe.ascent + px(f32::from(probe.descent).abs())).ceil(),
+            // Fit the ink the row has to hold without multiplying it by another
+            // spacing ratio. Round up only once; descent is signed in the test backend.
+            height: (ascent + descent).ceil(),
+            ascent,
         };
         (measured.width > px(0.0) && measured.height > px(0.0)).then_some(measured)
     }
@@ -1191,6 +1216,7 @@ impl TerminalView {
             self.cell.unwrap_or(CellSize {
                 width: px(1.0),
                 height: px(1.0),
+                ascent: px(1.0),
             }),
             self.applied.get(),
         )
@@ -1525,6 +1551,8 @@ struct TextRun<'a> {
     text: &'a str,
     at_cursor: bool,
     selected: bool,
+    /// The row's baseline, measured from the row's top edge.
+    ascent: Pixels,
 }
 
 impl Frame {
@@ -1656,6 +1684,7 @@ impl Frame {
                         text: &run,
                         at_cursor,
                         selected,
+                        ascent: cell.ascent,
                     },
                     snapshot,
                     focus,
@@ -1697,6 +1726,7 @@ impl Frame {
                     text: &text,
                     at_cursor: true,
                     selected: false,
+                    ascent: cell.ascent,
                 },
                 snapshot,
                 focus,
@@ -1745,6 +1775,7 @@ impl Frame {
                         text: composition,
                         at_cursor: false,
                         selected: false,
+                        ascent: cell.ascent,
                     },
                     snapshot,
                     focus,
@@ -1815,6 +1846,7 @@ impl Frame {
             text,
             at_cursor,
             selected,
+            ascent,
         } = run;
         let mut background = self.palette.background(cell.bg);
         let mut foreground = self.palette.foreground(cell.fg);
@@ -1905,11 +1937,13 @@ impl Frame {
         // Ligature advances can exceed the terminal's fixed grid columns. Paint
         // within the run's full shaped extent; the next run still starts at its
         // grid coordinate, so we neither clip nor accumulate shaping advances.
-        // The line box sits at the top of the cell, so the baseline is the face's
-        // own ascent below the cell's top edge and a block element -- which the
-        // face draws across its whole line box -- fills the cell it is in.
+        // The baseline is the row's own, below the tallest ink the grid draws,
+        // so an icon reaches neither into the row above nor into the one below,
+        // and a block element -- which the face draws across its whole line box
+        // -- fills all but that overhang of the cell it is in.
         let paint_height = shaped.ascent + shaped.descent;
-        let paint_origin = point(bounds.origin.x, bounds.origin.y);
+        let shift = (ascent - shaped.ascent).max(px(0.0));
+        let paint_origin = point(bounds.origin.x, bounds.origin.y + shift);
         let paint_result = shaped.paint(
             paint_origin,
             paint_height,
@@ -2965,12 +2999,64 @@ mod tests {
             .expect("the block has an outline");
         assert_eq!(ink.y_min, face.descender(), "a block reaches the foot");
         assert_eq!(ink.y_max, face.ascender(), "a block reaches the head");
-        // The line box is the box the glyph is drawn in, so the row has to be it:
-        // a row much taller would leave a gap above every row a block filled.
+        // The line box is the box the glyph is drawn in, so the row has to be at
+        // least that: a row shorter would let the block reach into the row below
+        // it. The row is a little taller, because the icon face's ink reaches
+        // further than the text face's, and it is that overhang the block leaves
+        // empty rather than a gap of its own.
         let line_box = (face.ascender() - face.descender()) as f32 / face.units_per_em() as f32;
+        assert!(
+            LINE_HEIGHT > line_box,
+            "a row of {LINE_HEIGHT} does not hold the icon face's ink above the face's line box of {line_box}"
+        );
+        assert!(
+            LINE_HEIGHT - line_box < 0.05,
+            "a row of {LINE_HEIGHT} is more than a twentieth of an em above the face's line box of {line_box}"
+        );
+    }
+
+    /// The row holds the ink of the tallest icon the bundled face draws.
+    ///
+    /// The row's height is two numbers taken from the icon face's own tables:
+    /// the tallest private use glyph's ink, above the baseline and below it.
+    /// A face regenerated with a taller glyph would otherwise be drawn in a row
+    /// that no longer holds it, which is the defect the numbers were taken to
+    /// avoid, so the file is read here rather than trusted.
+    #[test]
+    fn the_row_holds_the_tallest_icon_the_bundled_face_draws() {
+        let face = ttf_parser::Face::parse(
+            include_bytes!("../../assets/fonts/NerdSymbols.ttf").as_slice(),
+            0,
+        )
+        .expect("the bundled icon face parses");
+        let mut top = i16::MIN;
+        let mut bottom = i16::MAX;
+        for code in 0xE000..=0xF8FF_u32 {
+            let Some(character) = char::from_u32(code) else {
+                continue;
+            };
+            let Some(glyph) = face.glyph_index(character) else {
+                continue;
+            };
+            let Some(ink) = face.glyph_bounding_box(glyph) else {
+                continue;
+            };
+            top = top.max(ink.y_max);
+            bottom = bottom.min(ink.y_min);
+        }
+        assert!(
+            top > face.ascender(),
+            "no icon in the bundled face reaches above the face's ascent, so the row's overhang is measured on nothing"
+        );
+        let ascent = top as f32 / face.units_per_em() as f32;
+        let descent = -(bottom as f32) / face.units_per_em() as f32;
         assert_eq!(
-            line_box, LINE_HEIGHT,
-            "the face's line box is {line_box} of the size and a row is {LINE_HEIGHT} of it"
+            ascent, ICON_INK_ASCENT,
+            "the tallest icon of the bundled face reaches {ascent} of the size"
+        );
+        assert_eq!(
+            descent, ICON_INK_DESCENT,
+            "the lowest icon of the bundled face reaches {descent} of the size"
         );
     }
 
@@ -3024,6 +3110,19 @@ mod tests {
             cell.height <= line_box.ceil() + px(1.),
             "a row of {} is more than a pixel taller than the face's line box of {line_box}",
             cell.height
+        );
+        // The row holds the icon face's ink as well, so an icon reaches neither
+        // into the row above nor into the one below it.
+        assert!(
+            cell.ascent >= size * ICON_INK_ASCENT,
+            "the baseline of {} is above the tallest icon the grid draws",
+            cell.ascent
+        );
+        assert!(
+            cell.height - cell.ascent >= size * ICON_INK_DESCENT,
+            "a row of {} leaves {} below its baseline, which is less than the icon's ink",
+            cell.height,
+            cell.height - cell.ascent
         );
         assert_eq!(
             size,
@@ -3741,6 +3840,7 @@ mod tests {
         let cell = CellSize {
             width: px(8.),
             height: px(16.),
+            ascent: px(12.),
         };
         let (visible, full) = graphic_bounds(viewport, &graphic, cell).unwrap();
         assert_eq!(visible.origin, point(px(10.), px(40.)));
@@ -4849,6 +4949,7 @@ mod tests {
         let cell = CellSize {
             width: px(8.0),
             height: px(16.0),
+            ascent: px(12.0),
         };
         assert_eq!(cell.columns_in(px(80.0)), 10);
         assert_eq!(

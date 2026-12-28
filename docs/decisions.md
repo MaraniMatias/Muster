@@ -32,18 +32,25 @@ colors separate from the UI theme; no chrome role reaches
 
 ### The code's size, and the height of its rows
 
-A row is the **face's line box**: the box its glyphs are drawn in, from the
-face's own ascent to its own descent. The bundled face's is 2400 of its 1950
-units — 1800 up and 600 down — so 1.2308 of the em, and that ratio
+A row holds **every glyph the grid can draw**: the text face's line box, the
+box its glyphs are drawn in, from the face's own ascent to its own descent,
+and the icon face's ink, which reaches further. The bundled text face's line
+box is 2400 of its 1950 units — 1800 up and 600 down — so 1.2308 of the em, and
+the bundled icon face's tallest private use glyph reaches 1857 up and 618
+down, so 1.2692 of the em. That larger ratio
 (`app/src/terminal/view.rs`) is what the document's rows are drawn at too,
 rather than the toolkit's 1.5, so a file read beside a terminal is set like the
 code it sits next to.
 
 The grid **measures** its row from the face that draws it, rounding the ascent
-plus descent up to whole pixels. The old 1.2 ratio could make the row shorter
-than the bundled face's line box. Do not multiply that measured line box by
-another spacing ratio: that adds excessive space and separates stacked block
-glyphs. Fallback fonts use their own measured line box.
+plus descent up to whole pixels, and holds the icon face's ink as well. The
+old 1.2 ratio could make the row shorter than the bundled face's line box. Do
+not multiply that measured line box by another spacing ratio: that adds
+excessive space and separates stacked block glyphs. The baseline sits below
+the tallest ink the row holds, so an icon reaches neither into the row above
+nor into the one below, and a block element — which the face draws across its
+whole line box — fills all but that overhang of the cell it is in. Fallback
+fonts use their own measured line box.
 
 The sizes are preferences, and the panel's number is the number the surface is
 drawn at: the grid's is `terminal.fontSize`, and the document's and the diff's

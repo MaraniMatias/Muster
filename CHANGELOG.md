@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.4
+
+- Terminal and editor rows now hold the icons they draw. A Nerd Font icon no longer reaches into the line above it, and the text sits on the row's own baseline.
+
 ## 1.12.3
 
 - Workspace headings stay 30 px tall when the sidebar fills up. Folder icons, names and action menus stay aligned as you expand and collapse workspaces.

@@ -1,6 +1,6 @@
 [package]
 name = "muster-core"
-version = "1.12.3"
+version = "1.12.4"
 edition = "2024"
 rust-version = "1.100.0"
 publish = false
