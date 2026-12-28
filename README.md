@@ -2,7 +2,7 @@
 
 Muster is a native desktop app for working across Git worktrees and regular folders. Run a coding agent in one terminal, start the project in another, and review the changes beside the files.
 
-![Muster showing a Rust diff, a suggested replacement and review notes in the Atlas workspace](docs/images/review.png)
+![Muster reviewing a Rust diff in a worktree, with a saved note, a suggested replacement and the review notes panel](docs/images/review.png)
 
 ## Install
 
@@ -14,7 +14,7 @@ The current release is **v1.12.3**:
 
 [Latest release and checksums](https://github.com/MaraniMatias/Muster/releases/latest) · [All releases](https://github.com/MaraniMatias/Muster/releases)
 
-The screenshots and instructions below follow `main`. Some features may not be in the published build yet.
+The screenshots and instructions below follow `main`. Some features may not be in the published build yet. The screenshots show a sample workspace in Graphite mode, without the system window frame.
 
 ### macOS
 
@@ -50,11 +50,13 @@ The sidebar groups terminals under their repository or worktree. Muster detects 
 
 Open multiple terminals in each worktree, search their output, and use the CLI tools you already have installed. With the modifier held, click a supported link in terminal output to open a web page or a file in the current checkout: Command-click on macOS, Control-click on Linux.
 
+![A terminal running the test suite in a worktree, with the workspace sidebar on the left and the file tree on the right](docs/images/terminals.png)
+
 ### Browse files and review changes
 
 Preview a file, then double-click it or start editing to keep it open. Switch between files without losing unsaved edits. Markdown and SVG previews have a **Source** view.
 
-![Markdown preview with the workspace sidebar on the left and the file tree on the right](docs/images/markdown.png)
+![Markdown preview of a review checklist, with the workspace sidebar on the left and the file tree on the right](docs/images/markdown.png)
 
 In **Changes**, check the diff header to see whether you're reviewing uncommitted changes or commits since the merge base. The sidebar marks files with edits or review notes. If the lines you commented on change, Muster marks the note as outdated.
 
@@ -82,7 +84,7 @@ The palette also lets you close the visible terminal or export a review as Markd
 
 ## Your work and local data
 
-Muster keeps the workspace and preferences locally under `~/.muster`. Review notes live only in the window. Copy or export notes you want to keep. Muster opens fresh shells after a restart. Repository files remain on disk. Muster has no telemetry. An unreadable workspace is refused rather than overwritten.
+The workspace and preferences live locally under `~/.muster`, and review notes live only in the window, so copy or export the ones you want to keep. Shells open fresh after a restart, and repository files stay on disk. There is no telemetry, and an unreadable workspace is refused rather than overwritten.
 
 ## FAQ
 
@@ -134,6 +136,8 @@ If Settings reports an unsupported `terminal.followWorktree` value after upgradi
 - [Project guide](AGENTS.md) and [build and test instructions](docs/rules.md)
 - [Product behavior](docs/product.md) and [design decisions](docs/decisions.md)
 - [Native validation](docs/native-validation.md) and [release checklist](docs/release-safety.md)
+
+The screenshots in this file come from `capture_readme_surfaces`, an ignored test that needs a Metal device. `rustup run 1.100.1 cargo test --locked -p muster --lib -- --ignored capture_readme_surfaces` writes them to `target/readme`.
 
 ## License
 

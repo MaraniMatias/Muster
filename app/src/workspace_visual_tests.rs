@@ -1902,3 +1902,867 @@ fn capture_workspace_surfaces() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// README captures
+// ---------------------------------------------------------------------------
+//
+// What the README shows: the app's own views, filled with a workspace shaped
+// like one a person works in. Several worktrees, live sessions, a change set
+// with more than one hunk, notes on it and a draft in progress. The content is
+// still synthetic, and an offscreen capture has no window chrome and no
+// desktop behind the material.
+
+const FILTER_HUNK_ONE: &[(&str, &str)] = &[
+    (
+        " ",
+        "/// Whether a path belongs in the results for this filter.",
+    ),
+    (
+        " ",
+        "pub fn matches(filter: &Filter, path: &Path) -> bool {",
+    ),
+    (" ", "    let name = path"),
+    (" ", "        .file_name()"),
+    (" ", "        .and_then(|name| name.to_str())"),
+    (" ", "        .unwrap_or_default();"),
+    ("-", "    name.contains(&filter.query)"),
+    ("+", "    let haystack = if filter.case_sensitive {"),
+    ("+", "        name.to_owned()"),
+    ("+", "    } else {"),
+    ("+", "        name.to_lowercase()"),
+    ("+", "    };"),
+    ("+", "    let needle = if filter.case_sensitive {"),
+    ("+", "        filter.query.clone()"),
+    ("+", "    } else {"),
+    ("+", "        filter.query.to_lowercase()"),
+    ("+", "    };"),
+    ("+", "    haystack.contains(&needle)"),
+    (" ", "}"),
+];
+
+const FILTER_HUNK_TWO: &[(&str, &str)] = &[
+    (
+        " ",
+        "pub fn rank(filter: &Filter, paths: &[PathBuf]) -> Vec<usize> {",
+    ),
+    (" ", "    let mut scored: Vec<(usize, usize)> = paths"),
+    (" ", "        .iter()"),
+    (" ", "        .enumerate()"),
+    (
+        "-",
+        "        .map(|(index, path)| (index, score(filter, path)))",
+    ),
+    ("+", "        .filter(|(_, path)| matches(filter, path))"),
+    (
+        "+",
+        "        .map(|(index, path)| (index, score(filter, path)))",
+    ),
+    (" ", "        .collect();"),
+    (
+        " ",
+        "    scored.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(&right.0)));",
+    ),
+    (
+        " ",
+        "    scored.into_iter().map(|(index, _)| index).collect()",
+    ),
+    (" ", "}"),
+];
+
+const LIB_HUNK: &[(&str, &str)] = &[
+    (" ", "pub mod filter;"),
+    (" ", "pub mod ranking;"),
+    ("+", "pub mod search;"),
+    (" ", ""),
+    (" ", "pub use filter::{matches, rank, Filter};"),
+    ("+", "pub use search::{quick_find, FindOptions};"),
+];
+
+const SEARCH_HUNK: &[(&str, &str)] = &[
+    ("+", "use atlas::filter::{matches, Filter};"),
+    ("+", "use std::path::Path;"),
+    ("+", ""),
+    ("+", "#[test]"),
+    ("+", "fn case_insensitive_by_default() {"),
+    (
+        "+",
+        "    let filter = Filter { query: \"NAV\".into(), case_sensitive: false };",
+    ),
+    (
+        "+",
+        "    assert!(matches(&filter, Path::new(\"src/navigation.rs\")));",
+    ),
+    ("+", "}"),
+    ("+", ""),
+    ("+", "#[test]"),
+    ("+", "fn an_empty_query_matches_nothing() {"),
+    (
+        "+",
+        "    let filter = Filter { query: String::new(), case_sensitive: false };",
+    ),
+    (
+        "+",
+        "    assert!(!matches(&filter, Path::new(\"src/navigation.rs\")));",
+    ),
+    ("+", "}"),
+];
+
+const README_HUNK: &[(&str, &str)] = &[
+    (" ", "## Install"),
+    (" ", ""),
+    ("-", "Run `cargo install atlas` and open the app."),
+    (
+        "+",
+        "Download the DMG or the DEB for your platform, then open the app.",
+    ),
+    ("+", ""),
+    (
+        "+",
+        "A folder that is not a Git repository works too: open it and start",
+    ),
+    ("+", "a terminal in it."),
+    (" ", ""),
+    (" ", "## Getting started"),
+];
+
+const CHECKLIST: &str = r#"# Review checklist
+
+What to look at before a change goes back to the agent.
+
+## Before reading the diff
+
+- The change set is measured from `main`, not from the working tree.
+- Generated files are not in it.
+- The branch has the commits you expect, and no merge from `main` that
+  would hide the diff.
+
+## While reading
+
+1. Read the tests first. A change without a test needs a reason.
+2. Check the failure path, not only the happy path.
+3. Look for allocations inside a loop over the whole tree.
+
+## Rust specifics
+
+```rust
+fn matches(filter: &Filter, path: &Path) -> bool {
+    let name = path.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    name.contains(&filter.query)
+}
+```
+
+A note whose lines are no longer in the diff is marked outdated. Accept it to
+keep the text, or delete it and write the comment again against the lines that
+are there now.
+
+## Sending it back
+
+Export the notes as Markdown, or copy the review from the toolbar, and paste
+the result into the agent's terminal.
+"#;
+
+/// A `cargo` that prints a finished test run instead of building anything, so
+/// the terminal pane shows a transcript rather than an empty prompt.
+const CARGO_FIXTURE: &str = r#"#!/bin/sh
+printf '\033[1;32m   Compiling\033[0m atlas-core v0.4.2\n'
+printf '\033[1;32m   Compiling\033[0m atlas v0.4.2 (/Users/dev/code/atlas-worktrees/quick-find)\n'
+printf '    \033[1;32mFinished\033[0m `test` profile [unoptimized + debuginfo] target(s) in 6.42s\n'
+printf '     \033[1;32mRunning\033[0m unittests src/lib.rs (target/debug/deps/atlas-8f3c1a2b)\n'
+printf '\n'
+printf 'running 6 tests\n'
+printf 'test filter::matches::case_insensitive ... \033[32mok\033[0m\n'
+printf 'test filter::matches::empty_query ... \033[32mok\033[0m\n'
+printf 'test filter::rank::keeps_input_order_on_ties ... \033[32mok\033[0m\n'
+printf 'test filter::rank::skips_unmatched_rows ... \033[32mok\033[0m\n'
+printf 'test search::prefix_wins_over_substring ... \033[32mok\033[0m\n'
+printf 'test search::unicode_paths ... \033[32mok\033[0m\n'
+printf 'test result: \033[1;32mok\033[0m. 6 passed; 0 failed; 0 ignored; finished in 0.31s\n'
+printf '\n'
+printf '   \033[1;32mDoc-tests\033[0m atlas\n'
+printf '\n'
+printf 'running 2 tests\n'
+printf 'test filter::matches ... \033[32mok\033[0m\n'
+printf 'test search::quick_find ... \033[32mok\033[0m\n'
+printf 'test result: \033[1;32mok\033[0m. 2 passed; 0 failed; 0 ignored; finished in 0.12s\n'
+"#;
+
+const PROMPT: &str = "\u{1b}[1;34mdev@macbook\u{1b}[0m:\u{1b}[1;32mquick-find\u{1b}[0m% ";
+
+/// One changed file, with the patch the reader will parse.
+struct ReadmeChange {
+    path: &'static str,
+    status: &'static str,
+    patch: String,
+    total_lines: usize,
+    additions: u64,
+    deletions: u64,
+}
+
+/// One unified hunk whose header counts come from its own rows, so the line
+/// numbers a note anchors to cannot drift from the patch a fixture prints.
+fn diff_hunk(old_start: usize, new_start: usize, rows: &[(&str, &str)]) -> String {
+    let (mut old, mut new) = (0usize, 0usize);
+    let mut body = String::new();
+    for (mark, text) in rows {
+        match *mark {
+            " " => {
+                old += 1;
+                new += 1;
+            }
+            "-" => old += 1,
+            "+" => new += 1,
+            other => panic!("a diff row is context, added or removed, not {other:?}"),
+        }
+        body.push_str(mark);
+        body.push_str(text);
+        body.push('\n');
+    }
+    format!("@@ -{old_start},{old} +{new_start},{new} @@\n{body}")
+}
+
+/// The new-side line number the first row holding `needle` sits on.
+fn new_line_number(rows: &[(&str, &str)], new_start: usize, needle: &str) -> usize {
+    let mut line = new_start;
+    for (mark, text) in rows {
+        if matches!(*mark, " " | "+") {
+            if text.contains(needle) {
+                return line;
+            }
+            line += 1;
+        }
+    }
+    panic!("no diff row holds {needle:?}");
+}
+
+/// Added and removed rows, which is what Git's `--numstat` counts.
+fn hunk_counts(rows: &[(&str, &str)]) -> (u64, u64) {
+    let added = rows.iter().filter(|(mark, _)| *mark == "+").count() as u64;
+    let removed = rows.iter().filter(|(mark, _)| *mark == "-").count() as u64;
+    (added, removed)
+}
+
+fn readme_patch(path: &str, old: &str, new: &str, hunks: &[String]) -> String {
+    let mut patch = format!("diff --git a/{path} b/{path}\n--- {old}\n+++ {new}\n");
+    for hunk in hunks {
+        patch.push_str(hunk);
+    }
+    patch
+}
+
+fn readme_changes() -> Vec<ReadmeChange> {
+    let (one_added, one_removed) = hunk_counts(FILTER_HUNK_ONE);
+    let (two_added, two_removed) = hunk_counts(FILTER_HUNK_TWO);
+    let (lib_added, lib_removed) = hunk_counts(LIB_HUNK);
+    let (search_added, search_removed) = hunk_counts(SEARCH_HUNK);
+    let (readme_added, readme_removed) = hunk_counts(README_HUNK);
+    vec![
+        ReadmeChange {
+            path: "src/filter.rs",
+            status: "M",
+            patch: readme_patch(
+                "src/filter.rs",
+                "a/src/filter.rs",
+                "b/src/filter.rs",
+                &[
+                    diff_hunk(12, 12, FILTER_HUNK_ONE),
+                    diff_hunk(24, 34, FILTER_HUNK_TWO),
+                ],
+            ),
+            total_lines: 64,
+            additions: one_added + two_added,
+            deletions: one_removed + two_removed,
+        },
+        ReadmeChange {
+            path: "src/lib.rs",
+            status: "M",
+            patch: readme_patch(
+                "src/lib.rs",
+                "a/src/lib.rs",
+                "b/src/lib.rs",
+                &[diff_hunk(1, 1, LIB_HUNK)],
+            ),
+            total_lines: 41,
+            additions: lib_added,
+            deletions: lib_removed,
+        },
+        ReadmeChange {
+            path: "tests/search.rs",
+            status: "A",
+            patch: readme_patch(
+                "tests/search.rs",
+                "/dev/null",
+                "b/tests/search.rs",
+                &[diff_hunk(0, 1, SEARCH_HUNK)],
+            ),
+            total_lines: 14,
+            additions: search_added,
+            deletions: search_removed,
+        },
+        ReadmeChange {
+            path: "README.md",
+            status: "M",
+            patch: readme_patch(
+                "README.md",
+                "a/README.md",
+                "b/README.md",
+                &[diff_hunk(8, 8, README_HUNK)],
+            ),
+            total_lines: 38,
+            additions: readme_added,
+            deletions: readme_removed,
+        },
+    ]
+}
+
+/// The change set of one checkout, as Git would have reported it, and the
+/// patches the reader draws from.
+fn install_changes(app: &mut TerminalWindow, checkout: &str, changes: &[ReadmeChange]) {
+    let mut status = navigation::GitStatus {
+        branch: Some("feat/quick-find".into()),
+        head: Some("4f2c9ab".into()),
+        default_branch: "main".into(),
+        requested_origin: navigation::DiffOrigin::DefaultBranch,
+        origin: navigation::DiffOrigin::DefaultBranch,
+        ahead_count: Some(3),
+        files: Vec::new(),
+    };
+    let (mut additions, mut deletions) = (0u64, 0u64);
+    for change in changes {
+        additions += change.additions;
+        deletions += change.deletions;
+        status.files.push(navigation::ChangedFile {
+            path: change.path.into(),
+            old_path: None,
+            status: change.status.into(),
+            additions: Some(change.additions),
+            deletions: Some(change.deletions),
+        });
+        app.files_panel.git_diff.insert(
+            (checkout.to_owned(), change.path.to_owned()),
+            navigation::FileDiff {
+                path: change.path.into(),
+                patch: change.patch.clone(),
+                syntax_sources: None,
+                revision: format!("readme-{}", change.path),
+                hunks: Vec::new(),
+                total_lines: change.total_lines,
+                is_binary: false,
+                image: None,
+                large: false,
+                too_large: false,
+                symlink_target: None,
+            },
+        );
+    }
+    app.files_panel
+        .status_index
+        .insert(checkout.to_owned(), crate::inspector::status_index(&status));
+    app.files_panel.diff_totals.insert(
+        checkout.to_owned(),
+        DiffTotals {
+            additions,
+            deletions,
+        },
+    );
+    app.files_panel
+        .git_status
+        .insert(checkout.to_owned(), status);
+}
+
+fn write_cargo_fixture(root: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let cargo = bin.join("cargo");
+    std::fs::write(&cargo, CARGO_FIXTURE).unwrap();
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A shell in the lab directory, with the fixture's own `PATH`, prompt and
+/// home. Never the reader's shell, startup files or a real build.
+fn readme_shell(
+    app: &TerminalWindow,
+    root: &std::path::Path,
+    id: &str,
+    prompt: &str,
+    interactive: bool,
+) -> TerminalSession {
+    let mut config =
+        TerminalSessionConfig::new(id.to_owned(), root.into(), 96, 30, Some("/bin/sh".into()));
+    config.args = Some(if interactive {
+        vec!["-i".into()]
+    } else {
+        Vec::new()
+    });
+    config.status_interval = Duration::from_millis(20);
+    config.env.push(("HOME".into(), root.as_os_str().into()));
+    config.env.push((
+        "PATH".into(),
+        format!("{}:/usr/bin:/bin", root.join("bin").display()).into(),
+    ));
+    config.env.push(("PS1".into(), prompt.into()));
+    let session =
+        TerminalSession::spawn(app.terminals_state.owner.backend().clone(), config).unwrap();
+    session.start_at(96, 30).unwrap();
+    session
+}
+
+fn readme_register(
+    app: &mut TerminalWindow,
+    session: &TerminalSession,
+    id: &str,
+    name: &str,
+    checkout: &str,
+    cx: &mut Context<TerminalWindow>,
+) {
+    let shell = Arc::new(OwnedShell {
+        session: session.clone(),
+        metrics: Arc::new(Mutex::new(UNMEASURED_CELL)),
+    });
+    let view = cx.new(|cx| TerminalView::in_workspace(session.clone(), shell.metrics.clone(), cx));
+    app.terminals_state.terminals.insert(
+        id.to_owned(),
+        LiveTerminal {
+            checkout_id: checkout.into(),
+            view,
+            shell,
+        },
+    );
+    assert!(app.navigation.add_session(
+        Session {
+            id: id.to_owned(),
+            name: name.into(),
+            checkout_id: checkout.into(),
+            created_at: "fixture".into(),
+            session_type: SessionType::Shell,
+            status: SavedSessionStatus::Active,
+        },
+        Some(app.navigation.revision),
+    ));
+}
+
+fn wait_for_terminal_text(session: &TerminalSession, needle: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let printed = session.snapshot().rows.iter().any(|row| {
+            row.cells
+                .iter()
+                .map(|cell| cell.c)
+                .collect::<String>()
+                .contains(needle)
+        });
+        if printed {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the terminal never printed {needle:?}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn wait_for_pi(session: &TerminalSession) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while session.status().pi_task.is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no foreground status: {:?}",
+            session.status()
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// Two repositories and three checkouts, the way a working week leaves them:
+/// the primary checkout, a feature worktree with a change set on it, a second
+/// worktree, and two repositories folded away.
+fn readme_workspace(cx: &mut Context<TerminalWindow>) -> TerminalWindow {
+    let mut app = TerminalWindow::empty(Arc::new(TerminalBackend::default()), true, cx);
+    crate::theme::apply_overlay_material(Material::Graphite, cx);
+    app.frame.system_material = Material::Graphite;
+    app.frame.material = Material::Graphite;
+
+    let checkout = |id: &str, path: &str, branch: &str, primary: bool, changed: u32| Checkout {
+        id: id.into(),
+        repo_id: "atlas".into(),
+        path: path.into(),
+        canonical_path: path.into(),
+        is_primary: primary,
+        branch: Some(branch.into()),
+        head: Some("4f2c9ab".into()),
+        ahead_of_default: Some(if primary { 0 } else { 3 }),
+        changed_files: changed,
+        is_missing: false,
+        sessions: Vec::new(),
+    };
+    let repo = Repo {
+        id: "atlas".into(),
+        kind: RepoKind::Git,
+        name: "atlas".into(),
+        root: "/Users/dev/code/atlas".into(),
+        default_branch: Some("main".into()),
+        branches: vec!["main".into(), "feat/quick-find".into(), "fix/scroll".into()],
+        created_at: "fixture".into(),
+        last_opened_at: "fixture".into(),
+        checkouts: vec![
+            checkout("main", "/Users/dev/code/atlas", "main", true, 0),
+            checkout(
+                "filter",
+                "/Users/dev/code/atlas-worktrees/quick-find",
+                "feat/quick-find",
+                false,
+                4,
+            ),
+            checkout(
+                "fix",
+                "/Users/dev/code/atlas-worktrees/scroll",
+                "fix/scroll",
+                false,
+                2,
+            ),
+        ],
+    };
+    app.navigation.merge(
+        navigation::OpenedDirectory {
+            repo,
+            checkout_id: "filter".into(),
+        },
+        true,
+    );
+
+    for (id, root) in [
+        ("payments-api", "/Users/dev/code/payments-api"),
+        ("atlas-docs", "/Users/dev/code/atlas-docs"),
+    ] {
+        let repo = Repo {
+            id: id.into(),
+            kind: RepoKind::Git,
+            name: id.into(),
+            root: root.into(),
+            default_branch: Some("main".into()),
+            branches: vec!["main".into()],
+            created_at: "fixture".into(),
+            last_opened_at: "fixture".into(),
+            checkouts: vec![Checkout {
+                id: format!("{id}-main"),
+                repo_id: id.into(),
+                path: root.into(),
+                canonical_path: root.into(),
+                is_primary: true,
+                branch: Some("main".into()),
+                head: Some("9c1d0fe".into()),
+                ahead_of_default: Some(0),
+                changed_files: 0,
+                is_missing: false,
+                sessions: Vec::new(),
+            }],
+        };
+        app.navigation.folded_repos.insert(id.into());
+        app.navigation.repos.push(repo);
+    }
+
+    let tree: [(&str, &[(&str, bool)]); 4] = [
+        (
+            "",
+            &[
+                ("src", true),
+                ("tests", true),
+                ("docs", true),
+                ("Cargo.toml", false),
+                ("Cargo.lock", false),
+                ("README.md", false),
+            ],
+        ),
+        (
+            "src",
+            &[
+                ("filter.rs", false),
+                ("lib.rs", false),
+                ("ranking.rs", false),
+                ("search.rs", false),
+            ],
+        ),
+        ("tests", &[("search.rs", false), ("ranking.rs", false)]),
+        ("docs", &[("review-checklist.md", false)]),
+    ];
+    for (folder, entries) in tree {
+        let key = ("filter".to_owned(), folder.to_owned());
+        if !folder.is_empty() {
+            app.files_panel.expanded_files.insert(key.clone());
+        }
+        app.files_panel.file_entries.insert(
+            key,
+            entries
+                .iter()
+                .map(|(name, directory)| FileEntry {
+                    name: (*name).into(),
+                    path: if folder.is_empty() {
+                        (*name).to_owned()
+                    } else {
+                        format!("{folder}/{name}")
+                    },
+                    directory: *directory,
+                })
+                .collect(),
+        );
+    }
+
+    app.files_panel.git_status_running.insert("filter".into());
+    app.files_panel.diff_totals.insert(
+        "fix".into(),
+        DiffTotals {
+            additions: 18,
+            deletions: 4,
+        },
+    );
+    app
+}
+
+/// A range of one file and the text a reviewer writes on it.
+struct ReadmeDraft<'a> {
+    path: &'a str,
+    start: usize,
+    end: usize,
+    text: &'a str,
+}
+
+fn readme_open_draft(
+    cx: &mut HeadlessAppContext,
+    handle: gpui_kit::AnyWindowHandle,
+    view: &Entity<TerminalWindow>,
+    draft: &ReadmeDraft<'_>,
+) {
+    use gpui_kit::component::diff::{DiffLineRange, DiffSide};
+    let ReadmeDraft {
+        path, start, end, ..
+    } = *draft;
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |app, cx| {
+            app.begin_review_note(
+                &DiffLineRange::new(path.to_owned(), DiffSide::Modified, start, end),
+                window,
+                cx,
+            );
+            assert!(
+                app.review.composer.is_some(),
+                "no composer for {path} lines {start}-{end}"
+            );
+        });
+    })
+    .unwrap();
+}
+
+/// Write the draft's text and save it, so the note carries what the reader
+/// wrote rather than what a fixture typed into the model.
+fn readme_note(
+    cx: &mut HeadlessAppContext,
+    handle: gpui_kit::AnyWindowHandle,
+    view: &Entity<TerminalWindow>,
+    draft: &ReadmeDraft<'_>,
+) {
+    readme_open_draft(cx, handle, view, draft);
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |app, cx| {
+            let input = app.review.composer.as_ref().unwrap().input.clone();
+            input.update(cx, |input, cx| input.set_value(draft.text, window, cx));
+            app.save_review_note(cx);
+        });
+    })
+    .unwrap();
+}
+
+/// The same, for a replacement. `save` leaves the draft open when it is false.
+fn readme_suggestion(
+    cx: &mut HeadlessAppContext,
+    handle: gpui_kit::AnyWindowHandle,
+    view: &Entity<TerminalWindow>,
+    draft: &ReadmeDraft<'_>,
+    save: bool,
+) {
+    readme_open_draft(cx, handle, view, draft);
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |app, cx| app.suggest_review_changes(window, cx));
+        window.render_frame(cx);
+        view.update(cx, |app, cx| {
+            let input = app.review.composer.as_ref().unwrap().input.clone();
+            input.update(cx, |input, cx| input.set_value(draft.text, window, cx));
+            if save {
+                app.save_review_note(cx);
+            }
+        });
+    })
+    .unwrap();
+}
+
+#[test]
+#[ignore = "requires a Metal device; writes the README captures under target/readme"]
+fn capture_readme_surfaces() {
+    let output = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/readme");
+    std::fs::create_dir_all(&output).unwrap();
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_apple::AppleTextSystem::new()),
+        Arc::new(gpui_kit::assets::AllAssets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        load_fonts(cx);
+        crate::theme::install_palette(cx, 14.);
+    });
+
+    let lab = tempfile::tempdir().unwrap();
+    let root = lab.path().canonicalize().unwrap();
+    write_cargo_fixture(&root);
+    std::os::unix::fs::symlink("/bin/sh", root.join("pi")).unwrap();
+
+    let mut view = None;
+    let handle: gpui_kit::AnyWindowHandle = cx
+        .open_window(size(px(1440.), px(884.)), |window, cx| {
+            let app = cx.new(readme_workspace);
+            view = Some(app.clone());
+            cx.new(|cx| Root::new(app, window, cx))
+        })
+        .unwrap()
+        .into();
+    let view = view.unwrap();
+
+    let (pi, build, tests) = view.update(&mut cx, |app, cx| {
+        let pi = readme_shell(app, &root, "pi", "", false);
+        pi.send_text(
+            "./pi -c 'while :; do printf \"\\033]7501;state=working\\007\"; sleep 0.1; done'\n",
+        )
+        .unwrap();
+        readme_register(app, &pi, "pi", "Pi", "filter", cx);
+        let build = readme_shell(app, &root, "build", PROMPT, true);
+        readme_register(app, &build, "build", "Build", "filter", cx);
+        let tests = readme_shell(app, &root, "tests", "", false);
+        readme_register(app, &tests, "tests", "Test suite", "fix", cx);
+        assert!(app.navigation.select_session("build"));
+        (pi, build, tests)
+    });
+    wait_for_pi(&pi);
+
+    // Reviewing the feature worktree's change set.
+    cx.update_window(handle, |_, _, cx| {
+        view.update(cx, |app, cx| {
+            install_changes(app, "filter", &readme_changes());
+            app.files_panel.inspector_tab = InspectorTab::Changes;
+            app.diff_pane.open_diff = Some(("filter".into(), None));
+            for path in ["src/filter.rs", "src/lib.rs"] {
+                app.diff_pane
+                    .expanded_diffs
+                    .insert(("filter".into(), path.into()));
+            }
+            cx.notify();
+        });
+    })
+    .unwrap();
+    capture_frame(&mut cx, handle, &output, "readme", "changes");
+
+    let name_row = new_line_number(FILTER_HUNK_ONE, 12, "let name = path");
+    let match_row = new_line_number(FILTER_HUNK_ONE, 12, "haystack.contains");
+    let skip_row = new_line_number(FILTER_HUNK_TWO, 34, ".filter(|(_, path)|");
+    let export_row = new_line_number(LIB_HUNK, 1, "pub use search::");
+
+    readme_note(
+        &mut cx,
+        handle,
+        &view,
+        &ReadmeDraft {
+            path: "src/filter.rs",
+            start: name_row,
+            end: name_row + 3,
+            text: "Can we skip paths without a file name here?",
+        },
+    );
+    readme_suggestion(
+        &mut cx,
+        handle,
+        &view,
+        &ReadmeDraft {
+            path: "src/filter.rs",
+            start: skip_row,
+            end: skip_row,
+            text: "        .filter(|(_, path)| path.is_file() && matches(filter, path))",
+        },
+        true,
+    );
+    readme_note(
+        &mut cx,
+        handle,
+        &view,
+        &ReadmeDraft {
+            path: "src/lib.rs",
+            start: export_row,
+            end: export_row,
+            text: "Do callers need FindOptions at the crate root?",
+        },
+    );
+    readme_suggestion(
+        &mut cx,
+        handle,
+        &view,
+        &ReadmeDraft {
+            path: "src/filter.rs",
+            start: match_row,
+            end: match_row,
+            text: "    !needle.is_empty() && haystack.contains(&needle)",
+        },
+        false,
+    );
+    capture_frame(&mut cx, handle, &output, "readme", "review");
+
+    // The same worktree, working: a terminal running the test suite.
+    cx.update_window(handle, |_, _, cx| {
+        view.update(cx, |app, cx| {
+            app.diff_pane.open_diff = None;
+            app.clear_document(cx);
+            app.files_panel.inspector_tab = InspectorTab::Files;
+            assert!(app.navigation.select_session("build"));
+            cx.notify();
+        });
+    })
+    .unwrap();
+    capture_frame(&mut cx, handle, &output, "readme", "terminal-idle");
+    wait_for_terminal_text(&build, "quick-find");
+    build.send_text("cargo test --workspace\n").unwrap();
+    wait_for_terminal_text(&build, "finished in 0.12s");
+    capture_frame(&mut cx, handle, &output, "readme", "terminal");
+
+    // Reading a document beside the file tree.
+    view.update(&mut cx, |app, cx| {
+        let path = "docs/review-checklist.md";
+        app.clear_document(cx);
+        app.document_pane.document_target = Some(("filter".into(), path.into()));
+        app.files_panel
+            .selected_file
+            .insert("filter".into(), path.into());
+        app.document_pane.open_document = Some((
+            "filter".into(),
+            DocumentPreview::Text(FilePreview {
+                path: path.into(),
+                text: CHECKLIST.into(),
+            }),
+        ));
+        app.navigation.pin_view(ViewPin {
+            checkout_id: "filter".into(),
+            kind: ViewKind::Preview,
+            path: Some(path.into()),
+        });
+        cx.notify();
+    });
+    capture_frame(&mut cx, handle, &output, "readme", "markdown");
+
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    for session in [pi, build, tests] {
+        session.close().wait().unwrap();
+    }
+    view.update(&mut cx, |app, _| app.terminals_state.owner.stop());
+}

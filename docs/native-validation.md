@@ -146,6 +146,12 @@ own temporary directory under the lab target and removes only that run
 on drop. Omit the variable to keep a gallery. Never point a cleanup job
 at a profile or another run’s output.
 
+The README's screenshots come from `capture_readme_surfaces`, a separate
+ignored test that writes `target/readme` and needs a Metal device. Its
+workspace, change set, notes and shell output are synthetic, so the images
+show the app's own views without window chrome or a desktop behind the
+material. Refresh them from the same revision as the README that shows them.
+
 For native testing on an isolated desktop, bring the display out of sleep
 and unlock it first. Accessibility is for automating controls and keyboard
 input; screen recording is for collecting window pixels. Neither establishes
