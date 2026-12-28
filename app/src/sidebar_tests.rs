@@ -504,7 +504,7 @@ fn the_repository_heading_left_aligns_its_name_and_path(cx: &mut TestAppContext)
                 .bounds()
                 .size
                 .height,
-            px(32.)
+            px(30.)
         );
         assert!(
             path.size.width > px(0.),
@@ -7403,6 +7403,15 @@ fn only_the_workspaces_header_opens_directories_in_the_sidebar(cx: &mut TestAppC
         let scroll = fixture.view.read(cx).frame.scroll.clone();
         assert_eq!(heading.bottom(), scroll.bounds().top());
         assert!(scroll.max_offset().y > px(0.));
+        let repo = &fixture.repo_id;
+        let row = window.find(format!("heading-{repo}")).bounds();
+        let icon = window.find(format!("repo-glyph-{repo}")).bounds();
+        let menu = window.find(format!("actions-{repo}")).bounds();
+        let name = window.find(format!("repo-name-{repo}")).bounds();
+        assert_eq!(row.size.height, px(30.));
+        assert_eq!(icon.center().y, row.center().y);
+        assert_eq!(menu.center().y, row.center().y);
+        assert!((name.center().y - row.center().y).as_f32().abs() <= 1.);
         let add = open.bounds();
         scroll.set_offset(gpui_kit::point(px(0.), -scroll.max_offset().y));
         window.render_frame(cx);

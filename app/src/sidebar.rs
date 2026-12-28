@@ -77,6 +77,7 @@ pub(crate) fn shortcut_hint(
 /// are named here because the baseline of the pair is computed from them.
 pub(crate) const HEADING_NAME_SIZE: f32 = ROW_TEXT_PX;
 pub(crate) const HEADING_PATH_SIZE: f32 = 11.;
+const REPO_HEADING_HEIGHT: f32 = 30.;
 const ROW_GAP: f32 = 6.;
 const DISCLOSURE: f32 = 14.;
 const BRANCH_STEP: f32 = 14.;
@@ -1341,18 +1342,16 @@ impl TerminalWindow {
             .group(SharedString::from(format!("repo-heading-{id}")))
             .relative()
             .flex()
-            .items_end()
+            .items_center()
+            .flex_shrink_0()
             .w_full()
-            .h(px(HEADER_HEIGHT))
+            .h(px(REPO_HEADING_HEIGHT))
             .gap(px(ROW_GAP))
             .hover(|style| style.bg(roles.hover))
             .px(px(INSET))
             .when(has_menu, |header| header.pr(px(36.)))
             .when(repo_index > 0, |header| header.mt(px(INSET)))
-            .pb(px(6.))
-            .when(plain_checkout.is_some(), |heading| {
-                heading.pl_0().pb_0().items_center()
-            })
+            .when(plain_checkout.is_some(), |heading| heading.pl_0())
             // The workdir that is being carried is still on the panel, and
             // it is dimmed while it is held.
             .when(carried, |heading| heading.opacity(0.42))
@@ -1443,7 +1442,7 @@ impl TerminalWindow {
                 div()
                     .id(format!("fold-repo-{id}"))
                     .test_support()
-                    .h(px(HEADER_HEIGHT))
+                    .h(px(REPO_HEADING_HEIGHT))
                     .flex()
                     .flex_col()
                     .justify_center()
@@ -1534,7 +1533,7 @@ impl TerminalWindow {
                 div()
                     .absolute()
                     .right(px(8.))
-                    .top(px((HEADER_HEIGHT - 20.) / 2.))
+                    .top(px((REPO_HEADING_HEIGHT - 20.) / 2.))
                     .w(px(20.))
                     .h(px(20.))
                     // The trigger stays lit while its menu is open, on the

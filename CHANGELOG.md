@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.3
+
+- Workspace headings stay 30 px tall when the sidebar fills up. Folder icons, names and action menus stay aligned as you expand and collapse workspaces.
+
 ## 1.12.2
 
 - Keep **Workspaces** and the **+** button visible while the tree scrolls.

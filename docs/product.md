@@ -319,7 +319,7 @@ The rules it depends on, each pinned by a test:
 
 The Workspaces heading and its **+** button stay fixed while the tree scrolls.
 An 8 px gap separates workdirs, expanded or folded, without a divider.
-Repository headings are 32 px tall, worktree and session rows 26 px.
+Repository headings stay 30 px tall even when the tree scrolls, worktree and session rows 26 px.
 Long branch names keep their prefix and truncate only at the end. Hover
 to see the full name. A repository keeps its disclosure, folder and
 actions visible even when folded. The path yields to the repository name first. Indentation
