@@ -146,17 +146,39 @@ own temporary directory under the lab target and removes only that run
 on drop. Omit the variable to keep a gallery. Never point a cleanup job
 at a profile or another run’s output.
 
-The README's screenshots come from `capture_readme_surfaces`, a separate
-ignored test that writes `target/readme` and needs a Metal device. Its
-workspace, change set, notes and shell output are synthetic, so the images
-show the app's own views without window chrome or a desktop behind the
-material. Refresh them from the same revision as the README that shows them.
-
 For native testing on an isolated desktop, bring the display out of sleep
 and unlock it first. Accessibility is for automating controls and keyboard
 input; screen recording is for collecting window pixels. Neither establishes
 actual VoiceOver behavior. A human can do the checks without granting
 automation access. The packaged app's notification authorization is separate.
+
+## Refresh the README screenshots
+
+On macOS with a Metal device, run this from the repository root at the
+revision you want to show:
+
+```sh
+rustup run 1.100.1 cargo test --locked -p muster --lib capture_readme_surfaces -- --ignored
+```
+
+Check that one test passed. The test renders Muster offscreen with a sample
+workspace, review notes and simulated test output. It doesn't capture your
+desktop or the system window frame. To change the scenes, edit the README
+fixture in [workspace_visual_tests.rs](../app/src/workspace_visual_tests.rs).
+Keep it in **Graphite**: Glass has no desktop behind it in an offscreen render.
+
+Inspect the three images below in `target/readme/` before replacing the README
+images. Check that the panels are opaque, the terminal shows the final prompt
+and the diff selection highlights only the suggested line. Then run:
+
+```sh
+cp target/readme/readme-review.png docs/images/review.png
+cp target/readme/readme-terminal.png docs/images/terminals.png
+cp target/readme/readme-markdown.png docs/images/markdown.png
+```
+
+Preview `README.md` and check that each image matches its alt text.
+Leave the intermediate captures in `target/readme/`.
 
 ## Linux native checks
 

@@ -136,8 +136,7 @@ If Settings reports an unsupported `terminal.followWorktree` value after upgradi
 - [Project guide](AGENTS.md) and [build and test instructions](docs/rules.md)
 - [Product behavior](docs/product.md) and [design decisions](docs/decisions.md)
 - [Native validation](docs/native-validation.md) and [release checklist](docs/release-safety.md)
-
-The screenshots in this file come from `capture_readme_surfaces`, an ignored test that needs a Metal device. `rustup run 1.100.1 cargo test --locked -p muster --lib -- --ignored capture_readme_surfaces` writes them to `target/readme`.
+- [Refresh the README screenshots](docs/native-validation.md#refresh-the-readme-screenshots) (macOS with Metal)
 
 ## License
 
