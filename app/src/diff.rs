@@ -1,6 +1,7 @@
 //! Retained, virtualized unified code review surface.
 mod comment_lane;
 mod images;
+mod viewed;
 pub(crate) use images::ImageComparison;
 
 use crate::review::range::{Edge, CHANGED};
@@ -402,6 +403,8 @@ impl TerminalWindow {
             return;
         }
         self.diff_pane.diff_origin = origin;
+        self.diff_pane.pending_viewed.clear();
+        self.diff_pane.verify_viewed.clear();
         self.diff_pane.parked.clear();
         // A read that is on its way was asked for the other origin, so its answer
         // is about another change set and must not be drawn.
@@ -599,9 +602,8 @@ fn diff_file_header_row(
     file: &DiffFile,
     pinned: bool,
     stats: &DiffStats,
-    header_state: &Entity<DiffState>,
-    header_weak: &gpui_kit::WeakEntity<TerminalWindow>,
-    header_id: &str,
+    toggle: ToggleDiffFile,
+    cx: &gpui_kit::App,
     roles: Roles,
 ) -> AnyElement {
     let (status, added, removed) = stats
@@ -619,13 +621,10 @@ fn diff_file_header_row(
     // with a suffix: a suffix is a name a file can have, so the copy
     // of `a.rs` and the row of `a.rs-pinned` would be one id.
     let copy = if pinned { "pinned-" } else { "" };
-    let menu = crate::inspector::path_menu(header_id, &path, on_disk(status), header_weak);
-    let toggle = ToggleDiffFile {
-        state: header_state.clone(),
-        weak: header_weak.clone(),
-        checkout: header_id.to_owned(),
-        path: path.clone(),
-    };
+    let header_id = toggle.checkout.clone();
+    let header_weak = toggle.weak.clone();
+    let menu = crate::inspector::path_menu(&toggle.checkout, &path, on_disk(status), &header_weak);
+    let viewed = toggle.viewed_checkbox(copy, cx);
     div()
         .id(format!("diff-{copy}file-{path}"))
         .test_support()
@@ -716,6 +715,7 @@ fn diff_file_header_row(
                     .child(format!("−{n}")),
             )
         })
+        .child(viewed)
         .child({
             let weak = header_weak.clone();
             let relative = path.clone();
@@ -736,7 +736,7 @@ fn diff_file_header_row(
         })
         .when(on_disk(status), |row| {
             let weak = header_weak.clone();
-            let checkout_id = header_id.to_owned();
+            let checkout_id = header_id;
             row.child(
                 Button::new(format!("diff-{copy}open-file-{path}"))
                     .ghost()
@@ -1786,6 +1786,8 @@ fn review_secondary_row(
 impl DiffPane {
     pub(crate) fn release_checkout(&mut self, id: &str) {
         self.expanded_diffs.retain(|(owner, _)| owner != id);
+        self.pending_viewed.retain(|(owner, _)| owner != id);
+        self.verify_viewed.retain(|(owner, _)| owner != id);
         if self
             .pending_row_choice
             .as_ref()
@@ -1831,6 +1833,7 @@ impl DiffPane {
     ) {
         let key = (checkout.to_owned(), path.to_owned());
         self.expanded_diffs.remove(&key);
+        self.pending_viewed.remove(&key);
         files.diff_queue.forget(&key);
         files.git_diff_request.remove(&key);
         files.git_diff.remove(&key);
@@ -1852,7 +1855,9 @@ impl DiffPane {
         };
         files.git_diff.retain(|key, _| wanted(key));
         files.diff_images.retain(|key, _| wanted(key));
-        files.git_diff_request.retain(|key, _| wanted(key));
+        files
+            .git_diff_request
+            .retain(|key, _| wanted(key) || self.pending_viewed.contains(key));
         files.git_diff_errors.retain(|key, _| wanted(key));
     }
 
@@ -2380,7 +2385,9 @@ impl TerminalWindow {
                     diff.revision.clone()
                 } else if let Some(error) = self.files_panel.git_diff_errors.get(&key) {
                     format!("error:{error}")
-                } else if self.files_panel.git_diff_request.contains_key(&key) {
+                } else if self.files_panel.git_diff_request.contains_key(&key)
+                    && (selected.is_some() || self.diff_pane.expanded_diffs.contains(&key))
+                {
                     "loading".into()
                 } else {
                     "unloaded".into()
@@ -3331,10 +3338,22 @@ impl TerminalWindow {
         // checkout the change set belongs to as well as the file.
         let header_id = checkout.clone();
         let header_state = state.clone();
-        let pinned_stats = stats.clone();
-        let pinned_state = header_state.clone();
-        let pinned_weak = header_weak.clone();
-        let pinned_id = header_id.clone();
+        let header = move |file: &DiffFile, pinned, cx: &gpui_kit::App| {
+            diff_file_header_row(
+                file,
+                pinned,
+                &stats,
+                ToggleDiffFile {
+                    state: header_state.clone(),
+                    weak: header_weak.clone(),
+                    checkout: header_id.clone(),
+                    path: file.path().to_string(),
+                },
+                cx,
+                roles,
+            )
+        };
+        let pinned_header = header.clone();
         let viewer = Diff::new(&state)
             .header_visible(selected.is_none())
             // The header of the file being read stays at the top of the pane
@@ -3349,18 +3368,8 @@ impl TerminalWindow {
             .text_cursor(gpui_kit::CursorStyle::IBeam)
             .font_family(UI_FONT_FAMILY)
             .text_size(px(DIFF_CHROME_PX))
-            .render_header(move |file, _window, _cx| {
-                diff_file_header_row(
-                    file,
-                    false,
-                    &stats,
-                    &header_state,
-                    &header_weak,
-                    &header_id,
-                    roles,
-                )
-            })
-            .render_pinned_header(move |file, _window, _cx| {
+            .render_header(move |file, _window, cx| header(file, false, cx))
+            .render_pinned_header(move |file, _window, cx| {
                 let layout = pinned_layout.clone();
                 div()
                     .relative()
@@ -3368,15 +3377,7 @@ impl TerminalWindow {
                     .on_prepaint(move |bounds, _, _| {
                         layout.borrow_mut().pinned_bottom = bounds.bottom()
                     })
-                    .child(diff_file_header_row(
-                        file,
-                        true,
-                        &pinned_stats,
-                        &pinned_state,
-                        &pinned_weak,
-                        &pinned_id,
-                        roles,
-                    ))
+                    .child(pinned_header(file, true, cx))
             })
             .annotations(annotations)
             .render_annotation(move |annotation, _window, _cx| {

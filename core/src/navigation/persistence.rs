@@ -21,6 +21,16 @@ pub struct NavigationState {
     pub column_sidebar_share: f32,
     pub review_storage: ReviewStorage,
     pub panel_layout: PanelLayout,
+    pub viewed_diffs: Vec<ViewedDiff>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ViewedDiff {
+    pub checkout_id: String,
+    pub origin: DiffOrigin,
+    pub path: String,
+    pub revision: String,
 }
 
 /// Where the Files and Changes panel sits.
@@ -56,6 +66,7 @@ impl Default for NavigationState {
             column_sidebar_share: 0.6,
             review_storage: ReviewStorage::Workdir,
             panel_layout: PanelLayout::default(),
+            viewed_diffs: Vec::new(),
         }
     }
 }
@@ -81,6 +92,21 @@ impl NavigationState {
             validate_path(root)?;
             if !roots.insert(root) {
                 return Err("native workspace contains duplicate roots".into());
+            }
+        }
+        let mut viewed = HashSet::new();
+        for mark in &self.viewed_diffs {
+            validate_checkout_id(&mark.checkout_id)?;
+            if mark.path.is_empty()
+                || mark.path.contains('\0')
+                || Path::new(&mark.path)
+                    .components()
+                    .any(|c| !matches!(c, Component::Normal(_)))
+                || !matches!(mark.revision.len(), 16 | 48)
+                || !mark.revision.bytes().all(|byte| byte.is_ascii_hexdigit())
+                || !viewed.insert((&mark.checkout_id, &mark.origin, &mark.path))
+            {
+                return Err("invalid or duplicate viewed diff".into());
             }
         }
         let mut archived = HashSet::new();

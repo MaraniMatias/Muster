@@ -53,6 +53,7 @@ pub(crate) struct Navigation {
     /// height is.
     pub column_sidebar_share: f32,
     pub review_storage: ReviewStorage,
+    pub viewed_diffs: Vec<muster_core::navigation::ViewedDiff>,
     pub panels_visible: bool,
     pub files_panel_visible: bool,
     /// Where the Files and Changes panel sits: its own column, or under the
@@ -82,6 +83,7 @@ impl Navigation {
         self.panel_width = state.panel_width;
         self.column_sidebar_share = state.column_sidebar_share;
         self.review_storage = state.review_storage;
+        self.viewed_diffs.clone_from(&state.viewed_diffs);
         self.panel_layout = state.panel_layout;
         self.archived = state.archived_checkout_ids.iter().cloned().collect();
     }
@@ -703,6 +705,7 @@ impl Navigation {
             panel_width: self.panel_width,
             column_sidebar_share: self.column_sidebar_share,
             review_storage: self.review_storage,
+            viewed_diffs: self.viewed_diffs.clone(),
             panel_layout: self.panel_layout,
         }
     }

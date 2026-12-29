@@ -2205,6 +2205,89 @@ fn the_pinned_header_scrolls_the_patch_and_folds_its_file(cx: &mut TestAppContex
     close(&fixture, cx);
 }
 
+#[gpui_kit::test]
+fn viewed_tracks_the_diff_not_the_fold(cx: &mut TestAppContext) {
+    let fixture = changed_files(cx, &["a.rs"]);
+    cx.update_window(fixture.handle, |_, _, cx| {
+        fixture.view.update(cx, |app, cx| {
+            app.navigation.active_checkout = Some(fixture.checkout.clone());
+            app.open_changes(&fixture.checkout, None, cx);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(fixture.handle, |_, window, cx| {
+            for _ in 0..3 {
+                window.render_frame(cx);
+            }
+            window.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    let state = |cx: &mut TestAppContext| {
+        fixture.view.read_with(cx, |app, _| {
+            let key = (fixture.checkout.clone(), "a.rs".to_owned());
+            (
+                app.navigation.viewed_diffs.len(),
+                app.diff_pane.expanded_diffs.contains(&key),
+            )
+        })
+    };
+    click(cx, "diff-file-a.rs");
+    click(cx, "diff-file-a.rs");
+    assert_eq!(state(cx), (0, false));
+    click(cx, "diff-viewed-a.rs");
+    assert_eq!(state(cx), (1, false));
+    click(cx, "diff-file-a.rs");
+    assert_eq!(state(cx), (1, true));
+    click(cx, "diff-viewed-a.rs");
+    assert_eq!(state(cx), (0, true));
+    scroll_diff(cx, &fixture, -400.);
+    click(cx, "diff-pinned-viewed-a.rs");
+    assert_eq!(state(cx), (1, false));
+    click(cx, "diff-viewed-a.rs");
+    assert_eq!(state(cx), (0, true));
+    click(cx, "diff-viewed-a.rs");
+    assert_eq!(state(cx), (1, false));
+
+    fixture.view.update(cx, |app, cx| {
+        let saved = app.navigation.persistent_state();
+        app.navigation.viewed_diffs.clear();
+        app.navigation.restore(&saved);
+        let other = ("checkout:/different".to_string(), "a.rs".to_string());
+        assert!(app.viewed_index(&other).is_none());
+        app.set_diff_origin(navigation::DiffOrigin::WorkingTree, cx);
+    });
+    cx.run_until_parked();
+    click(cx, "diff-viewed-a.rs");
+    assert_eq!(state(cx), (2, false));
+    fixture.view.update(cx, |app, cx| {
+        app.set_diff_origin(navigation::DiffOrigin::DefaultBranch, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(state(cx), (2, false));
+
+    let path = fixture.root.join("a.rs");
+    let changed = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("= 1", "= 2");
+    std::fs::write(path, changed).unwrap();
+    fixture
+        .view
+        .update(cx, |app, cx| app.request_git_status(&fixture.checkout, cx));
+    cx.run_until_parked();
+    assert_eq!(state(cx), (1, false));
+    fixture.view.read_with(cx, |app, _| {
+        assert_eq!(
+            app.navigation.viewed_diffs[0].origin,
+            navigation::DiffOrigin::WorkingTree
+        );
+    });
+    close(&fixture, cx);
+}
+
 /// Opening a file's diff does not move what the reader was reading.
 ///
 /// The patch of the file that is opened lands in the list under the reader, and

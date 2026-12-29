@@ -1461,6 +1461,7 @@ impl TerminalWindow {
                         app.diff_pane
                             .expanded_diffs
                             .retain(|(owner, path)| owner != &key || paths.contains(path.as_str()));
+                        app.prune_viewed(&key, &paths);
                         app.accept_git_status(&key, status);
                         app.diff_pane.prune_diff_cache(&mut app.files_panel);
                         if let Some((owner, Some(path))) = app.diff_pane.open_diff.clone()
@@ -1489,6 +1490,8 @@ impl TerminalWindow {
                             for (owner, path) in expanded {
                                 app.queue_file_diff(&owner, &path, true, cx);
                             }
+                            app.refresh_viewed(&key);
+                            app.pump_diff_reads(cx);
                         }
                         app.files_panel.git_status_errors.remove(&key);
                     }
@@ -1626,6 +1629,11 @@ impl TerminalWindow {
     }
 
     fn queue_file_diff(&mut self, id: &str, path: &str, refresh: bool, cx: &mut Context<Self>) {
+        self.enqueue_file_diff(id, path, refresh);
+        self.pump_diff_reads(cx);
+    }
+
+    fn enqueue_file_diff(&mut self, id: &str, path: &str, refresh: bool) {
         let key = (id.to_owned(), path.to_owned());
         if (!refresh
             && self.files_panel.git_diff.contains_key(&key)
@@ -1659,9 +1667,29 @@ impl TerminalWindow {
             // The queue said no, so this path has no read behind it. Leaving the
             // request registered would draw a read that does not exist.
             self.files_panel.git_diff_request.remove(&key);
-            return;
         }
-        self.pump_diff_reads(cx);
+    }
+
+    fn next_diff_read(&mut self) -> Option<DiffWork> {
+        loop {
+            let queue = &mut self.files_panel.diff_queue;
+            let work = queue.take(&self.files_panel.git_diff_request);
+            if work.is_some() || queue.running >= DIFF_CONCURRENCY {
+                return work;
+            }
+            // Folded marks use only spare slots, never the interactive waiting queue.
+            let key = self.diff_pane.verify_viewed.pop()?;
+            if self
+                .diff_pane
+                .open_diff
+                .as_ref()
+                .is_some_and(|(id, selected)| id == &key.0 && selected.is_none())
+                && self.viewed_index(&key).is_some()
+                && !self.diff_pane.expanded_diffs.contains(&key)
+            {
+                self.enqueue_file_diff(&key.0, &key.1, false);
+            }
+        }
     }
 
     /// Start as many wanted reads as there are free slots for.
@@ -1671,11 +1699,7 @@ impl TerminalWindow {
     /// many may exist. A read that finishes pumps the next one, which is what
     /// makes the bound a bound rather than a batch.
     fn pump_diff_reads(&mut self, cx: &mut Context<Self>) {
-        while let Some(work) = self
-            .files_panel
-            .diff_queue
-            .take(&self.files_panel.git_diff_request)
-        {
+        while let Some(work) = self.next_diff_read() {
             let key = work.key.clone();
             let token = work.token;
             let worker = cx.background_executor().spawn(async move {
@@ -1694,6 +1718,12 @@ impl TerminalWindow {
                     app.files_panel.diff_queue.finished();
                     if app.files_panel.git_diff_request.get(&key) == Some(&token) {
                         app.files_panel.git_diff_request.remove(&key);
+                        let revision = result.as_ref().map(|(diff, _)| diff.revision.as_str()).map_err(String::as_str);
+                        if !app.accept_viewed_revision(&key, revision, cx) {
+                            app.pump_diff_reads(cx);
+                            cx.notify();
+                            return;
+                        }
                         match result {
                             Ok((mut diff, images)) => {
                                 let bytes = |diff: &muster_core::navigation::FileDiff| {

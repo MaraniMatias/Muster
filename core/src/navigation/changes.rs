@@ -10,7 +10,8 @@ use super::*;
 /// the checkout's own changes since it left the default branch, its changes since it left
 /// another branch, the change set `git status` reports about the files on disk, and the
 /// change set the index holds against the last commit.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum DiffOrigin {
     /// The merge base with the repository's own default branch: every commit this checkout
     /// holds above that base, and what is on disk on top of them.

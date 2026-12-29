@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.13.0
+
+Mark a file as **Viewed** in All changes to fold its diff. Opening it again keeps the check. Unchecking it expands the file. Muster remembers marks by worktree and comparison and clears them when the diff changes. This does not stage files or change review notes.
+
+**Upgrade:** Back up `~/.muster/native-workspace.json` before upgrading. The workspace now requires `viewedDiffs`. Muster refuses earlier workspace files without overwriting or migrating them. Move the old file aside to start with an empty workspace.
+
 ## 1.12.6
 
 - Preview changed images in the diff view. Added and deleted images open in place, and modified images appear side by side with format, dimensions and file size; transparent pixels use the document reader's checkerboard.

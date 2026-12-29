@@ -63,7 +63,7 @@ pub use git::GitReadBudget;
 pub use instance::NativeInstanceLock;
 pub use persistence::{
     back_up_invalid_workspace, load, save, state_path, workspace_backup_eligible, NavigationState,
-    PanelLayout,
+    PanelLayout, ViewedDiff,
 };
 pub use worktrees::{
     create_worktree, remove_worktree, worktree_defaults, worktree_destination,

@@ -425,6 +425,34 @@ fn state_roundtrips_without_sessions_and_replaces_atomically() {
 }
 
 #[test]
+fn viewed_diffs_round_trip_and_reject_incompatible_workspaces() {
+    let temp = tempdir().unwrap();
+    let path = temp.path().join("native-workspace.json");
+    let state = NavigationState {
+        viewed_diffs: vec![ViewedDiff {
+            checkout_id: checkout_id_for_path("/work/repo"),
+            origin: DiffOrigin::Branch("feature/topic".into()),
+            path: "src/main.rs".into(),
+            revision: "0123456789abcdef".into(),
+        }],
+        ..NavigationState::default()
+    };
+    save(&path, &state).unwrap();
+    assert_eq!(load(&path).unwrap(), state);
+    let mut unknown = serde_json::to_value(&state).unwrap();
+    unknown["viewedDiffs"][0]["unknown"] = true.into();
+    let mut missing = serde_json::to_value(&state).unwrap();
+    missing.as_object_mut().unwrap().remove("viewedDiffs");
+    for json in [unknown, missing] {
+        let bytes = serde_json::to_vec(&json).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        assert!(load(&path).unwrap_err().contains("native-workspace.json"));
+        assert!(save(&path, &state).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+}
+
+#[test]
 fn the_workspace_file_keeps_where_the_files_panel_sits() {
     let temp = tempdir().unwrap();
     let path = temp.path().join("native-workspace.json");

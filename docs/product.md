@@ -891,6 +891,13 @@ the path menu. Their copy buttons copy a checkout-relative path without
 opening or folding the file. The document header still copies an absolute
 path. All changes has no single path of its own.
 
+Each file header in All changes, including its pinned copy, has a **Viewed**
+checkbox. Checking it folds the file. Reopening keeps the check, folding
+alone never adds it, and unchecking opens the file. The workspace remembers
+the reviewed diff revision per worktree, comparison and path. A changed
+revision or a path leaving that comparison clears the mark. This does not
+stage files or create review notes.
+
 The pinned copy is drawn over the rows, and the pointer over it is over the
 copy: the wheel there scrolls the patch, and the row is the file's collapse
 control, as the row in the list is. The next file's header is on its way up to
