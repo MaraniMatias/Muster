@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.12.6
+
+- Preview changed images in the diff view. Added and deleted images open in place, and modified images appear side by side with format, dimensions and file size; transparent pixels use the document reader's checkerboard.
+- Zoom both sides together, switch to Fit or 100%, drag to pan, or open the comparison in full screen. Escape returns to the diff.
+- Dim inactive workdirs and worktrees in the sidebar until the pointer reaches them, and use square highlight backgrounds for panel rows and Settings sections.
+
 ## 1.12.5
 
 - Restore compact terminal and editor rows. At 13 px, rounding no longer adds an extra pixel to terminal rows on macOS.
