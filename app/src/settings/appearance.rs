@@ -176,19 +176,7 @@ fn previews(
                         .disabled(draft.saving)
                         .aria_selected(selected)
                         .accessibility_label(label)
-                        .on_click(cx.listener(move |app, _, window, cx| {
-                            let Some(draft) =
-                                app.dialogs.settings.as_ref().filter(|draft| !draft.saving)
-                            else {
-                                return;
-                            };
-                            draft.mode.update(cx, |picker, cx| {
-                                picker.set_selected_index(
-                                    Some(IndexPath::default().row(index)),
-                                    window,
-                                    cx,
-                                );
-                            });
+                        .on_click(cx.listener(move |app, _, _, cx| {
                             app.edit_settings_draft(cx, |value| value.appearance.mode = mode);
                         })),
                 )
@@ -206,7 +194,6 @@ pub(super) fn controls(
     let help = mode_help(mode, system);
     let disabled = draft.saving || mode == PanelAppearance::Graphite;
     let choices = [
-        ("settings-appearance", "Appearance", &draft.mode),
         ("settings-sidebar-view", "Sidebar view", &draft.sidebar_view),
         (
             "settings-open-items-layout",
@@ -246,16 +233,17 @@ pub(super) fn controls(
         .flex()
         .flex_col()
         .flex_none()
-        .gap(px(6.))
+        .gap_1()
         .pb(px(6.))
         .mb(px(4.))
         .border_b_1()
         .border_color(roles.border)
         .child(
             div()
-                .flex()
-                .gap_3()
-                .children(choices.map(|choice| picker_column(choice, draft.saving))),
+                .text_size(px(compact::ROW_TEXT_PX))
+                .line_height(px(16.))
+                .text_color(roles.text)
+                .child("Appearance"),
         )
         .child(previews(draft, system, roles, cx))
         .child(
@@ -286,6 +274,15 @@ pub(super) fn controls(
                 .line_height(px(16.))
                 .text_color(roles.text_muted)
                 .child(OPACITY_HELP),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_3()
+                .pt_2()
+                .border_t_1()
+                .border_color(roles.border)
+                .children(choices.map(|choice| picker_column(choice, draft.saving))),
         )
         .into_any_element()
 }

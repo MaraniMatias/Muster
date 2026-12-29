@@ -310,7 +310,6 @@ pub(crate) struct SettingsDraft {
     pub(crate) terminal_font_size: Entity<InputState>,
     pub(crate) editor_font_size: Entity<InputState>,
     pub(crate) indent_size: Entity<InputState>,
-    mode: Entity<SelectState<Vec<SharedString>>>,
     sidebar_view: Entity<SelectState<Vec<SharedString>>>,
     open_items_layout: Entity<SelectState<Vec<SharedString>>>,
     terminal_opacity: Entity<SelectState<Vec<SharedString>>>,
@@ -917,22 +916,6 @@ impl TerminalWindow {
         );
 
         let mut subscriptions = Vec::new();
-        let mode = picker_state(
-            &MODE_WORDS,
-            MODES
-                .iter()
-                .position(|mode| *mode == saved.appearance.mode)
-                .unwrap_or_default(),
-            window,
-            cx,
-        );
-        subscriptions.push(cx.subscribe_in(&mode, window, |app, _, event, _, cx| {
-            if let SelectEvent::Confirm(Some(word)) = event
-                && let Some(index) = MODE_WORDS.iter().position(|name| *name == word.as_ref())
-            {
-                app.edit_settings_draft(cx, |settings| settings.appearance.mode = MODES[index]);
-            }
-        }));
         let sidebar_view = appearance_choice(
             ["Workspaces", "Open"],
             saved.appearance.open_items,
@@ -1051,7 +1034,6 @@ impl TerminalWindow {
             terminal_font_size,
             editor_font_size,
             indent_size,
-            mode,
             sidebar_view,
             open_items_layout,
             terminal_opacity,
@@ -1148,7 +1130,6 @@ impl TerminalWindow {
             input.update(cx, |input, cx| input.set_value(value, window, cx));
         }
         let picks = [
-            (&draft.mode, 0),
             (&draft.sidebar_view, 0),
             (&draft.open_items_layout, 0),
             (

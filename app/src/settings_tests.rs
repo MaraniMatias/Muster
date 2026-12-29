@@ -70,7 +70,7 @@ const SECTIONS: [(&str, &[&str]); 4] = [
         &[
             "settings-ui-font-size",
             "settings-ui-sticky",
-            "settings-appearance",
+            "preview-automatic",
             "settings-sidebar-view",
             "settings-open-items-layout",
             "settings-terminal-opacity",
@@ -538,9 +538,15 @@ fn a_broken_file_opens_the_panel_says_so_and_is_never_written_over(cx: &mut Test
     );
 
     cx.update_window(panel.fixture.handle, |_, window, cx| {
-        window.click("settings-appearance", cx);
-        window.press("down", cx);
-        window.press("enter", cx);
+        for _ in 0..32 {
+            window.focus_next(cx);
+            window.render_frame(cx);
+            if window.find("preview-glass").focused() == Some(true) {
+                break;
+            }
+        }
+        assert_eq!(window.find("preview-glass").focused(), Some(true));
+        window.press("space", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -1193,9 +1199,8 @@ fn sticky_folders_follow_only_saved_settings_without_moving_the_tree(cx: &mut Te
 fn interface_names_the_opacity_controls_and_explains_the_scale(cx: &mut TestAppContext) {
     let panel = open_panel(cx);
     cx.update_window(panel.fixture.handle, |_, window, _| {
-        let mode = window.find("settings-appearance");
-        assert_eq!(mode.label(), Some("Appearance"));
-        assert_eq!(mode.value(), Some("Automatic"));
+        assert!(window.try_find("settings-appearance").is_none());
+        assert_eq!(window.find("preview-automatic").selected(), Some(true));
         let help = window.find("settings-opacity-help");
         assert!(help.visible());
         let text = help.label().unwrap();
@@ -1217,7 +1222,7 @@ fn interface_names_the_opacity_controls_and_explains_the_scale(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn appearance_previews_and_the_keyboard_picker_share_one_draft(cx: &mut TestAppContext) {
+fn appearance_previews_edit_only_the_draft_above_layout_controls(cx: &mut TestAppContext) {
     let panel = open_panel(cx);
     cx.update_window(panel.fixture.handle, |_, window, cx| {
         let content = window.find("settings-content").bounds();
@@ -1234,7 +1239,9 @@ fn appearance_previews_and_the_keyboard_picker_share_one_draft(cx: &mut TestAppC
             );
             window.click(preview, cx);
             window.render_frame(cx);
-            assert_eq!(window.find("settings-appearance").value(), Some(label));
+            for id in ["settings-sidebar-view", "settings-open-items-layout"] {
+                assert!(window.find(id).bounds().top() >= window.find(preview).bounds().bottom());
+            }
             assert_eq!(window.find(preview).selected(), Some(true));
             assert_eq!(
                 window
@@ -1276,7 +1283,6 @@ fn system_veto_updates_the_explanation_without_replacing_the_glass_request(
         view.update(cx, |app, cx| Material::Graphite.apply(app, window, cx));
         window.render_frame(cx);
         assert_eq!(view.read(cx).frame.material, Material::Graphite);
-        assert_eq!(window.find("settings-appearance").value(), Some("Glass"));
         assert_eq!(window.find("preview-glass").selected(), Some(true));
         assert!(window
             .find("settings-appearance-help")
@@ -1395,16 +1401,12 @@ fn graphite_preserves_independent_opacities_and_reset_can_be_canceled(cx: &mut T
         cx.run_until_parked();
     }
     cx.update_window(panel.fixture.handle, |_, window, cx| {
-        window.click("settings-appearance", cx);
-        window.press("down", cx);
-        window.press("down", cx);
-        window.press("enter", cx);
+        window.click("preview-graphite", cx);
     })
     .unwrap();
     cx.run_until_parked();
     cx.update_window(panel.fixture.handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find("settings-appearance").value(), Some("Graphite"));
         assert_eq!(window.find("preview-graphite").selected(), Some(true));
         assert_eq!(window.find("preview-automatic").selected(), Some(false));
         for id in opacity_ids {
@@ -1431,15 +1433,12 @@ fn graphite_preserves_independent_opacities_and_reset_can_be_canceled(cx: &mut T
     panel.reopen(cx);
     cx.update_window(panel.fixture.handle, |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find("settings-appearance").value(), Some("Graphite"));
+        assert_eq!(window.find("preview-graphite").selected(), Some(true));
         for (id, value) in opacity_ids.into_iter().zip(["89%", "91%", "92%"]) {
             assert_eq!(window.find(id).value(), Some(value));
         }
         window.click("settings-reset", cx);
-        assert_eq!(
-            window.find("settings-appearance").value(),
-            Some("Automatic")
-        );
+        assert_eq!(window.find("preview-automatic").selected(), Some(true));
         for id in opacity_ids {
             assert_eq!(window.find(id).value(), Some("90%"));
         }

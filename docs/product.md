@@ -1264,8 +1264,8 @@ never written to the file. Keyboard shortcuts stays at the foot of the
 section list. Closing it returns to the same section and unsaved draft.
 
 **Interface → Appearance** offers Automatic (Glass on eligible Macs), Glass
-and Graphite. The compact workspace thumbnails and the keyboard picker
-edit the same draft. Automatic illustrates the system result, while Glass
+and Graphite. The compact workspace thumbnails are the only mode selector.
+Use the pointer or keyboard to edit the draft. Automatic illustrates the system result, while Glass
 illustrates the requested effect even when unavailable. The explanation
 names the effective result. No desktop image is captured. The effective
 mode always respects system accessibility and platform support. The `appearance` object in `settings.json` stores the
