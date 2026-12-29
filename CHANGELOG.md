@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.14.1
+
+In **Settings → Interface → Appearance**, select **Automatic**, **Glass** or **Graphite** directly on the preview cards with the mouse or keyboard. The duplicate mode picker is gone.
+
 ## 1.14.0
 
 Switch from **Workspaces** to **Open** to see only worktrees and folders with open terminals, files or diffs. The count includes items in folded groups. Each view keeps its own scroll position and folds while the window is open.
