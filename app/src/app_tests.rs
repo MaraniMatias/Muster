@@ -2206,6 +2206,41 @@ fn the_pinned_header_scrolls_the_patch_and_folds_its_file(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn viewed_refresh_preserves_waiting_order_and_running_reads(cx: &mut TestAppContext) {
+    let fixture = changed_files(cx, &["a.rs", "b.rs", "c.rs"]);
+    fixture.view.update(cx, |app, _| {
+        let id = &fixture.checkout;
+        app.diff_pane.open_diff = Some((id.clone(), None));
+        for path in ["a.rs", "b.rs", "c.rs"] {
+            app.navigation.viewed_diffs.push(navigation::ViewedDiff {
+                checkout_id: id.clone(),
+                path: path.to_owned(),
+                origin: app.diff_pane.diff_origin.clone(),
+                revision: "0123456789abcdef".into(),
+            });
+        }
+        app.refresh_viewed(id);
+        let first = app.diff_pane.verify_viewed.pop_front().unwrap();
+        app.files_panel.git_diff_request.insert(first.clone(), 42);
+        app.diff_pane
+            .prune_diff_cache(&mut app.files_panel, &app.navigation.viewed_diffs);
+        app.refresh_viewed(id);
+        assert_eq!(app.files_panel.git_diff_request.get(&first), Some(&42));
+        assert_eq!(app.diff_pane.verify_viewed.len(), 2);
+        app.files_panel.git_diff_request.remove(&first);
+        app.refresh_viewed(id);
+        let paths: Vec<_> = app
+            .diff_pane
+            .verify_viewed
+            .iter()
+            .map(|(_, path)| path.as_str())
+            .collect();
+        assert_eq!(paths, ["b.rs", "c.rs", "a.rs"]);
+    });
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
 fn viewed_tracks_the_diff_not_the_fold(cx: &mut TestAppContext) {
     let fixture = changed_files(cx, &["a.rs"]);
     cx.update_window(fixture.handle, |_, _, cx| {
@@ -2235,6 +2270,30 @@ fn viewed_tracks_the_diff_not_the_fold(cx: &mut TestAppContext) {
             )
         })
     };
+    click(cx, "diff-file-a.rs");
+    let key = (fixture.checkout.clone(), "a.rs".to_owned());
+    let visible = fixture.view.update(cx, |app, _| {
+        std::mem::take(&mut app.files_panel.git_diff.get_mut(&key).unwrap().revision)
+    });
+    click(cx, "diff-viewed-a.rs");
+    assert_eq!(state(cx), (0, true), "a failed mark must not fold the file");
+    fixture.view.update(cx, |app, _| {
+        app.files_panel
+            .git_diff
+            .get_mut(&key)
+            .unwrap()
+            .revision
+            .clone_from(&visible);
+        app.files_panel.git_diff_request.insert(key.clone(), 42);
+    });
+    click(cx, "diff-viewed-a.rs");
+    assert_eq!(state(cx), (1, false));
+    fixture.view.update(cx, |app, cx| {
+        assert_eq!(app.navigation.viewed_diffs[0].revision, visible);
+        assert_eq!(app.files_panel.git_diff_request.remove(&key), Some(42));
+        assert!(!app.accept_viewed_revision(&key, Ok("changed"), cx));
+    });
+    assert_eq!(state(cx), (0, false));
     click(cx, "diff-file-a.rs");
     click(cx, "diff-file-a.rs");
     assert_eq!(state(cx), (0, false));

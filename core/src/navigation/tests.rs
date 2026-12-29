@@ -1826,6 +1826,22 @@ fn a_staged_change_is_read_from_the_index_and_not_from_the_file_on_disk() {
         GitReadBudget::default(),
     )
     .unwrap();
+    for (origin, diff) in [
+        (DiffOrigin::Staged, &staged),
+        (DiffOrigin::WorkingTree, &working),
+    ] {
+        assert_eq!(
+            file_diff_revision(
+                &repo,
+                checkout,
+                "both.txt",
+                origin,
+                GitReadBudget::default()
+            )
+            .unwrap(),
+            diff.revision
+        );
+    }
     assert!(staged.patch.contains("+staged"), "{}", staged.patch);
     assert!(!staged.patch.contains("+later"), "{}", staged.patch);
     assert!(working.patch.contains("+later"), "{}", working.patch);
@@ -2190,16 +2206,25 @@ fn image_sources_follow_the_selected_comparison() {
     let root = Path::new(&repo.root);
     let path = root.join("logo.png");
     let picture = |n| [b"\x89PNG\r\n\x1a\n\0".as_slice(), &[n]].concat();
-    let images = |origin| {
-        changes::file_diff_with_images(
+    let images = |origin: DiffOrigin| {
+        let revision = file_diff_revision(
+            &repo,
+            &repo.checkouts[0],
+            "logo.png",
+            origin.clone(),
+            GitReadBudget::default(),
+        )
+        .unwrap();
+        let (diff, images) = changes::file_diff_with_images(
             &repo,
             &repo.checkouts[0],
             "logo.png",
             origin,
             GitReadBudget::default(),
         )
-        .unwrap()
-        .1
+        .unwrap();
+        assert_eq!(diff.revision, revision);
+        images
     };
     fs::write(&path, picture(1)).unwrap();
     assert_eq!(images(DiffOrigin::WorkingTree), [None, Some(picture(1))]);

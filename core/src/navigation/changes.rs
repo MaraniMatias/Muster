@@ -278,6 +278,29 @@ pub fn file_diff(
 /// Encoded pictures from the exact inputs of a binary comparison, before and after.
 pub type ImageSources = [Option<Vec<u8>>; 2];
 
+/// Match the displayed revision without constructing render data or reading image pairs.
+pub fn file_diff_revision(
+    repo: &Repo,
+    checkout: &Checkout,
+    path: &str,
+    origin: DiffOrigin,
+    within: GitReadBudget,
+) -> Result<String, String> {
+    read_diff(
+        repo,
+        checkout,
+        path,
+        origin,
+        within,
+        DiffRead {
+            before_git: || {},
+            images: None,
+            revision_only: true,
+        },
+    )
+    .map(|diff| diff.revision)
+}
+
 pub fn file_diff_with_images(
     repo: &Repo,
     checkout: &Checkout,
@@ -295,6 +318,7 @@ pub fn file_diff_with_images(
         DiffRead {
             before_git: || {},
             images: Some(&mut images),
+            revision_only: false,
         },
     )?;
     Ok((diff, images))
@@ -302,6 +326,7 @@ pub fn file_diff_with_images(
 
 struct DiffRead<'a, F> {
     before_git: F,
+    revision_only: bool,
     images: Option<&'a mut ImageSources>,
 }
 
@@ -324,6 +349,7 @@ pub(super) fn file_diff_before_git(
         DiffRead {
             before_git,
             images: None,
+            revision_only: false,
         },
     )
 }
@@ -412,6 +438,7 @@ pub fn visit_review_patches<'a>(
             DiffRead {
                 before_git: || {},
                 images: None,
+                revision_only: false,
             },
         )?;
         if diff.too_large {
@@ -440,7 +467,11 @@ fn read_changed_file(
     if matches!(origin, DiffOrigin::Staged) {
         return staged_file_diff(root, path, changed, within, read);
     }
-    let DiffRead { before_git, images } = read;
+    let DiffRead {
+        before_git,
+        images,
+        revision_only,
+    } = read;
     let snapshot = tempfile::Builder::new()
         .prefix("muster-diff-")
         .tempdir()
@@ -515,7 +546,7 @@ fn read_changed_file(
     if !(output.status.success() || untracked && output.status.code() == Some(1)) {
         return Err(git_error("Git could not diff this file", &output));
     }
-    let mut diff = scan(path.to_owned(), &output.stdout)?;
+    let mut diff = scan_patch(path.to_owned(), &output.stdout, revision_only)?;
     diff.image = image_format(header.as_deref(), path);
     if let Some(images) = images
         && diff.is_binary
@@ -527,11 +558,16 @@ fn read_changed_file(
             .and_then(|_| fs::read(snapshot.path().join(relative)).ok());
         *images = comparison_images(root, base, changed, within, &output.stdout, new);
     }
-    if !diff.is_binary && !diff.too_large && !diff.patch.is_empty() {
+    if !diff.is_binary && !diff.too_large && diff.total_lines != 0 {
         // Highlighting must read exactly the inputs Git compared, never reopen
         // the mutable checkout or resolve the merge base a second time.
         let sources = (|| {
-            let old = if untracked || diff.patch.lines().any(|line| line == "--- /dev/null") {
+            let old = if untracked
+                || output
+                    .stdout
+                    .split(|byte| *byte == b'\n')
+                    .any(|line| line == b"--- /dev/null")
+            {
                 Vec::new()
             } else {
                 let old_path = changed.old_path.as_deref().unwrap_or(path);
@@ -544,24 +580,11 @@ fn read_changed_file(
             } else {
                 Vec::new()
             };
-            let source = |bytes: Vec<u8>| {
-                if bytes.len() > MAX_DIFF_BYTES
-                    || bytes.iter().filter(|byte| **byte == b'\n').count() > MAX_DIFF_LINES
-                {
-                    return None;
-                }
-                String::from_utf8(bytes)
-                    .ok()
-                    .map(std::sync::Arc::<str>::from)
-            };
-            Some([source(old)?, source(new)?])
+            Some([old, new])
         })();
-        if let Some(sources) = &sources {
-            // A change outside the displayed hunks can change their parse context.
-            diff.revision.push_str(&digest(sources[0].as_bytes()));
-            diff.revision.push_str(&digest(sources[1].as_bytes()));
+        if let Some(sources) = sources {
+            attach_sources(&mut diff, sources, revision_only);
         }
-        diff.syntax_sources = sources;
     }
     Ok(diff)
 }
@@ -611,6 +634,24 @@ fn comparison_images(
     [old, new]
 }
 
+fn attach_sources(diff: &mut FileDiff, sources: [Vec<u8>; 2], revision_only: bool) {
+    if sources.iter().any(|bytes| {
+        bytes.len() > MAX_DIFF_BYTES
+            || bytes.iter().filter(|byte| **byte == b'\n').count() > MAX_DIFF_LINES
+    }) {
+        return;
+    }
+    let [old, new] = sources.map(String::from_utf8);
+    if let (Ok(old), Ok(new)) = (old, new) {
+        // Changes outside the hunks can affect their parse context.
+        diff.revision.push_str(&digest(old.as_bytes()));
+        diff.revision.push_str(&digest(new.as_bytes()));
+        if !revision_only {
+            diff.syntax_sources = Some([old.into(), new.into()]);
+        }
+    }
+}
+
 /// One file's staged change: the index against the last commit.
 ///
 /// The new side of this diff is the blob the index holds and not the file on disk: a file
@@ -624,7 +665,11 @@ fn staged_file_diff(
     within: GitReadBudget,
     read: DiffRead<'_, impl FnOnce()>,
 ) -> Result<FileDiff, String> {
-    let DiffRead { before_git, images } = read;
+    let DiffRead {
+        before_git,
+        images,
+        revision_only,
+    } = read;
     let base = "HEAD";
     let bytes = match index_content(root, path, within)? {
         IndexContent::Missing => Vec::new(),
@@ -661,7 +706,7 @@ fn staged_file_diff(
     if !output.status.success() {
         return Err(git_error("Git could not diff this file", &output));
     }
-    let mut diff = scan(path.to_owned(), &output.stdout)?;
+    let mut diff = scan_patch(path.to_owned(), &output.stdout, revision_only)?;
     diff.image = image_format(header.as_deref(), path);
     if let Some(images) = images
         && diff.is_binary
@@ -669,11 +714,15 @@ fn staged_file_diff(
         && (diff.image.is_some() || header.is_none())
     {
         *images = comparison_images(root, base, changed, within, &output.stdout, Some(bytes));
-    } else if !diff.is_binary && !diff.too_large && !diff.patch.is_empty() {
+    } else if !diff.is_binary && !diff.too_large && diff.total_lines != 0 {
         // Highlighting must read exactly the inputs Git compared: the commit the change
         // is measured from and the blob the index holds.
         let sources = (|| {
-            let old = if diff.patch.lines().any(|line| line == "--- /dev/null") {
+            let old = if output
+                .stdout
+                .split(|byte| *byte == b'\n')
+                .any(|line| line == b"--- /dev/null")
+            {
                 Vec::new()
             } else {
                 let old_path = changed.old_path.as_deref().unwrap_or(path);
@@ -681,24 +730,11 @@ fn staged_file_diff(
                     .ok()?
                     .stdout
             };
-            let source = |bytes: Vec<u8>| {
-                if bytes.len() > MAX_DIFF_BYTES
-                    || bytes.iter().filter(|byte| **byte == b'\n').count() > MAX_DIFF_LINES
-                {
-                    return None;
-                }
-                String::from_utf8(bytes)
-                    .ok()
-                    .map(std::sync::Arc::<str>::from)
-            };
-            Some([source(old)?, source(bytes)?])
+            Some([old, bytes])
         })();
-        if let Some(sources) = &sources {
-            // A change outside the displayed hunks can change their parse context.
-            diff.revision.push_str(&digest(sources[0].as_bytes()));
-            diff.revision.push_str(&digest(sources[1].as_bytes()));
+        if let Some(sources) = sources {
+            attach_sources(&mut diff, sources, revision_only);
         }
-        diff.syntax_sources = sources;
     }
     Ok(diff)
 }
@@ -1305,7 +1341,14 @@ fn parse_name_status(output: &[u8]) -> Result<Vec<ChangedFile>, String> {
 /// The revision is hashed from every line read, including the ones a cap then threw away,
 /// because those are the lines a reader is shown and an identity that stopped looking at
 /// them would be blind to exactly the changes that matter most.
+#[cfg(test)]
 pub(crate) fn scan(path: String, bytes: &[u8]) -> Result<FileDiff, String> {
+    scan_patch(path, bytes, false)
+}
+
+fn scan_patch(path: String, bytes: &[u8], revision_only: bool) -> Result<FileDiff, String> {
+    let mut patch_bytes = 0;
+    let mut hunk_count = 0;
     let mut patch = String::new();
     let mut hunks = Vec::new();
     let mut total_lines = 0usize;
@@ -1335,21 +1378,29 @@ pub(crate) fn scan(path: String, bytes: &[u8]) -> Result<FileDiff, String> {
             too_large = true;
         }
         if line.starts_with(b"@@") {
-            if hunks.len() >= MAX_DIFF_HUNKS {
+            if hunk_count >= MAX_DIFF_HUNKS {
                 too_large = true;
             } else {
-                hunks.push(parse_hunk(line).ok_or_else(|| {
+                let hunk = parse_hunk(line).ok_or_else(|| {
                     format!("Git printed an unreadable hunk header in the diff of {path}")
-                })?);
+                })?;
+                hunk_count += 1;
+                if !revision_only {
+                    hunks.push(hunk);
+                }
             }
         }
         if line.starts_with(b"Binary files ") || line.starts_with(b"GIT binary patch") {
             is_binary = true;
         }
         if !too_large && !is_binary {
-            patch.push_str(&String::from_utf8_lossy(line));
-            patch.push('\n');
-            if patch.len() > MAX_DIFF_BYTES {
+            let line = String::from_utf8_lossy(line);
+            patch_bytes += line.len() + 1;
+            if !revision_only {
+                patch.push_str(&line);
+                patch.push('\n');
+            }
+            if patch_bytes > MAX_DIFF_BYTES {
                 too_large = true;
                 patch.clear();
             }

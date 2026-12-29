@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.13.2
+
+**Viewed** now marks the revision you saw, even when Git is refreshing the diff. If the incoming revision differs, Muster clears the mark. Files stay open if their revision cannot be identified.
+
+Background checks keep their place across refreshes. For folded files, Muster checks the revision without building the displayed patch or decoding images.
+
 ## 1.13.1
 
 Muster 1.13.1 restores the 1.12.6 workspace format. **Viewed** marks now live in `~/.muster/viewed-diffs.json`. If your workspace is still in the 1.12.6 format, you can update directly.

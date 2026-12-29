@@ -1841,7 +1841,11 @@ impl DiffPane {
         files.git_diff_errors.remove(&key);
     }
 
-    pub(crate) fn prune_diff_cache(&self, files: &mut FilesPanel) {
+    pub(crate) fn prune_diff_cache(
+        &self,
+        files: &mut FilesPanel,
+        viewed: &[muster_core::navigation::ViewedDiff],
+    ) {
         let owner = self.open_diff.as_ref();
         let expanded = &self.expanded_diffs;
         let wanted = |key: &(String, String)| {
@@ -1855,9 +1859,17 @@ impl DiffPane {
         };
         files.git_diff.retain(|key, _| wanted(key));
         files.diff_images.retain(|key, _| wanted(key));
-        files
-            .git_diff_request
-            .retain(|key, _| wanted(key) || self.pending_viewed.contains(key));
+        files.git_diff_request.retain(|key, _| {
+            // A folded verification is still wanted across status refreshes.
+            wanted(key)
+                || self.pending_viewed.contains(key)
+                || (owner.is_some_and(|(id, path)| id == &key.0 && path.is_none())
+                    && viewed.iter().any(|mark| {
+                        mark.checkout_id == key.0
+                            && mark.path == key.1
+                            && mark.origin == self.diff_origin
+                    }))
+        });
         files.git_diff_errors.retain(|key, _| wanted(key));
     }
 
@@ -1966,7 +1978,8 @@ impl TerminalWindow {
         self.diff_pane.diff_view = None;
         self.diff_pane.note_target = None;
         self.diff_pane.pending_note = None;
-        self.diff_pane.prune_diff_cache(&mut self.files_panel);
+        self.diff_pane
+            .prune_diff_cache(&mut self.files_panel, &self.navigation.viewed_diffs);
     }
 
     pub(crate) fn request_note(
@@ -2072,7 +2085,8 @@ impl TerminalWindow {
             mode,
         );
 
-        self.diff_pane.prune_diff_cache(&mut self.files_panel);
+        self.diff_pane
+            .prune_diff_cache(&mut self.files_panel, &self.navigation.viewed_diffs);
         self.frame.focus_pending = false;
         self.interaction.open_crumb = None;
         if let Some(path) = path {
@@ -3098,7 +3112,8 @@ impl TerminalWindow {
     ) -> Option<AnyElement> {
         let Some(owner) = self.diff_pane.open_diff.clone() else {
             self.diff_pane.park_diff(cx);
-            self.diff_pane.prune_diff_cache(&mut self.files_panel);
+            self.diff_pane
+                .prune_diff_cache(&mut self.files_panel, &self.navigation.viewed_diffs);
             return None;
         };
         let (checkout, selected) = &owner;

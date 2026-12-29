@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{
@@ -687,7 +687,7 @@ pub(crate) struct DiffPane {
     pub(crate) open_diff: Option<(String, Option<String>)>,
     pub(crate) expanded_diffs: HashSet<(String, String)>,
     pub(crate) pending_viewed: HashSet<(String, String)>,
-    pub(crate) verify_viewed: Vec<(String, String)>,
+    pub(crate) verify_viewed: VecDeque<(String, String)>,
     /// The delimited file whose diff is read as a table rather than as a patch.
     ///
     /// The diff of a `.csv` is a patch of lines that are whole records, so it
@@ -1344,7 +1344,7 @@ impl TerminalWindow {
                 open_diff: None,
                 expanded_diffs: HashSet::new(),
                 pending_viewed: HashSet::new(),
-                verify_viewed: Vec::new(),
+                verify_viewed: VecDeque::new(),
                 diff_table_preview: None,
                 diff_table_grid: crate::table::Grid::new(),
                 diff_table_key: None,

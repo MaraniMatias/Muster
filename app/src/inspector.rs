@@ -1463,7 +1463,8 @@ impl TerminalWindow {
                             .retain(|(owner, path)| owner != &key || paths.contains(path.as_str()));
                         app.prune_viewed(&key, &paths);
                         app.accept_git_status(&key, status);
-                        app.diff_pane.prune_diff_cache(&mut app.files_panel);
+                        app.diff_pane
+                            .prune_diff_cache(&mut app.files_panel, &app.navigation.viewed_diffs);
                         if let Some((owner, Some(path))) = app.diff_pane.open_diff.clone()
                             && owner == key
                         {
@@ -1678,7 +1679,7 @@ impl TerminalWindow {
                 return work;
             }
             // Folded marks use only spare slots, never the interactive waiting queue.
-            let key = self.diff_pane.verify_viewed.pop()?;
+            let key = self.diff_pane.verify_viewed.pop_front()?;
             if self
                 .diff_pane
                 .open_diff
@@ -1702,6 +1703,46 @@ impl TerminalWindow {
         while let Some(work) = self.next_diff_read() {
             let key = work.key.clone();
             let token = work.token;
+            if self
+                .diff_pane
+                .open_diff
+                .as_ref()
+                .is_some_and(|(id, path)| id == &key.0 && path.is_none())
+                && !self.diff_pane.expanded_diffs.contains(&key)
+                && (self.diff_pane.pending_viewed.contains(&key)
+                    || self.viewed_index(&key).is_some())
+            {
+                let worker = cx.background_executor().spawn(async move {
+                    muster_core::navigation::file_diff_revision(
+                        &work.repo,
+                        &work.checkout,
+                        &work.path,
+                        work.origin,
+                        muster_core::navigation::GitReadBudget::new(Duration::from_secs(20)),
+                    )
+                });
+                cx.spawn(async move |view, cx| {
+                    let result = worker.await;
+                    let _ = view.update(cx, |app, cx| {
+                        app.files_panel.diff_queue.finished();
+                        if app.files_panel.git_diff_request.get(&key) == Some(&token) {
+                            app.files_panel.git_diff_request.remove(&key);
+                            if app.accept_viewed_revision(
+                                &key,
+                                result.as_deref().map_err(String::as_str),
+                                cx,
+                            ) {
+                                // The reader opened this row during the lightweight check.
+                                app.enqueue_file_diff(&key.0, &key.1, false);
+                            }
+                            cx.notify();
+                        }
+                        app.pump_diff_reads(cx);
+                    });
+                })
+                .detach();
+                continue;
+            }
             let worker = cx.background_executor().spawn(async move {
                 muster_core::navigation::file_diff_with_images(
                     &work.repo,
