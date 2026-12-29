@@ -2373,6 +2373,62 @@ fn a_long_diff_line_leaves_the_header_in_the_pane(cx: &mut TestAppContext) {
     close(&fixture, cx);
 }
 
+#[gpui_kit::test]
+fn an_added_image_opens_in_the_diff_and_releases_on_collapse(cx: &mut TestAppContext) {
+    use crate::app::sidebar_tests::{close, open_git};
+    let fixture = open_git(cx);
+    image::RgbaImage::new(8, 6)
+        .save(fixture.root.join("logo.png"))
+        .unwrap();
+    cx.update_window(fixture.handle, |_, _, cx| {
+        fixture.view.update(cx, |app, cx| {
+            app.navigation.active_checkout = Some(fixture.checkout.clone());
+            app.open_changes(&fixture.checkout, None, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("diff-file-logo.png", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let bounds = window.find("diff-picture-0").bounds();
+        assert!(bounds.size.width > gpui_kit::px(100.) && bounds.size.height > gpui_kit::px(100.));
+        window.click("image-actual", cx);
+        window.render_frame(cx);
+        window.click("image-in", cx);
+        window.render_frame(cx);
+        window.click("image-fullscreen", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.has_active_dialog(cx));
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!window.has_active_dialog(cx));
+        window.click("image-fit", cx);
+        window.render_frame(cx);
+        window.click("diff-file-logo.png", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    fixture
+        .view
+        .read_with(cx, |app, _| assert!(app.files_panel.diff_images.is_empty()));
+    close(&fixture, cx);
+}
+
 /// A notice is read where the change is, so it is read at the size of the code.
 ///
 /// The toolkit's diff refines its own root down to the chrome size, so a notice

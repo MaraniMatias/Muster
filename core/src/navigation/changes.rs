@@ -274,6 +274,36 @@ pub fn file_diff(
     file_diff_before_git(repo, checkout, path, origin, within, || {})
 }
 
+/// Encoded pictures from the exact inputs of a binary comparison, before and after.
+pub type ImageSources = [Option<Vec<u8>>; 2];
+
+pub fn file_diff_with_images(
+    repo: &Repo,
+    checkout: &Checkout,
+    path: &str,
+    origin: DiffOrigin,
+    within: GitReadBudget,
+) -> Result<(FileDiff, ImageSources), String> {
+    let mut images = [None, None];
+    let diff = read_diff(
+        repo,
+        checkout,
+        path,
+        origin,
+        within,
+        DiffRead {
+            before_git: || {},
+            images: Some(&mut images),
+        },
+    )?;
+    Ok((diff, images))
+}
+
+struct DiffRead<'a, F> {
+    before_git: F,
+    images: Option<&'a mut ImageSources>,
+}
+
 // The callback allows tests to exchange the working directory at exactly the old
 // check/use boundary. Git must read only the private snapshot after this point.
 pub(super) fn file_diff_before_git(
@@ -283,6 +313,27 @@ pub(super) fn file_diff_before_git(
     origin: DiffOrigin,
     within: GitReadBudget,
     before_git: impl FnOnce(),
+) -> Result<FileDiff, String> {
+    read_diff(
+        repo,
+        checkout,
+        path,
+        origin,
+        within,
+        DiffRead {
+            before_git,
+            images: None,
+        },
+    )
+}
+
+fn read_diff(
+    repo: &Repo,
+    checkout: &Checkout,
+    path: &str,
+    origin: DiffOrigin,
+    within: GitReadBudget,
+    read: DiffRead<'_, impl FnOnce()>,
 ) -> Result<FileDiff, String> {
     let root = validated_checkout_root(repo, checkout, within)?;
     let relative = validated_relative_path(path)?;
@@ -312,9 +363,7 @@ pub(super) fn file_diff_before_git(
             }
             DiffOrigin::Staged => "Git does not report this file as staged in this checkout",
         })?;
-    read_changed_file(
-        &root, &relative, &base, &origin, &changed, within, before_git,
-    )
+    read_changed_file(&root, &relative, &base, &origin, &changed, within, read)
 }
 
 /// Resolve membership and comparison once per review. Stream one patch at
@@ -352,7 +401,18 @@ pub fn visit_review_patches<'a>(
             visit(path, None);
             continue;
         };
-        let diff = read_changed_file(&root, &relative, &base, origin, file, within, || {})?;
+        let diff = read_changed_file(
+            &root,
+            &relative,
+            &base,
+            origin,
+            file,
+            within,
+            DiffRead {
+                before_git: || {},
+                images: None,
+            },
+        )?;
         if diff.too_large {
             return Err(format!(
                 "Cannot verify review lines in {path}: the patch is too large."
@@ -370,15 +430,16 @@ fn read_changed_file(
     origin: &DiffOrigin,
     changed: &ChangedFile,
     within: GitReadBudget,
-    before_git: impl FnOnce(),
+    read: DiffRead<'_, impl FnOnce()>,
 ) -> Result<FileDiff, String> {
     let path = changed.path.as_str();
     // The staged change set is the index against the last commit. Its new side is the
     // blob the index holds and not the file on disk, so nothing is copied out of the
     // checkout and no working path is read at all.
     if matches!(origin, DiffOrigin::Staged) {
-        return staged_file_diff(root, path, changed, within, before_git);
+        return staged_file_diff(root, path, changed, within, read);
     }
+    let DiffRead { before_git, images } = read;
     let snapshot = tempfile::Builder::new()
         .prefix("muster-diff-")
         .tempdir()
@@ -455,6 +516,16 @@ fn read_changed_file(
     }
     let mut diff = scan(path.to_owned(), &output.stdout)?;
     diff.image = image_format(header.as_deref(), path);
+    if let Some(images) = images
+        && diff.is_binary
+        && !diff.too_large
+        && (diff.image.is_some() || header.is_none())
+    {
+        let new = header
+            .as_ref()
+            .and_then(|_| fs::read(snapshot.path().join(relative)).ok());
+        *images = comparison_images(root, base, changed, within, &output.stdout, new);
+    }
     if !diff.is_binary && !diff.too_large && !diff.patch.is_empty() {
         // Highlighting must read exactly the inputs Git compared, never reopen
         // the mutable checkout or resolve the merge base a second time.
@@ -494,6 +565,51 @@ fn read_changed_file(
     Ok(diff)
 }
 
+// Only a missing side in Git's patch means an addition/deletion. If a required
+// blob cannot be read or identified, keep the binary notice rather than showing
+// a misleading one-sided comparison.
+fn comparison_images(
+    root: &Path,
+    base: &str,
+    changed: &ChangedFile,
+    within: GitReadBudget,
+    patch: &[u8],
+    new: Option<Vec<u8>>,
+) -> ImageSources {
+    let mode = |prefix: &[u8]| {
+        patch
+            .split(|b| *b == b'\n')
+            .any(|line| line.starts_with(prefix))
+    };
+    let old = if changed.status == "??" || mode(b"new file mode ") {
+        None
+    } else {
+        let path = changed.old_path.as_deref().unwrap_or(&changed.path);
+        let Ok(blob) = git_success(
+            root,
+            &["cat-file", "blob", &format!("{base}:{path}")],
+            within,
+        ) else {
+            return [None, None];
+        };
+        if blob.stdout.len() > MAX_DIFF_BYTES || image_format(Some(&blob.stdout), path).is_none() {
+            return [None, None];
+        }
+        Some(blob.stdout)
+    };
+    if mode(b"deleted file mode ") {
+        return [old, None];
+    }
+    if new
+        .as_deref()
+        .and_then(|bytes| image_format(Some(bytes), &changed.path))
+        .is_none()
+    {
+        return [None, None];
+    }
+    [old, new]
+}
+
 /// One file's staged change: the index against the last commit.
 ///
 /// The new side of this diff is the blob the index holds and not the file on disk: a file
@@ -505,8 +621,9 @@ fn staged_file_diff(
     path: &str,
     changed: &ChangedFile,
     within: GitReadBudget,
-    before_git: impl FnOnce(),
+    read: DiffRead<'_, impl FnOnce()>,
 ) -> Result<FileDiff, String> {
+    let DiffRead { before_git, images } = read;
     let base = "HEAD";
     let bytes = match index_content(root, path, within)? {
         IndexContent::Missing => Vec::new(),
@@ -545,7 +662,13 @@ fn staged_file_diff(
     }
     let mut diff = scan(path.to_owned(), &output.stdout)?;
     diff.image = image_format(header.as_deref(), path);
-    if !diff.is_binary && !diff.too_large && !diff.patch.is_empty() {
+    if let Some(images) = images
+        && diff.is_binary
+        && !diff.too_large
+        && (diff.image.is_some() || header.is_none())
+    {
+        *images = comparison_images(root, base, changed, within, &output.stdout, Some(bytes));
+    } else if !diff.is_binary && !diff.too_large && !diff.patch.is_empty() {
         // Highlighting must read exactly the inputs Git compared: the commit the change
         // is measured from and the blob the index holds.
         let sources = (|| {

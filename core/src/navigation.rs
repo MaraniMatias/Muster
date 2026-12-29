@@ -54,8 +54,8 @@ pub(crate) use changes::contained_existing_ancestor;
 #[cfg(test)]
 pub(crate) use changes::scan;
 pub use changes::{
-    file_diff, status, visit_review_patches, ChangedFile, DiffHunk, DiffOrigin, FileDiff,
-    GitStatus, ImageFormat,
+    file_diff, file_diff_with_images, status, visit_review_patches, ChangedFile, DiffHunk,
+    DiffOrigin, FileDiff, GitStatus, ImageFormat, ImageSources,
 };
 pub use diffs::{diff_totals, diff_totals_for_checkout, DiffTotals};
 pub use discovery::{open_directory, open_directory_with_budget, OpenedDirectory};

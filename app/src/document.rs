@@ -1228,6 +1228,18 @@ fn image_preview_body(image: Arc<Image>) -> AnyElement {
 }
 
 fn picture_body(image: Arc<Image>, fit: ObjectFit, focus: Option<FocusHandle>) -> AnyElement {
+    picture_surface(
+        "document-picture",
+        img(ImageSource::Image(image)).object_fit(fit).size_full(),
+        focus,
+    )
+}
+
+pub(crate) fn picture_surface(
+    id: impl Into<gpui_kit::ElementId>,
+    image: impl IntoElement,
+    focus: Option<FocusHandle>,
+) -> AnyElement {
     // A mid-tone checker keeps both dark and light artwork visible through
     // transparent pixels. Bound the paint cost by the viewport, not the file.
     let matte = gpui_kit::canvas(
@@ -1258,7 +1270,7 @@ fn picture_body(image: Arc<Image>, fit: ObjectFit, focus: Option<FocusHandle>) -
     .absolute()
     .inset_0();
     div()
-        .id("document-picture")
+        .id(id)
         .test_support()
         .size_full()
         .when_some(focus, |body, focus| body.track_focus(&focus))
@@ -1269,7 +1281,7 @@ fn picture_body(image: Arc<Image>, fit: ObjectFit, focus: Option<FocusHandle>) -
                 .size_full()
                 .overflow_hidden()
                 .child(matte)
-                .child(img(ImageSource::Image(image)).object_fit(fit).size_full()),
+                .child(image),
         )
         .into_any_element()
 }
@@ -1770,6 +1782,7 @@ impl TerminalWindow {
                 }
                 app.document_pane.drafts.remove(&key);
                 app.files_panel.git_diff.remove(&key);
+                app.files_panel.diff_images.remove(&key);
                 app.files_panel.git_diff_request.remove(&key);
                 app.request_git_status(&key.0, cx);
                 cx.notify();
@@ -1872,6 +1885,7 @@ impl TerminalWindow {
                 }
                 let key = (checkout_id.clone(), path);
                 app.files_panel.git_diff.remove(&key);
+                app.files_panel.diff_images.remove(&key);
                 app.files_panel.git_diff_request.remove(&key);
 
                 if let Some(error) = durability_error {

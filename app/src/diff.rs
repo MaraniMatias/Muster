@@ -1,5 +1,7 @@
 //! Retained, virtualized unified code review surface.
 mod comment_lane;
+mod images;
+pub(crate) use images::ImageComparison;
 
 use crate::review::range::{Edge, CHANGED};
 use crate::{
@@ -1399,7 +1401,11 @@ struct ComposerInputs<'a> {
 }
 type ReviewNoteViews<'a> =
     &'a std::collections::HashMap<String, (muster_core::review::ReviewNote, AnchorOutcome)>;
-type ReviewNotices<'a> = &'a std::collections::HashMap<String, (String, bool)>;
+enum DiffNotice {
+    Message(String, bool),
+    Images(Entity<ImageComparison>),
+}
+type ReviewNotices<'a> = &'a std::collections::HashMap<String, DiffNotice>;
 type AnnotationNotes<'a, 'b> = (
     ReviewNoteViews<'a>,
     ReviewNotices<'b>,
@@ -1433,8 +1439,19 @@ fn diff_annotation_element(
         );
     }
     let path = annotation.path().to_string();
-    let (message, retry) = notices.get(&path).cloned().unwrap_or_default();
-    diff_notice_row(path, message, retry, mono, annotation_weak, id, roles)
+    match notices.get(&path) {
+        Some(DiffNotice::Images(images)) => images.clone().into_any_element(),
+        Some(DiffNotice::Message(message, retry)) => diff_notice_row(
+            path,
+            message.clone(),
+            *retry,
+            mono,
+            annotation_weak,
+            id,
+            roles,
+        ),
+        None => div().into_any_element(),
+    }
 }
 
 struct ReviewHeading<'a> {
@@ -1817,6 +1834,7 @@ impl DiffPane {
         files.diff_queue.forget(&key);
         files.git_diff_request.remove(&key);
         files.git_diff.remove(&key);
+        files.diff_images.remove(&key);
         files.git_diff_errors.remove(&key);
     }
 
@@ -1833,6 +1851,7 @@ impl DiffPane {
             })
         };
         files.git_diff.retain(|key, _| wanted(key));
+        files.diff_images.retain(|key, _| wanted(key));
         files.git_diff_request.retain(|key, _| wanted(key));
         files.git_diff_errors.retain(|key, _| wanted(key));
     }
@@ -2291,7 +2310,7 @@ impl TerminalWindow {
         &self,
         owner: &(String, Option<String>),
         paths: &[String],
-    ) -> std::collections::HashMap<String, (String, bool)> {
+    ) -> std::collections::HashMap<String, DiffNotice> {
         let (checkout, selected) = owner;
         let mut notices = std::collections::HashMap::new();
         for path in paths {
@@ -2307,6 +2326,10 @@ impl TerminalWindow {
                 } else if let Some(target) = &diff.symlink_target {
                     Some(format!("Symlink target: {target}"))
                 } else if diff.is_binary {
+                    if let Some(images) = self.files_panel.diff_images.get(&key) {
+                        notices.insert(path.clone(), DiffNotice::Images(images.clone()));
+                        continue;
+                    }
                     Some(binary_notice(
                         diff.image,
                         &self.git_status_status(checkout, path),
@@ -2335,7 +2358,7 @@ impl TerminalWindow {
                 )
             };
             if let Some(message) = message {
-                notices.insert(path.clone(), (message, retry));
+                notices.insert(path.clone(), DiffNotice::Message(message, retry));
             }
         }
         notices
@@ -3109,7 +3132,7 @@ impl TerminalWindow {
                             .expanded_diffs
                             .contains(&(checkout.clone(), (*path).clone()))
                 })
-                .map(|(path, error)| (path.clone(), (error.clone(), false))),
+                .map(|(path, error)| (path.clone(), DiffNotice::Message(error.clone(), false))),
         );
         let state = view.state.clone();
         let ready_paths = view.ready.clone();
@@ -3129,7 +3152,8 @@ impl TerminalWindow {
         let retained = state.read(cx);
         for file in retained.files() {
             let path = file.path();
-            let folded = !ready_paths.contains(path.as_str())
+            let image = matches!(notices.get(path.as_str()), Some(DiffNotice::Images(_)));
+            let folded = (!image && !ready_paths.contains(path.as_str()))
                 || (all
                     && !self
                         .diff_pane

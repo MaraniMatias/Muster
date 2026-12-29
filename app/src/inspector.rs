@@ -1203,6 +1203,7 @@ impl crate::app::FilesPanel {
         self.selected_file.remove(id);
         self.git_diff_request.retain(|(owner, _), _| owner != id);
         self.git_diff.retain(|(owner, _), _| owner != id);
+        self.diff_images.retain(|(owner, _), _| owner != id);
         self.git_diff_errors.retain(|(owner, _), _| owner != id);
         // Running workers still own their slots until they report back.
         self.diff_queue.waiting.retain(|work| work.key.0 != id);
@@ -1678,13 +1679,14 @@ impl TerminalWindow {
             let key = work.key.clone();
             let token = work.token;
             let worker = cx.background_executor().spawn(async move {
-                muster_core::navigation::file_diff(
+                muster_core::navigation::file_diff_with_images(
                     &work.repo,
                     &work.checkout,
                     &work.path,
                     work.origin,
                     muster_core::navigation::GitReadBudget::new(Duration::from_secs(20)),
                 )
+                .map(|(diff, sources)| (diff, crate::diff::ImageComparison::decode(sources)))
             });
             cx.spawn(async move |view, cx| {
                 let result = worker.await;
@@ -1693,7 +1695,7 @@ impl TerminalWindow {
                     if app.files_panel.git_diff_request.get(&key) == Some(&token) {
                         app.files_panel.git_diff_request.remove(&key);
                         match result {
-                            Ok(mut diff) => {
+                            Ok((mut diff, images)) => {
                                 let bytes = |diff: &muster_core::navigation::FileDiff| {
                                     diff.patch.len() + diff.syntax_sources.as_ref().map_or(0, |sources| sources.iter().map(|source| source.len()).sum::<usize>())
                                 };
@@ -1707,6 +1709,13 @@ impl TerminalWindow {
                                     app.pump_diff_reads(cx);
                                     cx.notify();
                                     return;
+                                }
+                                app.files_panel.diff_images.remove(&key);
+                                if let Some(images) = images {
+                                    let retained = app.files_panel.diff_images.values().map(|entry| entry.read(cx).bytes()).sum::<usize>();
+                                    if images.fits_with(retained) {
+                                        app.files_panel.diff_images.insert(key.clone(), images.retain(cx));
+                                    }
                                 }
                                 app.files_panel.git_diff.insert(key.clone(), diff);
                                 app.files_panel.git_diff_errors.remove(&key);

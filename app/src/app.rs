@@ -662,6 +662,7 @@ pub(crate) struct FilesPanel {
     pub(crate) git_status_request: HashMap<String, u64>,
     pub(crate) git_status_running: HashSet<String>,
     pub(crate) git_diff: HashMap<(String, String), navigation::FileDiff>,
+    pub(crate) diff_images: HashMap<(String, String), Entity<crate::diff::ImageComparison>>,
     pub(crate) git_diff_errors: HashMap<(String, String), String>,
     pub(crate) git_diff_request: HashMap<(String, String), u64>,
     /// The diff reads this window still wants, and how many are running.
@@ -1309,6 +1310,7 @@ impl TerminalWindow {
                 git_status_request: HashMap::new(),
                 git_status_running: HashSet::new(),
                 git_diff: HashMap::new(),
+                diff_images: HashMap::new(),
                 git_diff_errors: HashMap::new(),
                 git_diff_request: HashMap::new(),
                 diff_queue: Default::default(),

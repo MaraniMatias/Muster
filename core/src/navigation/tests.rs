@@ -2139,6 +2139,43 @@ fn staged_and_unstaged_edits_of_one_file_are_counted_together_as_git_counts_them
 }
 
 #[test]
+fn image_sources_follow_the_selected_comparison() {
+    let temp = tempdir().unwrap();
+    let repo = main_repo(temp.path());
+    let root = Path::new(&repo.root);
+    let path = root.join("logo.png");
+    let picture = |n| [b"\x89PNG\r\n\x1a\n\0".as_slice(), &[n]].concat();
+    let images = |origin| {
+        changes::file_diff_with_images(
+            &repo,
+            &repo.checkouts[0],
+            "logo.png",
+            origin,
+            GitReadBudget::default(),
+        )
+        .unwrap()
+        .1
+    };
+    fs::write(&path, picture(1)).unwrap();
+    assert_eq!(images(DiffOrigin::WorkingTree), [None, Some(picture(1))]);
+    git(root, &["add", "logo.png"]);
+    commit(root, "picture");
+    fs::write(&path, picture(2)).unwrap();
+    git(root, &["add", "logo.png"]);
+    fs::write(&path, picture(3)).unwrap();
+    assert_eq!(
+        images(DiffOrigin::Staged),
+        [Some(picture(1)), Some(picture(2))]
+    );
+    assert_eq!(
+        images(DiffOrigin::WorkingTree),
+        [Some(picture(1)), Some(picture(3))]
+    );
+    fs::remove_file(&path).unwrap();
+    assert_eq!(images(DiffOrigin::DefaultBranch), [Some(picture(1)), None]);
+}
+
+#[test]
 fn a_binary_change_is_listed_and_counted_by_nothing() {
     let temp = tempdir().unwrap();
     let repo = main_repo(temp.path());
