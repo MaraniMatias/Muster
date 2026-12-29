@@ -6,11 +6,11 @@ Muster is a native desktop app for working across Git worktrees and regular fold
 
 ## Install
 
-The current release is **v1.12.6**:
+The current release is **v1.13.0**:
 
-- [macOS, Apple Silicon](https://github.com/MaraniMatias/Muster/releases/download/v1.12.6/Muster_1.12.6_macOS_arm64.dmg)
-- [Ubuntu, x86_64](https://github.com/MaraniMatias/Muster/releases/download/v1.12.6/muster_1.12.6_amd64.deb)
-- [Ubuntu, arm64](https://github.com/MaraniMatias/Muster/releases/download/v1.12.6/muster_1.12.6_arm64.deb)
+- [macOS, Apple Silicon](https://github.com/MaraniMatias/Muster/releases/download/v1.13.0/Muster_1.13.0_macOS_arm64.dmg)
+- [Ubuntu, x86_64](https://github.com/MaraniMatias/Muster/releases/download/v1.13.0/muster_1.13.0_amd64.deb)
+- [Ubuntu, arm64](https://github.com/MaraniMatias/Muster/releases/download/v1.13.0/muster_1.13.0_arm64.deb)
 
 [Latest release and checksums](https://github.com/MaraniMatias/Muster/releases/latest) · [All releases](https://github.com/MaraniMatias/Muster/releases)
 
