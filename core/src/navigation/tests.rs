@@ -437,19 +437,36 @@ fn viewed_diffs_round_trip_and_reject_incompatible_workspaces() {
         }],
         ..NavigationState::default()
     };
-    save(&path, &state).unwrap();
-    assert_eq!(load(&path).unwrap(), state);
-    let mut unknown = serde_json::to_value(&state).unwrap();
-    unknown["viewedDiffs"][0]["unknown"] = true.into();
-    let mut missing = serde_json::to_value(&state).unwrap();
-    missing.as_object_mut().unwrap().remove("viewedDiffs");
-    for json in [unknown, missing] {
-        let bytes = serde_json::to_vec(&json).unwrap();
-        fs::write(&path, &bytes).unwrap();
-        assert!(load(&path).unwrap_err().contains("native-workspace.json"));
-        assert!(save(&path, &state).is_err());
-        assert_eq!(fs::read(&path).unwrap(), bytes);
-    }
+    save_snapshot(&path, &state).unwrap();
+    let marks = temp.path().join("viewed-diffs.json");
+    let original = fs::read(&path).unwrap();
+    assert_eq!(
+        original,
+        serde_json::to_vec_pretty(&NavigationState::default()).unwrap()
+    );
+    assert_eq!(load(&path).unwrap(), NavigationState::default());
+    assert_eq!(load_viewed(&path).unwrap(), state.viewed_diffs);
+    save_snapshot(&path, &NavigationState::default()).unwrap();
+    assert!(load_viewed(&path).unwrap().is_empty());
+
+    let mut unknown = serde_json::to_value(&state.viewed_diffs).unwrap();
+    unknown[0]["unknown"] = true.into();
+    let bytes = serde_json::to_vec(&unknown).unwrap();
+    fs::write(&marks, &bytes).unwrap();
+    assert!(load_viewed(&path)
+        .unwrap_err()
+        .contains("viewed-diffs.json"));
+    assert!(save_snapshot(&path, &state).is_err());
+    assert_eq!(fs::read(&marks).unwrap(), bytes);
+    assert_eq!(load(&path).unwrap(), NavigationState::default());
+
+    let mut incompatible = serde_json::to_value(&state).unwrap();
+    incompatible["viewedDiffs"] = serde_json::to_value(&state.viewed_diffs).unwrap();
+    let bytes = serde_json::to_vec(&incompatible).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    assert!(load(&path).unwrap_err().contains("native-workspace.json"));
+    assert!(save_snapshot(&path, &state).is_err());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
 }
 
 #[test]

@@ -62,8 +62,8 @@ pub use discovery::{open_directory, open_directory_with_budget, OpenedDirectory}
 pub use git::GitReadBudget;
 pub use instance::NativeInstanceLock;
 pub use persistence::{
-    back_up_invalid_workspace, load, save, state_path, workspace_backup_eligible, NavigationState,
-    PanelLayout, ViewedDiff,
+    back_up_invalid_workspace, load, load_viewed, save, save_snapshot, state_path,
+    workspace_backup_eligible, NavigationState, PanelLayout, ViewedDiff,
 };
 pub use worktrees::{
     create_worktree, remove_worktree, worktree_defaults, worktree_destination,

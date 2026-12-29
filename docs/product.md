@@ -893,7 +893,7 @@ path. All changes has no single path of its own.
 
 Each file header in All changes, including its pinned copy, has a **Viewed**
 checkbox. Checking it folds the file. Reopening keeps the check, folding
-alone never adds it, and unchecking opens the file. The workspace remembers
+alone never adds it, and unchecking opens the file. `~/.muster/viewed-diffs.json` stores
 the reviewed diff revision per worktree, comparison and path. A changed
 revision or a path leaving that comparison clears the mark. This does not
 stage files or create review notes.

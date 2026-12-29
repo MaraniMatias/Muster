@@ -2254,8 +2254,13 @@ fn viewed_tracks_the_diff_not_the_fold(cx: &mut TestAppContext) {
 
     fixture.view.update(cx, |app, cx| {
         let saved = app.navigation.persistent_state();
-        app.navigation.viewed_diffs.clear();
-        app.navigation.restore(&saved);
+        let profile = tempfile::tempdir().unwrap();
+        let file = profile.path().join("native-workspace.json");
+        navigation::save_snapshot(&file, &saved).unwrap();
+        let restored = restore_navigation_from(&fixture.root, None, Ok(file));
+        assert!(restored.workspace_error.is_none());
+        assert_eq!(restored.navigation.viewed_diffs, saved.viewed_diffs);
+        app.navigation.viewed_diffs = restored.navigation.viewed_diffs;
         let other = ("checkout:/different".to_string(), "a.rs".to_string());
         assert!(app.viewed_index(&other).is_none());
         app.set_diff_origin(navigation::DiffOrigin::WorkingTree, cx);

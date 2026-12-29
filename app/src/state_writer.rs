@@ -138,9 +138,9 @@ pub struct StateWriter {
 }
 
 impl StateWriter {
-    /// A writer that saves through [`navigation::save`].
+    /// A writer that saves through [`navigation::save_snapshot`].
     pub fn new(path: PathBuf) -> Result<Self, String> {
-        Self::saving(path, Arc::new(navigation::save))
+        Self::saving(path, Arc::new(navigation::save_snapshot))
     }
 
     /// A writer that saves through `save`.
@@ -158,7 +158,7 @@ impl StateWriter {
         path: PathBuf,
         report: std::sync::mpsc::Sender<Result<PathBuf, String>>,
     ) -> Result<Self, String> {
-        Self::start(path, Arc::new(navigation::save), Some(report))
+        Self::start(path, Arc::new(navigation::save_snapshot), Some(report))
     }
 
     fn start(

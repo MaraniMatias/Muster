@@ -21,6 +21,8 @@ pub struct NavigationState {
     pub column_sidebar_share: f32,
     pub review_storage: ReviewStorage,
     pub panel_layout: PanelLayout,
+    /// Travels with the debounced snapshot, never in native-workspace.json.
+    #[serde(skip)]
     pub viewed_diffs: Vec<ViewedDiff>,
 }
 
@@ -94,21 +96,6 @@ impl NavigationState {
                 return Err("native workspace contains duplicate roots".into());
             }
         }
-        let mut viewed = HashSet::new();
-        for mark in &self.viewed_diffs {
-            validate_checkout_id(&mark.checkout_id)?;
-            if mark.path.is_empty()
-                || mark.path.contains('\0')
-                || Path::new(&mark.path)
-                    .components()
-                    .any(|c| !matches!(c, Component::Normal(_)))
-                || !matches!(mark.revision.len(), 16 | 48)
-                || !mark.revision.bytes().all(|byte| byte.is_ascii_hexdigit())
-                || !viewed.insert((&mark.checkout_id, &mark.origin, &mark.path))
-            {
-                return Err("invalid or duplicate viewed diff".into());
-            }
-        }
         let mut archived = HashSet::new();
         for id in &self.archived_checkout_ids {
             validate_checkout_id(id)?;
@@ -170,10 +157,63 @@ pub fn state_path() -> Result<PathBuf, String> {
 /// Missing files start an empty workspace. A file this build cannot read, symlinks,
 /// non-regular files and oversized files are explicit errors.
 pub fn load(path: &Path) -> Result<NavigationState, String> {
-    match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(NavigationState::default())
+    let Some(bytes) = read_document(path)? else {
+        return Ok(NavigationState::default());
+    };
+    let state: NavigationState = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("invalid native workspace {}: {error}", path.display()))?;
+    state.validate()?;
+    Ok(state)
+}
+
+fn validate_marks(marks: &[ViewedDiff]) -> Result<(), String> {
+    let mut viewed = HashSet::new();
+    for mark in marks {
+        validate_checkout_id(&mark.checkout_id)?;
+        if mark.path.is_empty()
+            || mark.path.contains('\0')
+            || Path::new(&mark.path)
+                .components()
+                .any(|c| !matches!(c, Component::Normal(_)))
+            || !matches!(mark.revision.len(), 16 | 48)
+            || !mark.revision.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || !viewed.insert((&mark.checkout_id, &mark.origin, &mark.path))
+        {
+            return Err("invalid or duplicate viewed diff".into());
         }
+    }
+    Ok(())
+}
+
+fn read_marks(path: &Path) -> Result<Vec<ViewedDiff>, String> {
+    let Some(bytes) = read_document(path)? else {
+        return Ok(Vec::new());
+    };
+    let marks: Vec<ViewedDiff> = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    validate_marks(&marks)?;
+    Ok(marks)
+}
+
+pub fn load_viewed(workspace: &Path) -> Result<Vec<ViewedDiff>, String> {
+    let path = workspace.with_file_name("viewed-diffs.json");
+    read_marks(&path).map_err(|error| format!("invalid {}: {error}", path.display()))
+}
+
+fn save_marks(path: &Path, marks: &[ViewedDiff]) -> Result<(), String> {
+    validate_marks(marks)?;
+    if read_marks(path)? == marks {
+        return Ok(());
+    }
+    let bytes = serde_json::to_vec_pretty(marks).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > STATE_CAP {
+        return Err("viewed diffs exceed the 1 MiB limit".into());
+    }
+    write_document(path, &bytes)
+}
+
+fn read_document(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return Err(format!(
                 "could not inspect native workspace {}: {error}",
@@ -211,10 +251,7 @@ pub fn load(path: &Path) -> Result<NavigationState, String> {
     if bytes.len() as u64 > STATE_CAP {
         return Err("native workspace exceeds the 1 MiB limit".into());
     }
-    let state: NavigationState = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("invalid native workspace {}: {error}", path.display()))?;
-    state.validate()?;
-    Ok(state)
+    Ok(Some(bytes))
 }
 
 fn workspace_backup_metadata(path: &Path) -> Result<fs::Metadata, String> {
@@ -285,6 +322,19 @@ pub fn save(path: &Path, state: &NavigationState) -> Result<(), String> {
         return Err("native workspace exceeds the 1 MiB limit".into());
     }
     load(path)?;
+    write_document(path, &bytes)
+}
+
+/// Flush both documents through the same serial writer. A bad marks file
+/// must never prevent the workspace itself from being saved.
+pub fn save_snapshot(path: &Path, state: &NavigationState) -> Result<(), String> {
+    save(path, state)?;
+    let marks = path.with_file_name("viewed-diffs.json");
+    save_marks(&marks, &state.viewed_diffs)
+        .map_err(|error| format!("could not save {}: {error}", marks.display()))
+}
+
+fn write_document(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -319,7 +369,7 @@ pub fn save(path: &Path, state: &NavigationState) -> Result<(), String> {
         .open(&temp)
         .map_err(|error| format!("could not create native workspace temporary file: {error}"))?;
     let written = (|| {
-        file.write_all(&bytes)?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         fs::rename(&temp, path)?;
         File::open(parent)?.sync_all()

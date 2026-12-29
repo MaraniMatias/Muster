@@ -4475,6 +4475,12 @@ fn restore_navigation_from(
     let mut nav = Navigation::new();
     let active_checkout_id = state.active_checkout_id.clone();
     nav.restore(&state);
+    if let Some(path) = state_path.as_deref() {
+        match navigation::load_viewed(path) {
+            Ok(marks) => nav.viewed_diffs = marks,
+            Err(error) => errors.push(error),
+        }
+    }
     if let Some(home) = home {
         match Repo::plain(home, "startup") {
             Ok(mut repo) => {

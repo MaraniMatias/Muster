@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.13.1
+
+Muster 1.13.1 restores the 1.12.6 workspace format. **Viewed** marks now live in `~/.muster/viewed-diffs.json`. If your workspace is still in the 1.12.6 format, you can update directly.
+
+**If you saved a workspace in 1.13.0:** Keep a backup. This release refuses workspace files containing `viewedDiffs` without modifying them. There is no automatic migration. If you have a pre-1.13.0 backup, you can use that copy with Muster closed; it will not contain changes made since the backup.
+
 ## 1.13.0
 
 Mark a file as **Viewed** in All changes to fold its diff. Opening it again keeps the check. Unchecking it expands the file. Muster remembers marks by worktree and comparison and clears them when the diff changes. This does not stage files or change review notes.
