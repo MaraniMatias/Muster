@@ -1299,6 +1299,17 @@ impl TerminalWindow {
         })
     }
 
+    pub(crate) fn quiet_workdir(&self, repo: &Repo) -> bool {
+        repo.checkouts
+            .iter()
+            .all(|checkout| self.quiet_checkout(checkout))
+    }
+
+    pub(crate) fn quiet_checkout(&self, checkout: &Checkout) -> bool {
+        self.navigation.active_checkout.as_ref() != Some(&checkout.id)
+            && checkout.sessions.is_empty()
+    }
+
     fn repo_heading_row(
         &self,
         window: &mut Window,
@@ -1317,6 +1328,7 @@ impl TerminalWindow {
             ..
         } = state;
         let (repo, repo_index, plain_checkout) = repo;
+        let quiet = self.quiet_workdir(repo);
         let id = repo.id.clone();
         let folded = self.navigation.folded_repos.contains(&id);
         let toggle_id = id.clone();
@@ -1336,10 +1348,11 @@ impl TerminalWindow {
             drag.started
                 && matches!(&drag.kind, SidebarDragKind::Workdir { repo_id } if repo_id == &id)
         });
+        let heading_group = SharedString::from(format!("repo-heading-{id}"));
         let heading = div()
             .id(SharedString::from(format!("heading-{id}")))
             .test_support()
-            .group(SharedString::from(format!("repo-heading-{id}")))
+            .group(heading_group.clone())
             .relative()
             .flex()
             .items_center()
@@ -1402,6 +1415,10 @@ impl TerminalWindow {
                     .whitespace_nowrap()
                     .text_size(px(HEADING_NAME_SIZE))
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .when(quiet, |name| {
+                        name.opacity(0.6)
+                            .group_hover(heading_group.clone(), |style| style.opacity(1.))
+                    })
                     .child(repo.name.clone()),
             )
             .child(
@@ -1421,6 +1438,10 @@ impl TerminalWindow {
                     // smaller text's baseline is nearer its own
                     // foot. See `path_lift`.
                     .mb(px(path_lift))
+                    .when(quiet, |path| {
+                        path.opacity(0.75)
+                            .group_hover(heading_group.clone(), |style| style.opacity(1.))
+                    })
                     .child(sidebar_repo_path(
                         window,
                         &repo.root,
@@ -1522,6 +1543,10 @@ impl TerminalWindow {
                         .items_center()
                         .h(px(20.))
                         .text_color(if folded { roles.text_muted } else { roles.text })
+                        .when(quiet, |icon| {
+                            icon.opacity(if folded { 0.75 } else { 0.6 })
+                                .group_hover(heading_group.clone(), |style| style.opacity(1.))
+                        })
                         .child(Icon::new(IconName::Folder).size(px(ICON))),
                 )
                 .child(content)
@@ -1550,10 +1575,7 @@ impl TerminalWindow {
                             .text()
                             .cursor_default()
                             .text_color(roles.text_muted)
-                            .group_hover(
-                                SharedString::from(format!("repo-heading-{id}")),
-                                |style| style.text_color(roles.text),
-                            )
+                            .group_hover(heading_group, |style| style.text_color(roles.text))
                             .focus(|style| style.text_color(roles.text))
                             .h(px(20.))
                             .w(px(20.))
@@ -1721,6 +1743,7 @@ impl TerminalWindow {
         let fold_id = id.clone();
         let select_id = id.clone();
         let active = self.navigation.active_checkout.as_deref() == Some(&id);
+        let quiet = !checkout.is_missing && self.quiet_checkout(checkout);
         let selected = active && self.navigation.active_session.is_none() && !pane_selected;
         let has_close = repo.kind == RepoKind::Git
             && !checkout.is_primary
@@ -1921,6 +1944,14 @@ impl TerminalWindow {
                     .flex_none()
                     .flex()
                     .items_center()
+                    .when(quiet, |icon| {
+                        let group = if plain {
+                            SharedString::from(format!("repo-heading-{}", repo.id))
+                        } else {
+                            row_group.clone()
+                        };
+                        icon.opacity(0.75).group_hover(group, |style| style.opacity(1.))
+                    })
                     .child(Icon::new(icon).size(px(ICON)).text_color(if checkout.is_missing {
                         roles.text_disabled
                     } else if active {
@@ -1944,6 +1975,9 @@ impl TerminalWindow {
                     // that spills out of the row and over the one
                     // below it.
                     .whitespace_nowrap()
+                    .when(quiet, |label| {
+                        label.opacity(0.6).group_hover(row_group.clone(), |style| style.opacity(1.))
+                    })
                     .when(active, |label| label.font_weight(gpui_kit::FontWeight::SEMIBOLD))
                     .when(checkout.is_missing, |label| {
                         label.text_color(roles.text_disabled)

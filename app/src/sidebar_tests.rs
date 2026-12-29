@@ -479,6 +479,41 @@ fn repo_fold_target_covers_the_heading_height(cx: &mut TestAppContext) {
     close(&fixture, cx);
 }
 
+#[gpui_kit::test]
+fn only_unselected_workdirs_without_terminals_are_quiet(cx: &mut TestAppContext) {
+    let fixture = open(cx);
+    fixture.view.read_with(cx, |app, _| {
+        let mut repo = app.navigation.repos[0].clone();
+        let checkout = &mut repo.checkouts[0];
+        checkout.id.push_str("-other");
+        assert!(!app.quiet_workdir(&repo));
+        repo.checkouts[0].sessions.clear();
+        assert!(app.quiet_workdir(&repo));
+        repo.checkouts[0].id = fixture.checkout.clone();
+        assert!(!app.quiet_workdir(&repo));
+    });
+}
+
+#[gpui_kit::test]
+fn expanded_worktrees_without_terminals_are_quiet(cx: &mut TestAppContext) {
+    let fixture = open_git_with(cx, |nav| {
+        nav.active_checkout = None;
+        nav.folded_repos.clear();
+        nav.folded_checkouts.clear();
+    });
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        let app = fixture.view.read(cx);
+        let repo = &app.navigation.repos[0];
+        assert!(app.quiet_workdir(repo));
+        for checkout in &repo.checkouts {
+            window.find(format!("checkout-name-{}", checkout.id));
+            assert!(app.quiet_checkout(checkout));
+        }
+    })
+    .unwrap();
+}
+
 /// The repository heading starts at the left edge, with the path beside its name.
 #[gpui_kit::test]
 fn the_repository_heading_left_aligns_its_name_and_path(cx: &mut TestAppContext) {
