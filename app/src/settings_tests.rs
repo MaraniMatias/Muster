@@ -71,6 +71,8 @@ const SECTIONS: [(&str, &[&str]); 4] = [
             "settings-ui-font-size",
             "settings-ui-sticky",
             "settings-appearance",
+            "settings-sidebar-view",
+            "settings-open-items-layout",
             "settings-terminal-opacity",
             "settings-editor-opacity",
             "settings-diff-opacity",
@@ -1297,6 +1299,81 @@ fn system_veto_updates_the_explanation_without_replacing_the_glass_request(
 }
 
 #[gpui_kit::test]
+fn opening_settings_during_sidebar_save_uses_the_new_baseline(cx: &mut TestAppContext) {
+    let panel = Panel {
+        fixture: open(cx),
+        directory: tempfile::tempdir().unwrap(),
+    };
+    cx.update_window(panel.fixture.handle, |_, window, cx| {
+        panel.fixture.view.update(cx, |app, cx| {
+            app.set_open_items_at(true, Ok(panel.path()), window, cx);
+            app.open_settings_at(panel.path(), window, cx);
+            assert!(app.dialogs.settings.is_none());
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(panel.fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("settings-sidebar-view").value(), Some("Open"));
+    })
+    .unwrap();
+    apply(cx, &panel);
+    assert!(settings::load(&panel.path()).unwrap().appearance.open_items);
+    dispose(&panel.fixture, cx);
+}
+
+#[gpui_kit::test]
+fn sidebar_view_and_open_items_layout_follow_apply_reset_and_cancel(cx: &mut TestAppContext) {
+    let panel = open_panel(cx);
+    let choices = [
+        ("settings-sidebar-view", "Workspaces", "Open"),
+        ("settings-open-items-layout", "Tree", "Compact"),
+    ];
+    for (id, default, selected) in choices {
+        cx.update_window(panel.fixture.handle, |_, window, cx| {
+            assert_eq!(window.find(id).value(), Some(default));
+            window.click(id, cx);
+            window.press("down", cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(panel.fixture.handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find(id).value(), Some(selected));
+        })
+        .unwrap();
+    }
+    let view = &panel.fixture.view;
+    assert!(!panel.path().exists());
+    assert_eq!(
+        view.read_with(cx, |app, _| app.frame.appearance),
+        AppearanceSettings::default()
+    );
+    apply(cx, &panel);
+    let saved = settings::load(&panel.path()).unwrap().appearance;
+    assert!(saved.open_items && saved.compact_open_items);
+    assert_eq!(view.read_with(cx, |app, _| app.frame.appearance), saved);
+    panel.reopen(cx);
+    cx.update_window(panel.fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        for (id, _, selected) in choices {
+            assert_eq!(window.find(id).value(), Some(selected));
+        }
+        window.click("settings-reset", cx);
+        for (id, default, _) in choices {
+            assert_eq!(window.find(id).value(), Some(default));
+        }
+        window.click("settings-cancel", cx);
+    })
+    .unwrap();
+    assert_eq!(settings::load(&panel.path()).unwrap().appearance, saved);
+    assert_eq!(view.read_with(cx, |app, _| app.frame.appearance), saved);
+    dispose(&panel.fixture, cx);
+}
+
+#[gpui_kit::test]
 fn graphite_preserves_independent_opacities_and_reset_can_be_canceled(cx: &mut TestAppContext) {
     let panel = open_panel(cx);
     let view = &panel.fixture.view;
@@ -1345,6 +1422,7 @@ fn graphite_preserves_independent_opacities_and_reset_can_be_canceled(cx: &mut T
         terminal_opacity: 89,
         editor_opacity: 91,
         diff_opacity: 92,
+        ..Default::default()
     };
     apply(cx, &panel);
     assert_eq!(settings::load(&panel.path()).unwrap().appearance, expected);

@@ -205,6 +205,15 @@ pub(super) fn controls(
     let mode = draft.draft.appearance.mode;
     let help = mode_help(mode, system);
     let disabled = draft.saving || mode == PanelAppearance::Graphite;
+    let choices = [
+        ("settings-appearance", "Appearance", &draft.mode),
+        ("settings-sidebar-view", "Sidebar view", &draft.sidebar_view),
+        (
+            "settings-open-items-layout",
+            "Open items layout",
+            &draft.open_items_layout,
+        ),
+    ];
     let opacities = [
         (
             "settings-terminal-opacity",
@@ -219,6 +228,20 @@ pub(super) fn controls(
         ("settings-diff-opacity", "Diff opacity", &draft.diff_opacity),
     ];
 
+    let picker_column = |(id, label, picker), disabled| {
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .text_size(px(compact::ROW_TEXT_PX))
+            .line_height(px(16.))
+            .text_color(roles.text)
+            .child(label)
+            .child(select_control(id, label, roles, picker, disabled))
+    };
+
     div()
         .flex()
         .flex_col()
@@ -228,15 +251,12 @@ pub(super) fn controls(
         .mb(px(4.))
         .border_b_1()
         .border_color(roles.border)
-        .child(select_row(
-            "settings-appearance",
-            "Appearance",
-            "",
-            None,
-            roles,
-            &draft.mode,
-            draft.saving,
-        ))
+        .child(
+            div()
+                .flex()
+                .gap_3()
+                .children(choices.map(|choice| picker_column(choice, draft.saving))),
+        )
         .child(previews(draft, system, roles, cx))
         .child(
             div()
@@ -255,19 +275,7 @@ pub(super) fn controls(
                 .pt_2()
                 .border_t_1()
                 .border_color(roles.border)
-                .children(opacities.map(|(id, label, picker)| {
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .text_size(px(compact::ROW_TEXT_PX))
-                        .line_height(px(16.))
-                        .text_color(roles.text)
-                        .child(label)
-                        .child(select_control(id, label, roles, picker, disabled))
-                })),
+                .children(opacities.map(|choice| picker_column(choice, disabled))),
         )
         .child(
             div()

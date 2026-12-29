@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.14.0
+
+Switch from **Workspaces** to **Open** to see only worktrees and folders with open terminals, files or diffs. The count includes items in folded groups. Each view keeps its own scroll position and folds while the window is open.
+
+In **Settings → Appearance → Open items layout**, choose **Tree** (default) or **Compact** to show the repository and worktree on one line. Both layouts keep **New terminal** below each available group. Muster remembers your view and layout between launches.
+
 ## 1.13.2
 
 **Viewed** now marks the revision you saw, even when Git is refreshing the diff. If the incoming revision differs, Muster clears the mark. Files stay open if their revision cannot be identified.

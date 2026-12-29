@@ -2757,6 +2757,19 @@ fn capture_readme_surfaces() {
         cx.notify();
     });
     capture_frame(&mut cx, handle, &output, "readme", "markdown");
+    for (layout, compact) in [("tree", false), ("compact", true)] {
+        view.update(&mut cx, |app, cx| {
+            app.switch_sidebar_view(true);
+            app.frame.appearance.compact_open_items = compact;
+            app.navigation.pin_view(ViewPin {
+                checkout_id: "filter".into(),
+                kind: ViewKind::Diff,
+                path: None,
+            });
+            cx.notify();
+        });
+        capture_frame(&mut cx, handle, &output, "open", layout);
+    }
 
     cx.update_window(handle, |_, window, _| window.remove_window())
         .unwrap();

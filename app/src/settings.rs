@@ -104,6 +104,27 @@ fn picker_state(
     cx.new(|cx| SelectState::new(items, Some(IndexPath::default().row(current)), window, cx))
 }
 
+fn appearance_choice(
+    words: [&'static str; 2],
+    current: bool,
+    set: fn(&mut AppearanceSettings, bool),
+    subscriptions: &mut Vec<Subscription>,
+    window: &mut Window,
+    cx: &mut Context<TerminalWindow>,
+) -> Entity<SelectState<Vec<SharedString>>> {
+    let picker = picker_state(&words, usize::from(current), window, cx);
+    subscriptions.push(
+        cx.subscribe_in(&picker, window, move |app, _, event, _, cx| {
+            if let SelectEvent::Confirm(Some(word)) = event {
+                app.edit_settings_draft(cx, |settings| {
+                    set(&mut settings.appearance, word.as_ref() == words[1]);
+                });
+            }
+        }),
+    );
+    picker
+}
+
 fn opacity_row(percent: u8) -> usize {
     usize::from(percent - AppearanceSettings::MIN_OPACITY)
 }
@@ -290,6 +311,8 @@ pub(crate) struct SettingsDraft {
     pub(crate) editor_font_size: Entity<InputState>,
     pub(crate) indent_size: Entity<InputState>,
     mode: Entity<SelectState<Vec<SharedString>>>,
+    sidebar_view: Entity<SelectState<Vec<SharedString>>>,
+    open_items_layout: Entity<SelectState<Vec<SharedString>>>,
     terminal_opacity: Entity<SelectState<Vec<SharedString>>>,
     editor_opacity: Entity<SelectState<Vec<SharedString>>>,
     diff_opacity: Entity<SelectState<Vec<SharedString>>>,
@@ -764,6 +787,61 @@ impl TerminalWindow {
         self.apply_appearance(saved.appearance, window, cx);
     }
 
+    /// Switch immediately, but serialize disk writes with Apply and skip superseded clicks.
+    pub(crate) fn set_open_items(
+        &mut self,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_open_items_at(open, settings::settings_path(), window, cx);
+    }
+
+    pub(crate) fn set_open_items_at(
+        &mut self,
+        open: bool,
+        path: Result<PathBuf, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        static LAST_SWITCH: AtomicU64 = AtomicU64::new(0);
+        if self.frame.appearance.open_items == open || self.dialogs.settings.is_some() {
+            return;
+        }
+        self.switch_sidebar_view(open);
+        cx.notify();
+        let switch = LAST_SWITCH.fetch_add(1, Ordering::Relaxed) + 1;
+        self.dialogs.sidebar_save = Some(switch);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let _guard = SETTINGS_SAVE_LOCK
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    if LAST_SWITCH.load(Ordering::Relaxed) != switch {
+                        return Ok(());
+                    }
+                    settings::save_open_items(&path?, open)
+                })
+                .await;
+            let _ = this.update_in(cx, |app, window, cx| {
+                if app.dialogs.sidebar_save != Some(switch) {
+                    return;
+                }
+                app.dialogs.sidebar_save = None;
+                if let Err(error) = result {
+                    app.dialogs.settings_error =
+                        Some(format!("Sidebar view was not saved. {error}"));
+                }
+                if let Some(path) = app.dialogs.pending_settings.take() {
+                    app.open_settings_at(path, window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Open the panel on what is saved.
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match settings::settings_path() {
@@ -795,6 +873,11 @@ impl TerminalWindow {
             .as_ref()
             .is_some_and(|draft| draft.saving)
         {
+            return;
+        }
+        // Read the draft baseline only after our own last write has finished.
+        if self.dialogs.sidebar_save.is_some() {
+            self.dialogs.pending_settings = Some(path);
             return;
         }
         let (saved, baseline, failure) = match settings::load_for_edit(&path) {
@@ -850,6 +933,22 @@ impl TerminalWindow {
                 app.edit_settings_draft(cx, |settings| settings.appearance.mode = MODES[index]);
             }
         }));
+        let sidebar_view = appearance_choice(
+            ["Workspaces", "Open"],
+            saved.appearance.open_items,
+            |appearance, value| appearance.open_items = value,
+            &mut subscriptions,
+            window,
+            cx,
+        );
+        let open_items_layout = appearance_choice(
+            ["Tree", "Compact"],
+            saved.appearance.compact_open_items,
+            |appearance, value| appearance.compact_open_items = value,
+            &mut subscriptions,
+            window,
+            cx,
+        );
         let terminal_opacity = opacity_picker(
             saved.appearance.terminal_opacity,
             |appearance, value| appearance.terminal_opacity = value,
@@ -953,6 +1052,8 @@ impl TerminalWindow {
             editor_font_size,
             indent_size,
             mode,
+            sidebar_view,
+            open_items_layout,
             terminal_opacity,
             editor_opacity,
             diff_opacity,
@@ -1048,6 +1149,8 @@ impl TerminalWindow {
         }
         let picks = [
             (&draft.mode, 0),
+            (&draft.sidebar_view, 0),
+            (&draft.open_items_layout, 0),
             (
                 &draft.terminal_opacity,
                 opacity_row(defaults.appearance.terminal_opacity),

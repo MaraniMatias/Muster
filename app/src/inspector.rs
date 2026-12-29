@@ -303,12 +303,23 @@ fn fold_control(
         .into_any_element()
 }
 
+pub(crate) fn panel_tabs(roles: Roles) -> gpui_kit::Div {
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .p(px(2.))
+        .rounded(px(CONTROL_RADIUS + 2.))
+        .bg(roles.surface_base.opacity(0.65))
+}
+
 /// A static label and optional count over one toolkit button's hit area.
 /// The filled selection does not depend on hover or keyboard focus.
-fn inspector_tab(
+pub(crate) fn inspector_tab(
     id: &'static str,
     label: &'static str,
-    count: usize,
+    count: Option<usize>,
     selected: bool,
     roles: Roles,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
@@ -317,7 +328,7 @@ fn inspector_tab(
         .group(id)
         .relative()
         .flex_1()
-        .min_w(px(if count > 0 { 78. } else { 40. }))
+        .min_w(px(if count.is_some() { 78. } else { 40. }))
         .h(px(CONTROL_HEIGHT))
         .child(
             div()
@@ -341,7 +352,7 @@ fn inspector_tab(
                 })
                 .group_active(id, |style| style.bg(roles.pressed).text_color(roles.text))
                 .child(label)
-                .when(count > 0, |tab| {
+                .when_some(count, |tab, count| {
                     tab.child(
                         div()
                             .id(format!("{id}-count"))
@@ -358,7 +369,7 @@ fn inspector_tab(
         .child(row_control(
             id,
             label.to_owned(),
-            (count > 0).then(|| format!("{label}: {count}")),
+            count.map(|count| format!("{label}: {count}")),
             selected,
             None,
             on_click,
@@ -1814,18 +1825,11 @@ impl TerminalWindow {
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
         let width = self.inspector_width(cx);
-        let mut tabs = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .p(px(2.))
-            .rounded(px(CONTROL_RADIUS + 2.))
-            .bg(roles.surface_base.opacity(0.65));
+        let mut tabs = panel_tabs(roles);
         tabs = tabs.child(inspector_tab(
             "inspector-files",
             "Files",
-            0,
+            None,
             files_tab,
             roles,
             cx.listener(|app, _, _, cx| {
@@ -1844,7 +1848,7 @@ impl TerminalWindow {
             tabs = tabs.child(inspector_tab(
                 "inspector-changes",
                 "Changes",
-                count,
+                (count > 0).then_some(count),
                 !files_tab,
                 roles,
                 cx.listener(move |app, _, _, cx| {

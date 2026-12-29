@@ -351,7 +351,7 @@ impl OpenItem {
 
 impl TerminalWindow {
     /// Unsaved text belongs in its document slot. Notes group by path at the end.
-    pub(crate) fn items_in(&self, checkout: &str) -> Vec<OpenItem> {
+    fn edited_items(&self, checkout: &str) -> Vec<OpenItem> {
         let mut items = Vec::new();
         if self
             .document_pane
@@ -390,6 +390,11 @@ impl TerminalWindow {
                     count: 1,
                 }),
         );
+        items
+    }
+
+    pub(crate) fn items_in(&self, checkout: &str) -> Vec<OpenItem> {
+        let mut items = self.edited_items(checkout);
         items.extend(
             self.review
                 .noted_paths(checkout)
@@ -996,6 +1001,57 @@ impl TerminalWindow {
         }
     }
 
+    pub(crate) fn switch_sidebar_view(&mut self, open: bool) {
+        if self.frame.appearance.open_items != open {
+            std::mem::swap(&mut self.frame.scroll, &mut self.frame.inactive_scroll);
+            std::mem::swap(
+                &mut self.navigation.folded_repos,
+                &mut self.frame.inactive_repos,
+            );
+            std::mem::swap(
+                &mut self.navigation.folded_checkouts,
+                &mut self.frame.inactive_checkouts,
+            );
+            self.frame.appearance.open_items = open;
+        }
+    }
+
+    fn compact_sidebar(&self) -> bool {
+        self.frame.appearance.open_items && self.frame.appearance.compact_open_items
+    }
+
+    // Count the same slots the tree draws, even under folded ancestors.
+    // A pinned preview and its edited buffer share a single row.
+    pub(crate) fn open_count(&self, checkout: &Checkout) -> usize {
+        let id = &checkout.id;
+        let live = checkout
+            .sessions
+            .iter()
+            .filter(|session| self.terminals_state.terminals.contains_key(&session.id))
+            .count();
+        let edits = self.edited_items(id);
+        if checkout.is_missing {
+            return live + edits.len();
+        }
+        let pending = self
+            .navigation
+            .pending
+            .values()
+            .filter(|owner| *owner == id)
+            .count();
+        let views = self
+            .navigation
+            .views_in(id)
+            .filter(|(_, pin)| {
+                pin.kind != ViewKind::Preview
+                    || !edits
+                        .iter()
+                        .any(|item| pin.path.as_ref() == Some(&item.path))
+            })
+            .count();
+        live + pending + views + edits.len()
+    }
+
     pub(crate) fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let roles = Roles::of(cx);
         let weak = cx.weak_entity();
@@ -1040,8 +1096,26 @@ impl TerminalWindow {
                     .as_ref()
                     .is_some_and(|items| items.iter().any(|item| item.shown_by(self))),
         };
+        let open = self.frame.appearance.open_items;
+        let compact = self.compact_sidebar();
+        let mut count = 0;
+        let mut visible = Vec::new();
         for (repo_index, repo) in self.navigation.repos.iter().enumerate() {
-            if repo.kind == RepoKind::Git {
+            visible.clear();
+            for checkout in &repo.checkouts {
+                if self.navigation.archived.contains(&checkout.id) {
+                    continue;
+                }
+                let n = self.open_count(checkout);
+                count += n;
+                if !open || n > 0 {
+                    visible.push(checkout);
+                }
+            }
+            if open && visible.is_empty() {
+                continue;
+            }
+            if repo.kind == RepoKind::Git && !compact {
                 rows.push(self.repo_heading_row(
                     window,
                     cx,
@@ -1054,10 +1128,7 @@ impl TerminalWindow {
                     continue;
                 }
             }
-            for checkout in &repo.checkouts {
-                if self.navigation.archived.contains(&checkout.id) {
-                    continue;
-                }
+            for (position, &checkout) in visible.iter().enumerate() {
                 let id = checkout.id.clone();
                 let title = checkout_title(repo, checkout);
                 let folded = self.workdir_folded(repo, checkout);
@@ -1071,14 +1142,31 @@ impl TerminalWindow {
                         state,
                     )
                 } else {
-                    self.workdir_row(
+                    let heading = self.workdir_row(
                         window,
                         cx,
                         repo,
                         (checkout, &title, None),
                         drag_rows.clone(),
                         state,
-                    )
+                    );
+                    if compact && state.dragging_workdir {
+                        div()
+                            .relative()
+                            .child(heading)
+                            .child(sidebar_drag_geometry(
+                                SidebarDropRegion::Workdir { index: repo_index },
+                                drag_rows.clone(),
+                            ))
+                            .when(position == 0 && insertion == Some(repo_index), |row| {
+                                row.child(
+                                    div().absolute().top_0().w_full().h(px(2.)).bg(roles.accent),
+                                )
+                            })
+                            .into_any_element()
+                    } else {
+                        heading
+                    }
                 };
                 let marker = drag.and_then(|drag| {
                     drag.terminal_marker(&self.navigation, checkout, drag.target.as_ref()?)
@@ -1115,6 +1203,9 @@ impl TerminalWindow {
                 } else {
                     self.items_in(&id)
                 };
+                if open {
+                    items.retain(|item| item.kind == OpenKind::Document);
+                }
                 let mut views = self.navigation.views_in(&id).peekable();
                 let mut sessions = checkout.sessions.iter().enumerate();
                 for slot in 0..=self.navigation.slot_count(&id) {
@@ -1177,13 +1268,7 @@ impl TerminalWindow {
                     {
                         checkout_children.push(self.item_row(window, cx, item, &title));
                     }
-                    rows.push(Self::workdir_group(
-                        cx,
-                        &checkout.id,
-                        row,
-                        checkout_children,
-                        None,
-                    ));
+                    rows.push(self.workdir_group(cx, &checkout.id, row, checkout_children, None));
                     continue;
                 }
 
@@ -1196,8 +1281,8 @@ impl TerminalWindow {
                 }
 
                 let new_terminal =
-                    Self::new_terminal_row(cx, checkout, &title, drag_rows.clone(), state);
-                rows.push(Self::workdir_group(
+                    self.new_terminal_row(cx, checkout, &title, drag_rows.clone(), state);
+                rows.push(self.workdir_group(
                     cx,
                     &checkout.id,
                     row,
@@ -1225,12 +1310,27 @@ impl TerminalWindow {
                     .px_2()
                     .text_sm()
                     .text_color(roles.text_muted)
-                    .child("No open folders")
+                    .flex_col()
+                    .child(if open {
+                        "No open items"
+                    } else {
+                        "No open folders"
+                    })
+                    .when(open, |empty| {
+                        empty.child(
+                            Button::new("show-workspaces")
+                                .small()
+                                .label("Show workspaces")
+                                .on_click(cx.listener(|app, _, window, cx| {
+                                    app.set_open_items(false, window, cx)
+                                })),
+                        )
+                    })
                     .into_any_element(),
             );
         }
         let ghost = self.sidebar_drag_ghost();
-        self.sidebar_panel(cx, rows, drag_dispatcher, ghost, state.dragging)
+        self.sidebar_panel(cx, rows, drag_dispatcher, ghost, state.dragging, count)
     }
 
     fn sidebar_drag_dispatcher_element(
@@ -1735,9 +1835,12 @@ impl TerminalWindow {
         } = state;
         let (checkout, title, heading_content) = checkout;
         let plain = repo.kind == RepoKind::Plain;
+        let compact = !plain && self.compact_sidebar();
+        let context = compact.then(|| format!("{} / {title}", repo.name));
+        let tooltip_title = context.as_deref().unwrap_or(title);
         let folded = self.workdir_folded(repo, checkout);
         let kind = if plain { "directory" } else { "worktree" };
-        let indent = INSET + if plain { 0. } else { BRANCH_STEP };
+        let indent = INSET + if plain || compact { 0. } else { BRANCH_STEP };
 
         let id = checkout.id.clone();
         let fold_id = id.clone();
@@ -1905,7 +2008,7 @@ impl TerminalWindow {
                     .top(px(0.))
                     .bottom(px(0.))
                     .right(px(INSET))
-                    .when(plain, |button| {
+                    .when(plain || compact, |button| {
                         let repo_id = repo.id.clone();
                         button.on_mouse_down(MouseButton::Left, cx.listener(move |app, event: &MouseDownEvent, _, cx| {
                             app.begin_workdir_drag(&repo_id, event.position, cx);
@@ -1921,8 +2024,8 @@ impl TerminalWindow {
                         format!("Select {kind} {title}")
                     })
                     .resting_tooltip(match &summary {
-                        Some(label) => format!("{title} — {} · Pi: {label}", checkout.path),
-                        None => format!("{title} — {}", checkout.path),
+                        Some(label) => format!("{tooltip_title} — {} · Pi: {label}", checkout.path),
+                        None => format!("{tooltip_title} — {}", checkout.path),
                     })
                     .disabled(checkout.is_missing)
                     .when(dragging && !checkout.is_missing, |button| button.cursor(gpui_kit::CursorStyle::ClosedHand))
@@ -1982,7 +2085,11 @@ impl TerminalWindow {
                     .when(checkout.is_missing, |label| {
                         label.text_color(roles.text_disabled)
                     })
-                    .child(name).into_any_element()
+                    .when(compact, |label| label.flex().items_center().gap_1()
+                        .child(div().max_w(gpui_kit::relative(0.45)).truncate().child(repo.name.clone()))
+                        .child(div().flex_none().text_color(roles.text_muted).child("/"))
+                        .child(div().flex_1().min_w_0().truncate().text_color(roles.text_muted).child(name.clone())))
+                    .when(!compact, |label| label.child(name)).into_any_element()
             }))
             .when_some(badge, |row, (compact, label, _)| {
                 let reserve_close = has_close && line_slot.is_none();
@@ -2107,10 +2214,16 @@ impl TerminalWindow {
                 drag_rows.clone(),
             ));
         }
-        row.into_any_element()
+        if compact {
+            row.context_menu(Self::repo_menu(repo.id.clone(), cx.weak_entity()))
+                .into_any_element()
+        } else {
+            row.into_any_element()
+        }
     }
 
     fn workdir_group(
+        &self,
         cx: &App,
         checkout_id: &str,
         checkout_row: AnyElement,
@@ -2120,7 +2233,12 @@ impl TerminalWindow {
         let roles = Roles::of(cx);
         let group = SharedString::from(format!("checkout-children-{checkout_id}"));
         let guide = div()
-            .ml(px(GUIDE_LEFT))
+            .ml(px(GUIDE_LEFT
+                - if self.compact_sidebar() {
+                    BRANCH_STEP
+                } else {
+                    0.
+                }))
             .border_l_1()
             .border_color(roles.text_muted.opacity(0.15))
             .group_hover(group.clone(), |style| {
@@ -2534,7 +2652,9 @@ impl TerminalWindow {
             description
         };
         let selected = self.shows_view(pin)
-            && (pin.kind != ViewKind::Diff || self.diff_pane.note_target.is_none());
+            && (self.frame.appearance.open_items
+                || pin.kind != ViewKind::Diff
+                || self.diff_pane.note_target.is_none());
         let row_group =
             SharedString::from(format!("view-row-{}-{word}-{view_key}", pin.checkout_id));
         let (row_focus, row_focused) = sidebar_row_focus(window, cx, &row_group);
@@ -2805,6 +2925,7 @@ impl TerminalWindow {
     }
 
     fn new_terminal_row(
+        &self,
         cx: &mut Context<Self>,
         checkout: &Checkout,
         title: &str,
@@ -2852,7 +2973,12 @@ impl TerminalWindow {
                             .test_support()
                             .flex()
                             .w_full()
-                            .pl(px(CHILD_ICON))
+                            .pl(px(CHILD_ICON
+                                - if self.compact_sidebar() {
+                                    BRANCH_STEP
+                                } else {
+                                    0.
+                                }))
                             .items_center()
                             .gap(px(ROW_GAP))
                             .child(Icon::new(IconName::Plus).size(px(ICON)))
@@ -2907,8 +3033,27 @@ impl TerminalWindow {
         drag_dispatcher: Option<AnyElement>,
         ghost: Option<((f32, f32), String, bool)>,
         dragging: bool,
+        count: usize,
     ) -> AnyElement {
         let roles = Roles::of(cx);
+        let open = self.frame.appearance.open_items;
+        let tabs = crate::inspector::panel_tabs(roles)
+            .child(crate::inspector::inspector_tab(
+                "sidebar-workspaces",
+                "Workspaces",
+                None,
+                !open,
+                roles,
+                cx.listener(|app, _, window, cx| app.set_open_items(false, window, cx)),
+            ))
+            .child(crate::inspector::inspector_tab(
+                "sidebar-open",
+                "Open",
+                Some(count),
+                open,
+                roles,
+                cx.listener(|app, _, window, cx| app.set_open_items(true, window, cx)),
+            ));
         div()
             .id("navigation-panel")
             .test_support()
@@ -2940,11 +3085,8 @@ impl TerminalWindow {
                     .pr(px(6.))
                     .text_size(px(ROW_TEXT_PX))
                     .text_color(roles.text)
-                    .child(
-                        div()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child("Workspaces"),
-                    )
+                    .gap_1()
+                    .child(tabs)
                     .child(
                         Button::new("add-workspace")
                             .text()

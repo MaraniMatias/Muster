@@ -27,6 +27,7 @@ impl TerminalWindow {
         cx: &mut gpui_kit::Context<Self>,
     ) {
         if self.frame.appearance != appearance {
+            self.switch_sidebar_view(appearance.open_items);
             self.frame.appearance = appearance;
             self.frame.system_material.apply(self, window, cx);
         }

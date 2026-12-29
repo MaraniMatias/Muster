@@ -751,6 +751,8 @@ pub(crate) struct Dialogs {
     pub(crate) settings: Option<crate::settings::SettingsDraft>,
     /// Why the panel has nowhere to write, when that is what stopped it opening.
     pub(crate) settings_error: Option<String>,
+    pub(crate) sidebar_save: Option<u64>,
+    pub(crate) pending_settings: Option<std::path::PathBuf>,
     pub(crate) command_palette: Option<crate::command_palette::OpenPalette>,
 }
 
@@ -759,6 +761,9 @@ pub(crate) struct WindowFrame {
     workspace_focus: gpui_kit::FocusHandle,
     pub(crate) files_panel_focus: gpui_kit::FocusHandle,
     pub(crate) scroll: ScrollHandle,
+    pub(crate) inactive_scroll: ScrollHandle,
+    pub(crate) inactive_repos: HashSet<String>,
+    pub(crate) inactive_checkouts: HashSet<String>,
     /// The window's tooltips: what a trigger waited for, and what it wears.
     pub(crate) tooltips: Entity<Tooltips>,
     /// Where the file tree is scrolled to.
@@ -1279,6 +1284,8 @@ impl TerminalWindow {
                 open_directory: None,
                 settings: None,
                 settings_error: None,
+                sidebar_save: None,
+                pending_settings: None,
                 command_palette: None,
             },
             terminals_state: TerminalsState {
@@ -1377,6 +1384,9 @@ impl TerminalWindow {
                 workspace_focus: cx.focus_handle(),
                 files_panel_focus: cx.focus_handle(),
                 scroll: ScrollHandle::new(),
+                inactive_scroll: ScrollHandle::new(),
+                inactive_repos: HashSet::new(),
+                inactive_checkouts: HashSet::new(),
                 tooltips: cx.new(Tooltips::new),
                 files_scroll: ScrollHandle::new(),
                 changes_scroll: ScrollHandle::new(),

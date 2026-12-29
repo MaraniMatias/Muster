@@ -149,7 +149,7 @@ alone; a successful retry updates it. If a picker is canceled as it opens,
 its deferred focus request must not take focus from the restored view
 or a newer picker.
 
-The **+** in the scrollable Workspaces header opens the directory chooser.
+The **+** in the fixed Workspaces header opens the directory chooser.
 Its tooltip shows the keyboard shortcut. There is no duplicate footer button.
 
 Commands → Switch session… includes folded worktrees. Each search word
@@ -318,7 +318,17 @@ The rules it depends on, each pinned by a test:
 
 ## Compact sidebar
 
-The Workspaces heading and its **+** button stay fixed while the tree scrolls.
+The **Workspaces / Open** selector and **+** button stay fixed while the tree
+scrolls. Workspaces is the default. Open keeps only directories and worktrees
+with terminals (including launches), files, previews, drafts or diffs. Its
+count includes folded items, counts an edited preview once and excludes
+saved note links and Git status. Each view retains its own folds and scroll
+position while the window is open. Switching does not change the active pane.
+
+Settings → Appearance → Open items layout defaults to Tree. Compact combines
+the repository and worktree on one line, with repository actions on right-click.
+Both layouts retain New terminal below each available expanded group.
+The selected view and layout are saved in settings.
 An 8 px gap separates workdirs, expanded or folded, without a divider.
 Repository headings stay 30 px tall even when the tree scrolls, worktree and session rows 26 px.
 Long branch names keep their prefix and truncate only at the end. Hover

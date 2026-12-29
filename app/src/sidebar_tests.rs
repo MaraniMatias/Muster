@@ -1079,6 +1079,16 @@ async fn clicking_a_review_item_switches_to_its_worktree(cx: &mut TestAppContext
             window.find("select-item-notes.txt (note)").selected(),
             Some(true)
         );
+        fixture.view.update(cx, |app, cx| {
+            app.switch_sidebar_view(true);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("select-item-notes.txt (note)").is_none());
+        assert_eq!(
+            window.find("select-view-diff:notes.txt").selected(),
+            Some(true)
+        );
     })
     .unwrap();
     close(&fixture, cx);
@@ -3977,6 +3987,51 @@ fn escape_cancels_a_sidebar_drag_without_reordering_or_selecting_the_drop_row(
 }
 
 /// A workdir is picked up and put down in another place in the panel.
+#[gpui_kit::test]
+fn compact_drag_accepts_the_second_worktree_as_a_repo_target(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    let (second, _) = add_worktree(&fixture, cx);
+    let directory = tempfile::tempdir().unwrap();
+    let repo = Repo::plain(directory.path(), "extra").unwrap();
+    let extra = repo.id.clone();
+    let checkout_id = repo.checkouts[0].id.clone();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            app.switch_sidebar_view(true);
+            app.frame.appearance.compact_open_items = true;
+            app.navigation.merge(
+                navigation::OpenedDirectory {
+                    repo,
+                    checkout_id: checkout_id.clone(),
+                },
+                false,
+            );
+            for id in [&fixture.checkout, &second, &checkout_id] {
+                app.navigation.pin_view(ViewPin {
+                    checkout_id: id.clone(),
+                    kind: ViewKind::Preview,
+                    path: Some("file.txt".into()),
+                });
+            }
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let from = window.find(format!("fold-repo-{extra}")).bounds().center();
+        let target = window.find(format!("select-checkout-{second}")).bounds();
+        drag_pointer(
+            window,
+            from,
+            gpui_kit::point(target.center().x, target.top() + px(3.)),
+            cx,
+        );
+    })
+    .unwrap();
+    fixture
+        .view
+        .read_with(cx, |app, _| assert_eq!(app.navigation.repos[0].id, extra));
+    close(&fixture, cx);
+}
+
 #[gpui_kit::test]
 fn a_workdir_row_is_dragged_to_another_place_in_the_panel(cx: &mut TestAppContext) {
     let fixture = open(cx);
@@ -7397,6 +7452,59 @@ fn workdir_spacing_is_the_same_after_expanded_and_folded_repositories(cx: &mut T
         window.render_frame(cx);
         let folded = window.find(format!("heading-{}", fixture.repo_id)).bounds();
         assert_eq!(window.find(next).bounds().top() - folded.bottom(), px(8.));
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+fn open_sidebar_filters_empty_worktrees_without_losing_folds(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    let id = fixture.checkout.clone();
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            app.navigation.folded_checkouts.insert(id.clone());
+            app.switch_sidebar_view(true);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("show-workspaces").is_some());
+        fixture.view.update(cx, |app, cx| {
+            for (kind, path) in [(ViewKind::Diff, None), (ViewKind::Preview, Some("code.rs"))] {
+                app.navigation.pin_view(ViewPin {
+                    checkout_id: id.clone(),
+                    kind,
+                    path: path.map(String::from),
+                });
+            }
+            cx.notify();
+        });
+        for compact in [false, true] {
+            fixture.view.update(cx, |app, cx| {
+                app.frame.appearance.compact_open_items = compact;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("show-workspaces").is_none());
+            assert!(window.try_find("select-view-changes").is_some());
+            assert!(window.try_find("select-view-code.rs").is_some());
+            assert!(window.try_find(format!("new-terminal-{id}")).is_some());
+            assert_eq!(
+                window
+                    .try_find(format!("heading-{}", fixture.repo_id))
+                    .is_some(),
+                !compact
+            );
+        }
+        fixture.view.update(cx, |app, cx| {
+            app.navigation.folded_checkouts.insert(id.clone());
+            assert_eq!(app.open_count(app.navigation.checkout(&id).unwrap()), 2);
+            app.switch_sidebar_view(false);
+            assert!(app.navigation.folded_checkouts.remove(&id));
+            app.switch_sidebar_view(true);
+            assert!(app.navigation.folded_checkouts.contains(&id));
+            cx.notify();
+        });
     })
     .unwrap();
     close(&fixture, cx);

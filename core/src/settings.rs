@@ -146,6 +146,8 @@ pub enum PanelAppearance {
 #[serde(default, rename_all = "camelCase")]
 pub struct AppearanceSettings {
     pub mode: PanelAppearance,
+    pub open_items: bool,
+    pub compact_open_items: bool,
     #[serde(deserialize_with = "deserialize_opacity")]
     pub terminal_opacity: u8,
     #[serde(deserialize_with = "deserialize_opacity")]
@@ -170,10 +172,10 @@ impl AppearanceSettings {
     fn clamped(self) -> Self {
         let opacity = |value: u8| value.clamp(Self::MIN_OPACITY, Self::MAX_OPACITY);
         Self {
-            mode: self.mode,
             terminal_opacity: opacity(self.terminal_opacity),
             editor_opacity: opacity(self.editor_opacity),
             diff_opacity: opacity(self.diff_opacity),
+            ..self
         }
     }
 }
@@ -182,6 +184,8 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             mode: PanelAppearance::Automatic,
+            open_items: false,
+            compact_open_items: false,
             terminal_opacity: 90,
             editor_opacity: 90,
             diff_opacity: 90,
@@ -416,6 +420,34 @@ pub fn save_if_unchanged(
     settings: &AppSettings,
     baseline: &SettingsBaseline,
 ) -> Result<(), String> {
+    publish_settings(path, &settings.clamped(), baseline)
+}
+
+/// A sidebar switch edits only the view, including in files with unknown preferences.
+pub fn save_open_items(path: &Path, open: bool) -> Result<(), String> {
+    let (settings, baseline) = load_for_edit(path)?;
+    if settings.appearance.open_items == open {
+        return Ok(());
+    }
+    let mut document = match baseline.0.as_deref() {
+        Some(bytes) if !bytes.iter().all(u8::is_ascii_whitespace) => {
+            serde_json::from_slice::<serde_json::Value>(bytes)
+                .map_err(|error| format!("invalid settings {}: {error}", path.display()))?
+        }
+        _ => serde_json::json!({}),
+    };
+    if !document.is_object() || document.get("appearance").is_some_and(|v| !v.is_object()) {
+        return Err(format!("invalid settings object in {}", path.display()));
+    }
+    document["appearance"]["openItems"] = open.into();
+    publish_settings(path, &document, &baseline)
+}
+
+fn publish_settings(
+    path: &Path,
+    document: &impl Serialize,
+    baseline: &SettingsBaseline,
+) -> Result<(), String> {
     let check = || {
         if read_bytes(path)?.as_deref() != baseline.0.as_deref() {
             return Err(format!(
@@ -426,7 +458,7 @@ pub fn save_if_unchanged(
         Ok(())
     };
     check()?;
-    let bytes = serde_json::to_vec_pretty(&settings.clamped())
+    let bytes = serde_json::to_vec_pretty(document)
         .map_err(|error| format!("could not encode settings: {error}"))?;
     if bytes.len() as u64 > STATE_CAP {
         return Err("settings exceed the 64 KiB limit".into());
@@ -515,6 +547,28 @@ mod tests {
     }
 
     #[test]
+    fn switching_views_preserves_layout_and_other_preferences() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(SETTINGS_FILE);
+        save_open_items(&path, true).unwrap();
+        assert!(load(&path).unwrap().appearance.open_items);
+        let source = r#"{"appearance":{"compactOpenItems":true,"future":1},"ui":{"fontSize":18}}"#;
+        fs::write(&path, source).unwrap();
+        let saved = load(&path).unwrap();
+        assert!(!saved.appearance.open_items);
+        assert!(saved.appearance.compact_open_items);
+        save_open_items(&path, true).unwrap();
+        save_open_items(&path, false).unwrap();
+        assert_eq!(load(&path).unwrap(), saved);
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(json["appearance"]["future"], 1);
+
+        fs::write(&path, "{").unwrap();
+        assert!(save_open_items(&path, true).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "{");
+    }
+
+    #[test]
     fn what_is_saved_is_what_is_read_back() {
         let home = tempfile::tempdir().unwrap();
         let path = path_in(&home);
@@ -525,6 +579,8 @@ mod tests {
             },
             appearance: AppearanceSettings {
                 mode: PanelAppearance::Glass,
+                open_items: true,
+                compact_open_items: true,
                 terminal_opacity: 85,
                 editor_opacity: 93,
                 diff_opacity: 100,
@@ -577,6 +633,8 @@ mod tests {
             settings.appearance,
             AppearanceSettings {
                 mode: PanelAppearance::Automatic,
+                open_items: false,
+                compact_open_items: false,
                 terminal_opacity: 90,
                 editor_opacity: 90,
                 diff_opacity: 90,
@@ -609,6 +667,7 @@ mod tests {
                 terminal_opacity: 85,
                 editor_opacity: 90,
                 diff_opacity: 100,
+                ..Default::default()
             }
         );
 
@@ -617,6 +676,7 @@ mod tests {
             terminal_opacity: 255,
             editor_opacity: 84,
             diff_opacity: 97,
+            ..Default::default()
         };
         save(&path, &settings).unwrap();
         // Check the bytes, not another load that would hide a missing clamp on save.
@@ -624,6 +684,7 @@ mod tests {
         assert_eq!(
             json["appearance"],
             serde_json::json!({
+                "openItems": false, "compactOpenItems": false,
                 "mode": "graphite", "terminalOpacity": 100, "editorOpacity": 85, "diffOpacity": 97
             })
         );
