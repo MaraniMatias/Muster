@@ -96,7 +96,7 @@ fn row_chrome(
     // Every row is a fixed height, and a flex column will otherwise shrink them to
     // fit: the tree then scrolls by less than it claims and the last rows are
     // unreachable. The height has to be the row's own.
-    let row = row.flex_none().rounded(px(CONTROL_RADIUS));
+    let row = row.flex_none();
     row.hover(|style| style.bg(roles.row_hover(selected)).text_color(roles.text))
         .when(selected, |row| {
             row.bg(roles.row_rest(true)).text_color(roles.text)

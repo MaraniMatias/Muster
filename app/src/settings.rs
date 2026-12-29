@@ -34,7 +34,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    button::{Button, ButtonCustomVariant, ButtonVariants},
+    button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants},
     checkbox::Checkbox,
     dialog::{Dialog, DialogFooter},
     input::{Input, InputState},
@@ -633,6 +633,7 @@ fn settings_section_row(
     let (title, id, icon) = SECTIONS[section];
     Button::new(id)
         .custom(colors)
+        .rounded(ButtonRounded::None)
         .small()
         .h(px(compact::ROW_HEIGHT))
         .gap_2()

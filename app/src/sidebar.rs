@@ -1818,7 +1818,6 @@ impl TerminalWindow {
             .flex()
             .items_center()
             .relative()
-            .rounded(px(CONTROL_RADIUS))
             .h(px(ROW_HEIGHT))
             .gap(px(ROW_GAP))
             .pl(px(indent))
@@ -2346,7 +2345,6 @@ impl TerminalWindow {
             .relative()
             .pl(px(SESSION_INSET))
             .pr(px(INSET + CLOSE_SLOT))
-            .rounded(px(CONTROL_RADIUS))
             .when(
                 self.interaction
                     .sidebar_drag
@@ -2531,7 +2529,6 @@ impl TerminalWindow {
             .pl(px(SESSION_INSET))
             .pr(px(INSET))
             .gap(px(ROW_GAP))
-            .rounded(px(CONTROL_RADIUS))
             // The same retained-while-hovered selection the
             // terminal rows wear, and for the same reason:
             // this row is what the pane is showing.
@@ -2651,7 +2648,6 @@ impl TerminalWindow {
             .pl(px(SESSION_INSET))
             .pr(px(INSET))
             .gap(px(ROW_GAP))
-            .rounded(px(CONTROL_RADIUS))
             // The same retained-while-hovered selection the
             // terminal rows wear, and for the same reason: this
             // row is what the pane is showing, so the pointer
