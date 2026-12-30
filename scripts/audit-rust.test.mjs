@@ -547,13 +547,13 @@ test("the former block-buffer exception no longer bypasses the audit", () => {
   assert.equal(acceptedAdvisory({ ...advisory, identifiers: ["GHSA-0000-0000-0000"] }), null);
 });
 
-test("only the verified zbus backport covers the D-Bus advisory", async () => {
+test("the retired zbus backport is rejected and registry advisories block", async () => {
   const pkg = {
     id: "path+file:///fixture#zbus@5.19.0", name: "zbus", version: "5.19.0",
     source: null, manifest_path: join(PATCHED_ZBUS_DIR, "Cargo.toml"),
   };
   const parse = (entry) => parseCargoMetadata({ workspace_members: [APP_ID], packages: [entry] })[0];
-  const patched = parse(pkg);
+  assert.throws(() => parse(pkg), /unsupported external path/);
   const registry = parse({ ...pkg, source: CRATES_IO_SOURCE });
   assert.throws(() => parse({ ...pkg, manifest_path: "/other/Cargo.toml" }), /unsupported external path/);
   const check = (packages, id = "RUSTSEC-2026-0724", aliases = ["GHSA-pw6x-mf6v-82h4"]) =>
@@ -562,15 +562,13 @@ test("only the verified zbus backport covers the D-Bus advisory", async () => {
         ? queryResult(packages.map(() => id))
         : jsonResponse(vuln(id, aliases)),
     });
-  const findings = await check([patched]);
+  const findings = await check([registry]);
   assert.equal(findings.length, 1);
-  assert.match(acceptedAdvisory(findings[0]).reason, /verified backport/);
-  assert.equal(blockingAdvisories(findings).length, 0);
-  for (const copies of [[registry], [patched, registry], [{ ...patched }]]) {
-    assert.equal(blockingAdvisories(await check(copies)).length, 1);
-  }
-  assert.equal(blockingAdvisories(await check([patched], "RUSTSEC-2026-9999", [])).length, 1);
-  assert.equal(blockingAdvisories(await check([patched], "RUSTSEC-2026-0724", ["OTHER"])).length, 1);
+  assert.equal(acceptedAdvisory(findings[0]), null);
+  assert.equal(blockingAdvisories(findings).length, 1);
+  assert.equal(blockingAdvisories(await check([registry], "RUSTSEC-2026-0740", ["GHSA-v9rf-3vmw-55xv"])).length, 1);
+  assert.equal(blockingAdvisories(await check([registry], "RUSTSEC-2026-9999", [])).length, 1);
+  assert.equal(blockingAdvisories(await check([registry], "RUSTSEC-2026-0724", ["OTHER"])).length, 1);
 });
 
 test("changing the zbus parser invalidates its pin", (t) => {

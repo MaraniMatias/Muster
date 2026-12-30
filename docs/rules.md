@@ -164,13 +164,8 @@ packages it covers, and the reason it cannot be reached in this tree. An
 accepted advisory is reported on every run, with its reason, and it does not
 block the release: it is never silently dropped, and an entry that no longer
 applies to the locked tree says so, so the list cannot outlive the advisory it
-names. The static exception list is empty. Separately, `scripts/patched-zbus.mjs`
-recognizes RUSTSEC-2026-0724 only for the verified zbus 5.19.0 backport, never
-for a registry copy. Its digest excludes only the crate's real top-level
-`target/` build directory. A symlink there is rejected. Nested source directories
-named `target` remain covered. Run the tests in
-[`vendor/zbus-5.19.0/PATCHES.md`](../vendor/zbus-5.19.0/PATCHES.md) with the
-specified external target directory.
+names. The static exception list is empty. Both zbus branches use fixed
+registry releases. The audit rejects the retired 5.19.0 path patch.
 
 ## The vendored parser
 

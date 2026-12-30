@@ -35,9 +35,6 @@ tree-sitter-vue-updated = { path = "vendor/tree-sitter-vue-updated-0.1.0" }
 # copy carries the local diff patches recorded in its PATCHES.md, and
 # scripts/patched-gpui-component.mjs hash-pins the whole tree.
 gpui-component = { path = "vendor/gpui-component-0.13.0" }
-# Linux portal and accessibility dependencies still require zbus 5.
-# Backport RUSTSEC-2026-0724; zbus 6 uses the fixed registry release.
-zbus = { path = "vendor/zbus-5.19.0" }
 
 # The VT parser and the GPUI text stack are hot enough that an unoptimized debug
 # build is not worth waiting for, and every third-party crate is worse.

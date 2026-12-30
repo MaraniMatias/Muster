@@ -4,6 +4,8 @@
 
 In **Settings → Interface → Appearance**, select **Automatic**, **Glass** or **Graphite** directly on the preview cards with the mouse or keyboard. The duplicate mode picker is gone.
 
+Updated `zbus` and `zvariant` to fix D-Bus denial-of-service vulnerabilities (RUSTSEC-2026-0740 and RUSTSEC-2026-0741).
+
 ## 1.14.0
 
 Switch from **Workspaces** to **Open** to see only worktrees and folders with open terminals, files or diffs. The count includes items in folded groups. Each view keeps its own scroll position and folds while the window is open.

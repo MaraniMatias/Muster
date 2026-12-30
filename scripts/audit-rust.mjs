@@ -7,7 +7,6 @@ import { auditedPatchedGherkin } from "./patched-gherkin.mjs";
 import { auditedPatchedGitignore } from "./patched-gitignore.mjs";
 import { auditedPatchedGpuiComponent } from "./patched-gpui-component.mjs";
 import { auditedPatchedVue } from "./patched-vue.mjs";
-import { auditedPatchedZbus, coveredByZbusBackport } from "./patched-zbus.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // Every manifest whose locked dependency graph is audited: the shared core and
@@ -59,7 +58,7 @@ export function parseCargoMetadata(json) {
     } else if (pkg.source !== null) {
       throw new Error(`unsupported external dependency source for ${label}`);
     } else {
-      const audited = auditedPatchedAlacritty(pkg) ?? auditedPatchedCsv(pkg) ?? auditedPatchedGherkin(pkg) ?? auditedPatchedGitignore(pkg) ?? auditedPatchedGpuiComponent(pkg) ?? auditedPatchedVue(pkg) ?? auditedPatchedZbus(pkg);
+      const audited = auditedPatchedAlacritty(pkg) ?? auditedPatchedCsv(pkg) ?? auditedPatchedGherkin(pkg) ?? auditedPatchedGitignore(pkg) ?? auditedPatchedGpuiComponent(pkg) ?? auditedPatchedVue(pkg);
       if (audited) {
         const key = `patched\0${pkg.name}@${pkg.version}`;
         packages.set(key, audited);
@@ -139,16 +138,12 @@ export function isBlocking(advisory) {
 // longer applies to the locked tree says so, so the list cannot outlive the
 // advisory it names.
 export const ACCEPTED_ADVISORIES = [];
-const verifiedBackports = new WeakSet();
 
 // The accepted entry that covers an advisory, if there is one. It matches the
 // advisory by any of its identifiers and covers exactly the packages the
 // entry names.
 export function acceptedAdvisory(advisory) {
   if (!advisory || !Array.isArray(advisory.identifiers) || !Array.isArray(advisory.packages)) return null;
-  if (verifiedBackports.has(advisory)) {
-    return { id: "RUSTSEC-2026-0724", reason: "zbus@5.19.0: verified backport for unknown D-Bus fields and flag bits" };
-  }
   const identifiers = new Set(advisory.identifiers.map((id) => String(id).toUpperCase()));
   return (
     ACCEPTED_ADVISORIES.find(
@@ -298,11 +293,7 @@ export async function auditPackages(packages, { fetchImpl = globalThis.fetch, ti
       }
     }),
   );
-  const advisories = mergeAdvisories(records);
-  for (const advisory of advisories) {
-    if (coveredByZbusBackport(advisory, packages)) verifiedBackports.add(advisory);
-  }
-  return advisories;
+  return mergeAdvisories(records);
 }
 
 async function requestJson(url, init, fetchImpl, timeoutMs) {
