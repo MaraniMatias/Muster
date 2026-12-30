@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.14.2
+
+Updated `zbus` and `zvariant` to fix D-Bus denial-of-service vulnerabilities (RUSTSEC-2026-0740 and RUSTSEC-2026-0741). Improved diff and terminal responsiveness by avoiding redundant work when refreshing and rendering content. Sidebar and inspector headers now share consistent layout and action styling.
+
 ## 1.14.1
 
 In **Settings → Interface → Appearance**, select **Automatic**, **Glass** or **Graphite** directly on the preview cards with the mouse or keyboard. The duplicate mode picker is gone.
