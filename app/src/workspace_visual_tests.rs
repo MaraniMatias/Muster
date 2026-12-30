@@ -1612,6 +1612,20 @@ fn capture_workspace_surfaces() {
                                 > px(100.)
                         );
                     }
+                    if state == "stacked" {
+                        let heading = window.find("workspaces-heading").bounds();
+                        let inspector = window.find("inspector-panel").bounds();
+                        let top = heading.bottom().as_f32() as u32 - 1;
+                        let bottom = (inspector.top() + heading.size.height).as_f32() as u32 - 1;
+                        for x in [12, heading.right().as_f32() as u32 - 12] {
+                            assert_ne!(pixel(x, top), pixel(x, top - 1), "missing sidebar border");
+                            assert_eq!(
+                                pixel(x, top),
+                                pixel(x, bottom),
+                                "{width} {name}: panel borders"
+                            );
+                        }
+                    }
                     if state == "stacked" && width == 900 {
                         let file = window.find("change-control-src/navigation.rs").bounds();
                         let toggle = window.find("changes-review-toggle").bounds();

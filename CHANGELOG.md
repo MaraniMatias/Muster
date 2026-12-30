@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.14.4
+
+In **Workspaces** and both **Open** layouts, click the branch to fold or expand a worktree. Click its Git summary to open the diff. The file count stays clickable when shorter line totals appear on hover.
+
 ## 1.14.3
 
 In the compact **Open** view, click a worktree’s chevron, icon, name or branch to expand or collapse it. Press the Git stats on the right to open the diff without toggling the tree. When line totals are unavailable, an icon marks the same action.

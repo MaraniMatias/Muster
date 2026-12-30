@@ -1723,37 +1723,18 @@ impl TerminalWindow {
     }
 
     fn checkout_line_counts(
-        &self,
         (id, (added, removed)): (&str, (u64, u64)),
         files: Option<String>,
         row_group: &SharedString,
         row_focused: bool,
-        has_close: bool,
-        cx: &mut Context<Self>,
+        roles: Roles,
     ) -> impl IntoElement {
-        let roles = Roles::of(cx);
         div()
             .id(SharedString::from(format!("diff-{id}")))
-            .when(!self.compact_sidebar(), |slot| {
-                slot.on_mouse_down(
-                    gpui_kit::MouseButton::Left,
-                    cx.listener({
-                        let id = id.to_owned();
-                        move |app, _, window, cx| {
-                            cx.stop_propagation();
-                            app.select_checkout_row(&id, window, cx);
-                        }
-                    }),
-                )
-            })
             .flex_none()
             .flex()
             .items_center()
             .text_size(px(11.))
-            .when(has_close && row_focused, |slot| slot.mr(px(28.)))
-            .when(has_close, |slot| {
-                slot.group_hover(row_group.clone(), |style| style.mr(px(28.)))
-            })
             // Keep addition/deletion signs visible alongside a known file
             // count: the two reads complete independently. Hover or focus
             // replaces the whole summary with exact line totals.
@@ -1890,7 +1871,7 @@ impl TerminalWindow {
         let rest_width = files.as_ref().map_or(0., |s| {
             sidebar_text_width(window, s, STATE_TEXT).as_f32() + 22.
         });
-        let split = compact && !checkout.is_missing;
+        let split = !plain && !checkout.is_missing;
         let close_width = if has_close { 28. } else { 0. };
         let room = available
             - if split {
@@ -2011,7 +1992,7 @@ impl TerminalWindow {
                 let click_id = id.clone();
                 move |app, event, window, cx| {
                     cx.stop_propagation();
-                    // Compact pointer selection already ran on press.
+                    // Git summary selection already ran on press.
                     if split && matches!(event, gpui_kit::ClickEvent::Mouse(_)) {
                         return;
                     }
@@ -2040,18 +2021,18 @@ impl TerminalWindow {
             // plain one and stays legible as the open row.
             .hover(|style| style.bg(roles.row_hover(selected)))
             .when(selected, |row| row.bg(roles.row_rest(true)))
-            .when(split, |row| {
+            .when(split, |row| row.resting_tooltip(tooltip))
+            .when(compact && split, |row| {
                 let repo_id = repo.id.clone();
-                row.resting_tooltip(tooltip)
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |app, event: &MouseDownEvent, _, cx| {
-                        app.begin_workdir_drag(&repo_id, event.position, cx);
-                    }))
+                row.on_mouse_down(MouseButton::Left, cx.listener(move |app, event: &MouseDownEvent, _, cx| {
+                    app.begin_workdir_drag(&repo_id, event.position, cx);
+                }))
             })
             .on_click(cx.listener({
                 let id = id.clone();
                 move |app, _, window, cx| {
                     if split {
-                        if !std::mem::take(&mut app.interaction.suppress_sidebar_click) {
+                        if !compact || !std::mem::take(&mut app.interaction.suppress_sidebar_click) {
                             toggle(&mut app.navigation.folded_checkouts, &id);
                             cx.notify();
                         }
@@ -2089,7 +2070,7 @@ impl TerminalWindow {
                         let repo_id = repo.id.clone();
                         move |app, event, _, cx| {
                             cx.stop_propagation();
-                            if split && matches!(event, gpui_kit::ClickEvent::Mouse(_))
+                            if compact && split && matches!(event, gpui_kit::ClickEvent::Mouse(_))
                                 && std::mem::take(&mut app.interaction.suppress_sidebar_click)
                             {
                                 return;
@@ -2155,24 +2136,22 @@ impl TerminalWindow {
                     .when(!compact, |label| label.child(name)).into_any_element()
             }))
             .when_some(badge, |row, (compact, label, _)| {
-                let reserve_close = !split && has_close && line_slot.is_none();
                 row.child(
                     div().id(format!("folded-pi-{id}")).test_support()
                         .flex_none().flex().items_center().gap(px(3.))
                         .text_size(px(STATE_TEXT)).text_color(roles.status.warning)
                         .when(compact, |badge| badge.child(Icon::new(IconName::BadgeQuestionMark).size(px(ICON))))
-                        .when(reserve_close && row_focused, |badge| badge.mr(px(28.)))
-                        .when(reserve_close, |badge| badge.group_hover(row_group.clone(), |style| style.mr(px(28.))))
                         .child(label)
                 )
             })
             .map(|row| {
-                let counts = line_slot.filter(|_| !plain && !checkout.is_missing).map(|counts| {
-                    self.checkout_line_counts((&id, counts), files, &row_group, row_focused, has_close && !compact, cx)
-                });
                 if split {
+                    let counts = line_slot.map(|counts| {
+                        Self::checkout_line_counts((&id, counts), files, &row_group, row_focused, roles)
+                    });
+                    // Shorter totals on hover must not move the file count out of the hit area.
                     row.child(div().relative().flex_none().flex().items_center().justify_center()
-                        .h(px(ROW_HEIGHT)).min_w(px(ROW_HEIGHT)).mr(px(close_width))
+                        .h(px(ROW_HEIGHT)).min_w(px(rest_width.max(ROW_HEIGHT))).mr(px(close_width))
                         .when(counts.is_none(), |slot| {
                             let icon = if status.is_some_and(|status| status.files.is_empty()) {
                                 IconName::SquareTerminal
@@ -2184,7 +2163,7 @@ impl TerminalWindow {
                         })
                         .children(counts).child(select))
                 } else {
-                    row.child(select).children(counts)
+                    row.child(select)
                 }
             })
             .when(checkout.is_missing, |row| {

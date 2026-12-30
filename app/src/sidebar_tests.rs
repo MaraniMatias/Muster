@@ -3296,7 +3296,7 @@ fn a_plain_directory_row_still_shows_its_terminal(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_worktree_row_and_the_label_on_it_do_the_same_thing(cx: &mut TestAppContext) {
+fn the_worktree_action_uses_git_status_even_without_line_totals(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
     let label = format!("select-checkout-{}", fixture.checkout);
     // A checkout with a change set opens it rather than whatever the window was
@@ -3354,6 +3354,16 @@ fn a_worktree_row_and_the_label_on_it_do_the_same_thing(cx: &mut TestAppContext)
 
 #[gpui_kit::test]
 async fn compact_root_folds_by_name_and_opens_changes_by_counts(cx: &mut TestAppContext) {
+    check_worktree_targets(cx, true, true).await;
+}
+
+#[gpui_kit::test]
+async fn tree_rows_fold_by_name_and_open_changes_by_counts(cx: &mut TestAppContext) {
+    check_worktree_targets(cx, false, false).await;
+    check_worktree_targets(cx, true, false).await;
+}
+
+async fn check_worktree_targets(cx: &mut TestAppContext, open: bool, compact: bool) {
     // A single repository cannot be dragged, even when the press leaks to the row.
     let directory = tempfile::tempdir().unwrap();
     let extra = navigation::open_directory(directory.path()).unwrap();
@@ -3363,8 +3373,8 @@ async fn compact_root_folds_by_name_and_opens_changes_by_counts(cx: &mut TestApp
     read_status(&fixture, id, cx).await;
     cx.update_window(fixture.handle, |_, window, cx| {
         fixture.view.update(cx, |app, cx| {
-            app.switch_sidebar_view(true);
-            app.frame.appearance.compact_open_items = true;
+            app.switch_sidebar_view(open);
+            app.frame.appearance.compact_open_items = compact;
             app.navigation.pin_view(ViewPin {
                 checkout_id: id.clone(),
                 kind: ViewKind::Preview,
@@ -3380,6 +3390,7 @@ async fn compact_root_folds_by_name_and_opens_changes_by_counts(cx: &mut TestApp
             cx.notify();
         });
         window.render_frame(cx);
+        let summary = window.find(format!("change-count-{id}")).bounds().center();
         for (target, folded) in [("checkout-name", true), ("checkout-glyph", false)] {
             window.click(format!("{target}-{id}"), cx);
             window.render_frame(cx);
@@ -3390,6 +3401,12 @@ async fn compact_root_folds_by_name_and_opens_changes_by_counts(cx: &mut TestApp
         window.hover(format!("checkout-name-{id}"), cx);
         window.render_frame(cx);
         let figures = window.find(format!("diff-figures-{id}")).bounds().center();
+        let action = window.find(format!("select-checkout-{id}")).bounds();
+        assert!(
+            action.contains(&summary),
+            "hover lost the file count target"
+        );
+        assert!(action.contains(&figures));
         pointer_down(window, figures, cx);
         let app = fixture.view.read(cx);
         assert!(app.interaction.sidebar_drag.is_none());
@@ -3432,9 +3449,8 @@ async fn compact_binary_changes_have_a_visible_target_without_line_counts(cx: &m
     close(&fixture, cx);
 }
 
-/// In the grouped view the counts and worktree name both select the checkout.
 #[gpui_kit::test]
-async fn the_row_and_the_figures_on_it_make_the_same_decision(cx: &mut TestAppContext) {
+async fn pressing_live_line_totals_opens_the_worktree_diff(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
     std::fs::write(fixture.root.join("changed.txt"), "changed\n").unwrap();
     read_status(&fixture, &fixture.checkout, cx).await;

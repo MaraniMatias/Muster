@@ -352,10 +352,12 @@ the Git signs when status and line totals are available. A status error
 suppresses the count. Hover or keyboard focus replaces the summary with
 line totals. The close action keeps its own slot.
 
-In compact Open Items, clicking the chevron, icon, repository name or branch
-folds or expands the worktree without navigating. Dragging the row reorders
+In Workspaces and both Open layouts, clicking a Git worktree's chevron,
+icon or branch folds or expands it without navigating. In compact Open the
+repository name is part of the same target, and dragging the row reorders
 the repository without folding it. Pressing the Git summary on the right
-selects the worktree without dragging or toggling the tree. When there are
+selects the worktree without dragging or toggling the tree. The file count
+stays clickable when hover replaces it with shorter totals. When there are
 no line totals, an icon marks the same target. A known clean worktree shows
 a terminal icon and opens its terminal. Otherwise the Git icon opens changes
 or waits for Git to determine whether there are any.
@@ -395,7 +397,7 @@ Three rules the rows depend on, each pinned by a test in
   its review still holds.
 
 A row's label is **one line**. The room a name has is not the same all the
-time: hovering a worktree reveals the figures and close button. Compact rows
+time: hovering a worktree reveals the figures and close button. Available Git rows
 reserve the close button's space even at rest so the Git target stays aligned.
 A name that no longer fits is cut with
 an ellipsis, never wrapped onto a second line, which would spill out of the
@@ -412,8 +414,8 @@ per platform — so the two share the name's baseline and the path's caps start
 where the name's lowercase starts. `the_repository_heading_shares_one_baseline`
 in `app/src/sidebar_tests.rs` pins it.
 
-The Workspaces header scrolls with the tree, which fits inside the panel
-below the title bar. See `only_the_workspaces_header_opens_directories_in_the_sidebar`
+The Workspaces header stays fixed above the scrolling tree. It shares its
+tab row and bottom border with Files / Changes. See `only_the_workspaces_header_opens_directories_in_the_sidebar`
 in `app/src/sidebar_tests.rs`.
 
 ## The order of the workdirs
