@@ -3352,8 +3352,87 @@ fn a_worktree_row_and_the_label_on_it_do_the_same_thing(cx: &mut TestAppContext)
     close(&fixture, cx);
 }
 
-/// The count drawn on the row is a target of its own, and it is the same click
-/// as the name beside it.
+#[gpui_kit::test]
+async fn compact_root_folds_by_name_and_opens_changes_by_counts(cx: &mut TestAppContext) {
+    // A single repository cannot be dragged, even when the press leaks to the row.
+    let directory = tempfile::tempdir().unwrap();
+    let extra = navigation::open_directory(directory.path()).unwrap();
+    let fixture = open_git_with(cx, |navigation| navigation.merge(extra, false));
+    let id = &fixture.checkout;
+    std::fs::write(fixture.root.join("changed.txt"), "changed\n").unwrap();
+    read_status(&fixture, id, cx).await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            app.switch_sidebar_view(true);
+            app.frame.appearance.compact_open_items = true;
+            app.navigation.pin_view(ViewPin {
+                checkout_id: id.clone(),
+                kind: ViewKind::Preview,
+                path: Some("changed.txt".into()),
+            });
+            app.files_panel.diff_totals.insert(
+                id.clone(),
+                DiffTotals {
+                    additions: 1,
+                    deletions: 0,
+                },
+            );
+            cx.notify();
+        });
+        window.render_frame(cx);
+        for (target, folded) in [("checkout-name", true), ("checkout-glyph", false)] {
+            window.click(format!("{target}-{id}"), cx);
+            window.render_frame(cx);
+            let app = fixture.view.read(cx);
+            assert_eq!(app.navigation.folded_checkouts.contains(id), folded);
+            assert!(app.diff_pane.open_diff.is_none());
+        }
+        window.hover(format!("checkout-name-{id}"), cx);
+        window.render_frame(cx);
+        let figures = window.find(format!("diff-figures-{id}")).bounds().center();
+        pointer_down(window, figures, cx);
+        let app = fixture.view.read(cx);
+        assert!(app.interaction.sidebar_drag.is_none());
+        assert_eq!(app.diff_pane.open_diff, Some((id.clone(), None)));
+        let revision = app.navigation.revision;
+        pointer_up(window, figures, cx);
+        let app = fixture.view.read(cx);
+        assert!(!app.navigation.folded_checkouts.contains(id));
+        assert_eq!(app.navigation.revision, revision, "release selected twice");
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+async fn compact_binary_changes_have_a_visible_target_without_line_counts(cx: &mut TestAppContext) {
+    let fixture = open_git(cx);
+    let id = &fixture.checkout;
+    std::fs::write(fixture.root.join("picture.png"), PICTURE).unwrap();
+    read_status(&fixture, id, cx).await;
+    cx.update_window(fixture.handle, |_, window, cx| {
+        fixture.view.update(cx, |app, cx| {
+            app.switch_sidebar_view(true);
+            app.frame.appearance.compact_open_items = true;
+            app.navigation.pin_view(ViewPin {
+                checkout_id: id.clone(),
+                kind: ViewKind::Preview,
+                path: Some("picture.png".into()),
+            });
+            app.navigation.folded_checkouts.insert(id.clone());
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click(format!("checkout-action-icon-{id}"), cx);
+        let app = fixture.view.read(cx);
+        assert!(app.navigation.folded_checkouts.contains(id));
+        assert_eq!(app.diff_pane.open_diff, Some((id.clone(), None)));
+    })
+    .unwrap();
+    close(&fixture, cx);
+}
+
+/// In the grouped view the counts and worktree name both select the checkout.
 #[gpui_kit::test]
 async fn the_row_and_the_figures_on_it_make_the_same_decision(cx: &mut TestAppContext) {
     let fixture = open_git(cx);
@@ -4059,6 +4138,48 @@ fn compact_drag_accepts_the_second_worktree_as_a_repo_target(cx: &mut TestAppCon
     fixture
         .view
         .read_with(cx, |app, _| assert_eq!(app.navigation.repos[0].id, extra));
+    cx.update_window(fixture.handle, |_, window, cx| {
+        let fold = format!("fold-checkout-{second}");
+        let from = window.find(fold.clone()).bounds().center();
+        // Cross the drag threshold but release inside the same chevron.
+        drag_pointer(window, from, gpui_kit::point(from.x, from.y + px(6.)), cx);
+        assert!(!fixture
+            .view
+            .read(cx)
+            .navigation
+            .folded_checkouts
+            .contains(&second));
+
+        let target = window.find(format!("fold-repo-{extra}")).bounds();
+        drag_pointer(
+            window,
+            from,
+            gpui_kit::point(target.center().x, target.top() + px(3.)),
+            cx,
+        );
+        let app = fixture.view.read(cx);
+        assert_eq!(app.navigation.repos[0].id, fixture.repo_id);
+        assert!(!app.navigation.folded_checkouts.contains(&second));
+        window.click(fold, cx);
+        assert!(fixture
+            .view
+            .read(cx)
+            .navigation
+            .folded_checkouts
+            .contains(&second));
+
+        window.render_frame(cx);
+        let actions = window
+            .find(format!("worktree-actions-{second}"))
+            .bounds()
+            .center();
+        pointer_move(window, actions, None, cx);
+        pointer_down(window, actions, cx);
+        assert!(fixture.view.read(cx).interaction.sidebar_drag.is_none());
+        pointer_up(window, actions, cx);
+        assert!(fixture.view.read(cx).dialogs.worktree_removal.is_some());
+    })
+    .unwrap();
     close(&fixture, cx);
 }
 

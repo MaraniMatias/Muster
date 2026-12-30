@@ -352,6 +352,14 @@ the Git signs when status and line totals are available. A status error
 suppresses the count. Hover or keyboard focus replaces the summary with
 line totals. The close action keeps its own slot.
 
+In compact Open Items, clicking the chevron, icon, repository name or branch
+folds or expands the worktree without navigating. Dragging the row reorders
+the repository without folding it. Pressing the Git summary on the right
+selects the worktree without dragging or toggling the tree. When there are
+no line totals, an icon marks the same target. A known clean worktree shows
+a terminal icon and opens its terminal. Otherwise the Git icon opens changes
+or waits for Git to determine whether there are any.
+
 ## The unfinished work in the sidebar
 
 The first edit fixes the document in its current slot. A visible dot marks
@@ -387,8 +395,9 @@ Three rules the rows depend on, each pinned by a test in
   its review still holds.
 
 A row's label is **one line**. The room a name has is not the same all the
-time: the pointer on a worktree row gives it to the figures and to the close
-button, so a name that fitted a moment ago no longer does. It is then cut with
+time: hovering a worktree reveals the figures and close button. Compact rows
+reserve the close button's space even at rest so the Git target stays aligned.
+A name that no longer fits is cut with
 an ellipsis, never wrapped onto a second line, which would spill out of the
 row and over the one below it. The same holds for the heading's name and path,
 for the terminal rows, and for the row that says a terminal is starting: that

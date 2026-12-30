@@ -1723,8 +1723,8 @@ impl TerminalWindow {
     }
 
     fn checkout_line_counts(
-        id: &str,
-        (added, removed): (u64, u64),
+        &self,
+        (id, (added, removed)): (&str, (u64, u64)),
         files: Option<String>,
         row_group: &SharedString,
         row_focused: bool,
@@ -1734,16 +1734,18 @@ impl TerminalWindow {
         let roles = Roles::of(cx);
         div()
             .id(SharedString::from(format!("diff-{id}")))
-            .on_mouse_down(
-                gpui_kit::MouseButton::Left,
-                cx.listener({
-                    let id = id.to_owned();
-                    move |app, _, window, cx| {
-                        cx.stop_propagation();
-                        app.select_checkout_row(&id, window, cx);
-                    }
-                }),
-            )
+            .when(!self.compact_sidebar(), |slot| {
+                slot.on_mouse_down(
+                    gpui_kit::MouseButton::Left,
+                    cx.listener({
+                        let id = id.to_owned();
+                        move |app, _, window, cx| {
+                            cx.stop_propagation();
+                            app.select_checkout_row(&id, window, cx);
+                        }
+                    }),
+                )
+            })
             .flex_none()
             .flex()
             .items_center()
@@ -1856,7 +1858,7 @@ impl TerminalWindow {
 
         let id = checkout.id.clone();
         let fold_id = id.clone();
-        let select_id = id.clone();
+
         let active = self.navigation.active_checkout.as_deref() == Some(&id);
         let quiet = !checkout.is_missing && self.quiet_checkout(checkout);
         let selected = active && self.navigation.active_session.is_none() && !pane_selected;
@@ -1874,17 +1876,13 @@ impl TerminalWindow {
         });
         let available =
             self.navigation.sidebar_width - (INSET + indent + DISCLOSURE + ICON + 3. * ROW_GAP);
-        let files = self
+        let status = self
             .files_panel
             .git_status
             .get(&id)
-            .filter(|status| {
-                active
-                    && !folded
-                    && line_slot.is_some()
-                    && !status.files.is_empty()
-                    && !self.files_panel.git_status_errors.contains_key(&id)
-            })
+            .filter(|_| !self.files_panel.git_status_errors.contains_key(&id));
+        let files = status
+            .filter(|status| active && !folded && line_slot.is_some() && !status.files.is_empty())
             .map(|status| match status.files.len() {
                 1 => "1 file".to_owned(),
                 count => format!("{count} files"),
@@ -1892,7 +1890,14 @@ impl TerminalWindow {
         let rest_width = files.as_ref().map_or(0., |s| {
             sidebar_text_width(window, s, STATE_TEXT).as_f32() + 22.
         });
-        let room = available - rest_width.max(figures_width + if has_close { 28. } else { 0. });
+        let split = compact && !checkout.is_missing;
+        let close_width = if has_close { 28. } else { 0. };
+        let room = available
+            - if split {
+                rest_width.max(figures_width).max(ROW_HEIGHT) + close_width
+            } else {
+                rest_width.max(figures_width + close_width)
+            };
         let blocked = if folded && !checkout.is_missing {
             checkout
                 .sessions
@@ -1949,6 +1954,72 @@ impl TerminalWindow {
         };
         let row_group = SharedString::from(format!("checkout-row-{id}"));
         let (row_focus, row_focused) = sidebar_row_focus(window, cx, &id);
+        let tooltip = match &summary {
+            Some(label) => format!("{tooltip_title} — {} · Pi: {label}", checkout.path),
+            None => format!("{tooltip_title} — {}", checkout.path),
+        };
+        let select = Button::new(SharedString::from(format!("select-checkout-{id}")))
+            .text()
+            .cursor_default()
+            .absolute()
+            .left(px(if split {
+                0.
+            } else {
+                indent + DISCLOSURE + ROW_GAP
+            }))
+            .top(px(0.))
+            .bottom(px(0.))
+            .right(px(if split { 0. } else { INSET }))
+            .when(split, |button| {
+                let id = id.clone();
+                button.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |app, _, window, cx| {
+                        cx.stop_propagation();
+                        app.interaction.suppress_sidebar_click = false;
+                        app.select_checkout_row(&id, window, cx);
+                    }),
+                )
+            })
+            .when(plain, |button| {
+                let repo_id = repo.id.clone();
+                button.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |app, event: &MouseDownEvent, _, cx| {
+                        app.begin_workdir_drag(&repo_id, event.position, cx);
+                    }),
+                )
+            })
+            .p_0()
+            .aria_selected(selected)
+            .accessibility_label(if checkout.is_missing {
+                format!("Unavailable {kind} {title}")
+            } else if let Some(label) = &summary {
+                format!("Select {kind} {title}, Pi: {label}")
+            } else {
+                format!("Select {kind} {title}")
+            })
+            .when(!split, |button| button.resting_tooltip(tooltip.clone()))
+            .disabled(checkout.is_missing)
+            .when(dragging && !checkout.is_missing, |button| {
+                button.cursor(gpui_kit::CursorStyle::ClosedHand)
+            })
+            .when(checkout.is_missing, |button| {
+                button.cursor(gpui_kit::CursorStyle::OperationNotAllowed)
+            })
+            .on_click(cx.listener({
+                let click_id = id.clone();
+                move |app, event, window, cx| {
+                    cx.stop_propagation();
+                    // Compact pointer selection already ran on press.
+                    if split && matches!(event, gpui_kit::ClickEvent::Mouse(_)) {
+                        return;
+                    }
+                    if split || !std::mem::take(&mut app.interaction.suppress_sidebar_click) {
+                        app.select_checkout_row(&click_id, window, cx);
+                    }
+                }
+            }));
         let mut row = div()
             .id(row_group.clone())
             .track_focus(&row_focus)
@@ -1969,9 +2040,25 @@ impl TerminalWindow {
             // plain one and stays legible as the open row.
             .hover(|style| style.bg(roles.row_hover(selected)))
             .when(selected, |row| row.bg(roles.row_rest(true)))
+            .when(split, |row| {
+                let repo_id = repo.id.clone();
+                row.resting_tooltip(tooltip)
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |app, event: &MouseDownEvent, _, cx| {
+                        app.begin_workdir_drag(&repo_id, event.position, cx);
+                    }))
+            })
             .on_click(cx.listener({
-                let row_select_id = select_id.clone();
-                move |app, _, window, cx| app.select_checkout_row(&row_select_id, window, cx)
+                let id = id.clone();
+                move |app, _, window, cx| {
+                    if split {
+                        if !std::mem::take(&mut app.interaction.suppress_sidebar_click) {
+                            toggle(&mut app.navigation.folded_checkouts, &id);
+                            cx.notify();
+                        }
+                    } else {
+                        app.select_checkout_row(&id, window, cx);
+                    }
+                }
             }))
             .child(
                 Button::new(SharedString::from(format!("fold-checkout-{id}")))
@@ -2000,55 +2087,19 @@ impl TerminalWindow {
                     ))
                     .on_click(cx.listener({
                         let repo_id = repo.id.clone();
-                        move |app, _, _, cx| {
+                        move |app, event, _, cx| {
                             cx.stop_propagation();
+                            if split && matches!(event, gpui_kit::ClickEvent::Mouse(_))
+                                && std::mem::take(&mut app.interaction.suppress_sidebar_click)
+                            {
+                                return;
+                            }
                             if plain && app.navigation.folded_repos.remove(&repo_id) {
                                 app.navigation.folded_checkouts.remove(&fold_id);
                             } else {
                                 toggle(&mut app.navigation.folded_checkouts, &fold_id);
                             }
                             cx.notify();
-                        }
-                    })),
-            )
-            .child(
-                Button::new(SharedString::from(format!("select-checkout-{id}")))
-                    .text()
-                    .cursor_default()
-                    .absolute()
-                    .left(px(indent + DISCLOSURE + ROW_GAP))
-                    .top(px(0.))
-                    .bottom(px(0.))
-                    .right(px(INSET))
-                    .when(plain || compact, |button| {
-                        let repo_id = repo.id.clone();
-                        button.on_mouse_down(MouseButton::Left, cx.listener(move |app, event: &MouseDownEvent, _, cx| {
-                            app.begin_workdir_drag(&repo_id, event.position, cx);
-                        }))
-                    })
-                    .p_0()
-                    .aria_selected(selected)
-                    .accessibility_label(if checkout.is_missing {
-                        format!("Unavailable {kind} {title}")
-                    } else if let Some(label) = &summary {
-                        format!("Select {kind} {title}, Pi: {label}")
-                    } else {
-                        format!("Select {kind} {title}")
-                    })
-                    .resting_tooltip(match &summary {
-                        Some(label) => format!("{tooltip_title} — {} · Pi: {label}", checkout.path),
-                        None => format!("{tooltip_title} — {}", checkout.path),
-                    })
-                    .disabled(checkout.is_missing)
-                    .when(dragging && !checkout.is_missing, |button| button.cursor(gpui_kit::CursorStyle::ClosedHand))
-                    .when(checkout.is_missing, |button| button.cursor(gpui_kit::CursorStyle::OperationNotAllowed))
-                    .on_click(cx.listener({
-                        let click_id = select_id.clone();
-                        move |app, _, window, cx| {
-                            cx.stop_propagation();
-                            if !std::mem::take(&mut app.interaction.suppress_sidebar_click) {
-                                app.select_checkout_row(&click_id, window, cx);
-                            }
                         }
                     })),
             )
@@ -2104,7 +2155,7 @@ impl TerminalWindow {
                     .when(!compact, |label| label.child(name)).into_any_element()
             }))
             .when_some(badge, |row, (compact, label, _)| {
-                let reserve_close = has_close && line_slot.is_none();
+                let reserve_close = !split && has_close && line_slot.is_none();
                 row.child(
                     div().id(format!("folded-pi-{id}")).test_support()
                         .flex_none().flex().items_center().gap(px(3.))
@@ -2115,10 +2166,25 @@ impl TerminalWindow {
                         .child(label)
                 )
             })
-            .when(repo.kind == RepoKind::Git && !checkout.is_missing, |row| {
-                match line_slot {
-                    Some(counts) => row.child(Self::checkout_line_counts(&id, counts, files, &row_group, row_focused, has_close, cx)),
-                    None => row,
+            .map(|row| {
+                let counts = line_slot.filter(|_| !plain && !checkout.is_missing).map(|counts| {
+                    self.checkout_line_counts((&id, counts), files, &row_group, row_focused, has_close && !compact, cx)
+                });
+                if split {
+                    row.child(div().relative().flex_none().flex().items_center().justify_center()
+                        .h(px(ROW_HEIGHT)).min_w(px(ROW_HEIGHT)).mr(px(close_width))
+                        .when(counts.is_none(), |slot| {
+                            let icon = if status.is_some_and(|status| status.files.is_empty()) {
+                                IconName::SquareTerminal
+                            } else {
+                                IconName::GitCompare
+                            };
+                            slot.child(div().id(format!("checkout-action-icon-{id}")).test_support()
+                                .flex().child(Icon::new(icon).size(px(ICON)).text_color(roles.text_muted)))
+                        })
+                        .children(counts).child(select))
+                } else {
+                    row.child(select).children(counts)
                 }
             })
             .when(checkout.is_missing, |row| {
@@ -2184,6 +2250,7 @@ impl TerminalWindow {
                                 "Archive or delete worktree {title}"
                             ))
                             .resting_tooltip("Archive or delete worktree")
+                            .when(split, |button| button.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
                             .on_click(cx.listener(move |app, _, window, cx| {
                                 cx.stop_propagation();
                                 app.open_worktree_removal_dialog(
