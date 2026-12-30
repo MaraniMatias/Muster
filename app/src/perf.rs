@@ -795,6 +795,101 @@ fn perf_session_picker_filter_churn(cx: &mut TestAppContext) {
     }
 }
 
+fn install_diffs(
+    cx: &mut TestAppContext,
+    fixture: &PerfWindow,
+    checkout: &str,
+    status: GitStatus,
+    diffs: Vec<FileDiff>,
+) {
+    fixture.view.update(cx, |app, cx| {
+        app.files_panel
+            .git_status
+            .insert(checkout.to_owned(), status);
+        for diff in diffs {
+            app.diff_pane
+                .expanded_diffs
+                .insert((checkout.to_owned(), diff.path.clone()));
+            app.files_panel
+                .git_diff
+                .insert((checkout.to_owned(), diff.path.clone()), diff);
+        }
+        app.open_changes(checkout, None, cx);
+    });
+}
+
+/// Unlike the synchronous render probe, include background preparation and a
+/// frame with the resulting styles. No Git I/O or GPU presentation is timed.
+#[gpui_kit::test]
+#[ignore = "a measurement, not a test; run it with --ignored --nocapture"]
+fn perf_diff_syntax_ready(cx: &mut TestAppContext) {
+    use gpui_kit::component::{
+        diff::{DiffLinePosition, DiffSide},
+        Theme,
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let opened = muster_core::navigation::open_directory(directory.path()).unwrap();
+    let checkout = opened.checkout_id.clone();
+    let fixture = open_perf_window(cx, opened);
+    let (status, diffs) = large_diff_fixture(48, 40);
+    let first = DiffLinePosition::new(diffs[0].path.clone(), DiffSide::Modified, 1);
+    let last = diffs.last().unwrap().path.clone();
+    let changed = DiffLinePosition::new(last.clone(), DiffSide::Modified, 1);
+    install_diffs(cx, &fixture, &checkout, status, diffs);
+    let draw = |cx: &mut TestAppContext| {
+        cx.update_window(fixture.handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    };
+    let ready = |cx: &TestAppContext, position: &DiffLinePosition| {
+        fixture.view.read_with(cx, |app, cx| {
+            let state = &app.diff_pane.diff_view.as_ref().unwrap().state;
+            state
+                .read(cx)
+                .syntax_highlights_for_test(position, Theme::global(cx).highlight_theme.as_ref())
+                .is_some_and(|styles| !styles.is_empty())
+        })
+    };
+    for generation in 0..=5 {
+        let start = Instant::now();
+        if generation > 0 {
+            fixture.view.update(cx, |app, cx| {
+                let diff = app
+                    .files_panel
+                    .git_diff
+                    .get_mut(&(checkout.to_owned(), last.clone()))
+                    .unwrap();
+                diff.revision = format!("changed-{generation}");
+                cx.notify();
+            });
+        }
+        draw(cx);
+        let first_ready = ready(cx, &first);
+        cx.run_until_parked();
+        draw(cx);
+        let elapsed = start.elapsed();
+        assert!(ready(cx, &first) && ready(cx, &changed));
+        println!("48-file syntax: pass={generation} first_ready={first_ready} settled={elapsed:?}");
+    }
+    let retained = fixture.view.read_with(cx, |app, cx| {
+        let state = &app.diff_pane.diff_view.as_ref().unwrap().state;
+        state.read(cx).presentation_bytes()
+    });
+    println!("48-file syntax: retained presentation bytes={retained}");
+    // Isolate repeated language setup from parsing, painting and Git.
+    let start = Instant::now();
+    for _ in 0..10 {
+        std::hint::black_box(gpui_kit::component::highlighter::SyntaxHighlighter::new(
+            "rust",
+        ));
+    }
+    println!(
+        "48-file syntax: highlighter setup={:?}",
+        start.elapsed() / 10
+    );
+    close_perf_window(fixture, cx);
+}
+
 /// The app's central diff state preparing and drawing many files and rows.
 #[gpui_kit::test]
 #[ignore = "a measurement, not a test; run it with --ignored --nocapture"]
@@ -816,18 +911,7 @@ fn measure_diff_case(cx: &mut TestAppContext, files: usize, rows_per_file: usize
     let construction = started.elapsed();
     let first_path = diffs[0].path.clone();
     let fixture = open_perf_window(cx, opened);
-    fixture.view.update(cx, |app, cx| {
-        app.files_panel.git_status.insert(checkout.clone(), status);
-        for diff in diffs {
-            app.diff_pane
-                .expanded_diffs
-                .insert((checkout.clone(), diff.path.clone()));
-            app.files_panel
-                .git_diff
-                .insert((checkout.clone(), diff.path.clone()), diff);
-        }
-        app.open_changes(&checkout, None, cx);
-    });
+    install_diffs(cx, &fixture, &checkout, status, diffs);
 
     // Each revision enqueues highlighting on the test executor. Without
     // yielding, 2,000 canceled generations retain their patch data until

@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     ops::Range,
     rc::Rc,
     sync::Arc,
@@ -801,13 +801,27 @@ impl DiffState {
         // belongs to the patch that is being replaced, and it is the one to
         // come back to.
         let anchor = self.scroll_anchor();
-        self.files = files.into_iter().collect();
+        let files = files.into_iter().collect::<Vec<_>>();
+        self.pause_presentation();
+        // A path alone cannot prove that its patch, language or parse context
+        // survived the refresh. Only a shared document with the same inputs can.
+        self.presentations = files
+            .iter()
+            .map(|file| {
+                let ix = self.file_ix(file.path())?;
+                if file.same_presentation_input(&self.files[ix]) {
+                    self.presentations[ix].take()
+                } else {
+                    None
+                }
+            })
+            .collect();
+        self.files = files;
         self.file_ixs = file_ixs(&self.files);
         self.collapsed
             .retain(|path| self.file_ixs.contains_key(path));
         self.resolutions.clear();
         self.expanded = vec![Vec::new(); self.files.len()];
-        self.reset_presentation();
         self.layout = None;
         self.annotations.clear();
         self.selection.set_local_selection(false, cx);
@@ -1474,7 +1488,8 @@ impl DiffState {
         )
     }
 
-    fn file_ix(&self, path: &str) -> Option<usize> {
+    /// Index of the first file with this path in the current file list.
+    pub fn file_ix(&self, path: &str) -> Option<usize> {
         self.file_ixs.get(path).copied()
     }
 
@@ -1838,9 +1853,26 @@ impl DiffState {
         }
     }
 
-    /// Discards prepared emphasis after files or options change.
+    /// Estimated bytes retained for syntax and inline emphasis, excluding source text.
+    pub fn presentation_bytes(&self) -> usize {
+        self.presentations.capacity() * size_of::<Option<Arc<FilePresentation>>>()
+            + self
+                .presentations
+                .iter()
+                .flatten()
+                .map(|p| p.retained_bytes())
+                .sum::<usize>()
+    }
+
+    /// Discards prepared emphasis when options change.
     fn reset_presentation(&mut self) {
         self.presentations = vec![None; self.files.len()];
+        self.pause_presentation();
+    }
+
+    /// Stop work for a hidden viewer without losing completed files. The next
+    /// render resumes any remaining work with a fresh generation.
+    pub fn pause_presentation(&mut self) {
         self.presentation_generation += 1;
         self.preparing = None;
         self._presentation = Task::ready(());
@@ -1854,22 +1886,37 @@ impl DiffState {
         if self.preparing == Some(generation) {
             return;
         }
-        let pending = self
+        self.preparing = Some(generation);
+        let mut pending = self
             .presentations
             .iter()
             .enumerate()
-            .filter(|(_, presentation)| presentation.is_none())
-            .map(|(ix, _)| (ix, self.files[ix].clone()))
-            .collect::<Vec<_>>();
+            .filter(|(ix, p)| p.is_none() && !self.files[*ix].pairs().is_empty())
+            .map(|(ix, _)| ix)
+            .collect::<BTreeSet<_>>();
         if pending.is_empty() {
             return;
         }
         let options = self.presentation_options;
         let custom = self.syntax_highlighter.clone();
-        self.preparing = Some(generation);
         self._presentation = cx.spawn(async move |this, cx| {
             let mut highlighters = Some(SyntaxHighlighters::default());
-            for (ix, file) in pending {
+            while !pending.is_empty() {
+                // Recheck after each file: scrolling must not wait behind the
+                // rest of a large patch. Only clone the next job's inputs.
+                let next = this.update(cx, |state, _| {
+                    if state.presentation_generation != generation {
+                        return None;
+                    }
+                    let top = state.list.logical_scroll_top().item_ix;
+                    let first = state.rows.get(top).map_or(0, DisplayRow::file);
+                    let ix = *pending.range(first..).next().or_else(|| pending.last())?;
+                    Some((ix, state.files[ix].clone()))
+                });
+                let Ok(Some((ix, file))) = next else {
+                    return;
+                };
+                pending.remove(&ix);
                 let mut moved = highlighters.take();
                 let custom = custom.clone();
                 let prepare = async move {

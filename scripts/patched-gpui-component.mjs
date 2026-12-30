@@ -8,7 +8,7 @@ export const PATCHED_GPUI_COMPONENT_DIR = join(ROOT, "vendor/gpui-component-0.13
 const PATCHED_GPUI_COMPONENT_VERSION = "0.13.0";
 // Published crates.io archive; see the vendored PATCHES.md for pending patches.
 export const PATCHED_GPUI_COMPONENT_ARCHIVE_SHA256 = "e2e4f712c3556b092e2865b46ad21f24f991161420ecdba3ca86ad065c3";
-export const PATCHED_GPUI_COMPONENT_TREE_SHA256 = "71e18a247467741da8097378a659cf9b208a4e8751dc8c7edc771534b885ecda";
+export const PATCHED_GPUI_COMPONENT_TREE_SHA256 = "e451f790be46bd64eb9051a69f1e585acc3a8b12088b3a0b26fbd0f98bf95dc9";
 
 export function patchedGpuiComponentTreeSha256(root = PATCHED_GPUI_COMPONENT_DIR) {
   const rootInfo = lstatSync(root);

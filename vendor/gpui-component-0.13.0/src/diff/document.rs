@@ -517,6 +517,13 @@ impl DiffFile {
         self
     }
 
+    /// Clones can override language or full-source context independently of the patch.
+    pub(crate) fn same_presentation_input(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+            && self.language == other.language
+            && self.syntax_sources == other.syntax_sources
+    }
+
     pub(crate) fn syntax_source(&self, side: DiffSide) -> Option<&SharedString> {
         self.syntax_sources[side as usize].as_ref()
     }

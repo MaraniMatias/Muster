@@ -3,6 +3,7 @@ use super::diffs::{
 };
 use super::worktrees::porcelain_path;
 use super::*;
+use std::collections::HashMap;
 
 /// What a change set is measured from.
 ///
@@ -196,6 +197,59 @@ pub fn status(
     origin: DiffOrigin,
     within: GitReadBudget,
 ) -> Result<GitStatus, String> {
+    status_with_diffs(repo, checkout, origin, &HashSet::new(), within).map(|(status, _)| status)
+}
+
+/// The membership, comparison and rename metadata of one requested status row.
+/// Private fields keep this tied to the checkout and path Git actually reported.
+pub struct StatusDiff {
+    root: PathBuf,
+    base: String,
+    origin: DiffOrigin,
+    file: ChangedFile,
+}
+
+impl StatusDiff {
+    /// Consume one row in the refresh that requested it. Only the comparison
+    /// is shared: revalidate the checkout and snapshot the file at read time.
+    pub fn read_with_images(
+        self,
+        repo: &Repo,
+        checkout: &Checkout,
+        within: GitReadBudget,
+    ) -> Result<(FileDiff, ImageSources), String> {
+        let root = validated_checkout_root(repo, checkout, within)?;
+        if root != self.root {
+            return Err("The checkout changed. Refresh the diff and retry.".into());
+        }
+        let relative = validated_relative_path(&self.file.path)?;
+        let mut images = [None, None];
+        let diff = read_changed_file(
+            &root,
+            &relative,
+            &self.base,
+            &self.origin,
+            &self.file,
+            within,
+            DiffRead {
+                before_git: || {},
+                images: Some(&mut images),
+                revision_only: false,
+            },
+        )?;
+        Ok((diff, images))
+    }
+}
+
+/// Resolve expanded rows from the same Git listing as their status. Files
+/// opened later, or absent from this listing, still need an independent read.
+pub fn status_with_diffs(
+    repo: &Repo,
+    checkout: &Checkout,
+    origin: DiffOrigin,
+    paths: &HashSet<String>,
+    within: GitReadBudget,
+) -> Result<(GitStatus, HashMap<String, StatusDiff>), String> {
     let root = validated_checkout_root(repo, checkout, within)?;
     let requested_origin = origin.clone();
     let default = checkout_default_ref(repo, root.as_path(), within)?;
@@ -249,7 +303,21 @@ pub fn status(
     };
     // The branch a row reads, without the `refs/` a ref carries: the ref is what Git is
     // asked with and the name is what a person is shown.
-    Ok(GitStatus {
+    let mut diffs = HashMap::new();
+    if !paths.is_empty() {
+        for file in files.iter().filter(|file| paths.contains(&file.path)) {
+            diffs.insert(
+                file.path.clone(),
+                StatusDiff {
+                    root: root.clone(),
+                    base: base.clone(),
+                    origin: origin.clone(),
+                    file: file.clone(),
+                },
+            );
+        }
+    }
+    let status = GitStatus {
         branch,
         head,
         default_branch,
@@ -257,7 +325,8 @@ pub fn status(
         origin,
         ahead_count,
         files,
-    })
+    };
+    Ok((status, diffs))
 }
 
 /// One file's change against the base the origin measures it from.
@@ -277,6 +346,15 @@ pub fn file_diff(
 
 /// Encoded pictures from the exact inputs of a binary comparison, before and after.
 pub type ImageSources = [Option<Vec<u8>>; 2];
+
+/// Content identities of both encoded sides, preserving absent sides. Binary
+/// patch headers alone do not identify the bytes the viewer will decode.
+pub fn image_source_ids(sources: &ImageSources) -> [Option<[u8; 32]>; 2] {
+    use sha2::{Digest, Sha256};
+    sources
+        .each_ref()
+        .map(|side| side.as_ref().map(|bytes| Sha256::digest(bytes).into()))
+}
 
 /// Match the displayed revision without constructing render data or reading image pairs.
 pub fn file_diff_revision(

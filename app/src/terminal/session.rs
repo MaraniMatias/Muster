@@ -1735,11 +1735,24 @@ impl TerminalSession {
 
     /// What the view draws. One lock, one frame.
     pub fn snapshot(&self) -> TerminalSnapshot {
-        self.snapshot_inner(true)
+        Self::snapshot_inner(&self.inner.shared().core(), true, None)
     }
 
     pub(crate) fn painting_snapshot(&self) -> TerminalSnapshot {
-        self.snapshot_inner(false)
+        Self::snapshot_inner(&self.inner.shared().core(), false, None)
+    }
+
+    /// Validate the last frame under the parser lock, not against the wake channel:
+    /// the reader can already have changed the screen before it signals the view.
+    pub(super) fn painting_frame(
+        &self,
+        previous: Option<(u64, TerminalSnapshot)>,
+    ) -> (u64, TerminalSnapshot) {
+        let core = self.inner.shared().core();
+        // Poison recovery replaces the core and closes the session.
+        let previous = previous.filter(|_| !self.is_closing());
+        let snapshot = Self::snapshot_inner(&core, false, previous);
+        (core.grid_revision(), snapshot)
     }
 
     /// The mouse-reporting inputs used by pointer events, without building a grid snapshot.
@@ -1776,13 +1789,27 @@ impl TerminalSession {
         viewport_selection(&self.inner.shared().core())
     }
 
-    fn snapshot_inner(&self, selection: bool) -> TerminalSnapshot {
-        let core = self.inner.shared().core();
+    fn snapshot_inner(
+        core: &TerminalCore,
+        selection: bool,
+        previous: Option<(u64, TerminalSnapshot)>,
+    ) -> TerminalSnapshot {
+        // Only the grid is reusable. In particular, selection can change without
+        // PTY output and the previous frame may have masked a blinking cursor.
+        let (rows, graphics) = match previous {
+            Some((revision, frame))
+                if revision == core.grid_revision()
+                    && frame.display_offset == core.display_offset() =>
+            {
+                (frame.rows, frame.graphics)
+            }
+            _ => (core.visible_rows(), core.graphic_snapshots()),
+        };
         TerminalSnapshot {
-            rows: core.visible_rows(),
-            graphics: core.graphic_snapshots(),
+            rows,
+            graphics,
             selection: selection.then(|| core.selection_text()).flatten(),
-            selection_range: viewport_selection(&core),
+            selection_range: viewport_selection(core),
             cursor: core.cursor(),
             modes: core.modes(),
             title: core.title().map(str::to_owned),
@@ -2697,6 +2724,29 @@ mod tests {
             TerminalProcessState::Running
         );
         shutdown(&backend);
+    }
+
+    #[test]
+    fn cursor_blink_never_reuses_stale_rows_or_images() {
+        let mut core = TerminalCore::new(12, 2, 2);
+        core.feed(b"one\r\ntwo\r\nthree");
+        let mut check = |change: fn(&mut TerminalCore)| {
+            let frame = TerminalSession::snapshot_inner(&core, false, None);
+            let previous = (core.grid_revision(), frame);
+            change(&mut core);
+            let blink = TerminalSession::snapshot_inner(&core, false, Some(previous));
+            assert_eq!(blink, TerminalSession::snapshot_inner(&core, false, None));
+        };
+        check(|core| core.scroll_by(1));
+        check(TerminalCore::scroll_to_bottom);
+        check(|core| core.feed(b"\x1b[?2026hnew"));
+        check(TerminalCore::flush_sync);
+        check(|core| core.feed(b"\x1b]10;#112233\x07"));
+        check(|core| core.feed(b"\x1b[?1049halt"));
+        check(|core| core.feed(b"\x1b_Ga=T,f=32,s=1,v=1,i=42,c=1,r=1,C=1,q=2;/wAA/w==\x1b\\"));
+        check(|core| core.feed(b"\x1b_Ga=d,d=I,i=42,q=2\x1b\\"));
+        check(|core| core.feed(b"\x1b[?1049l"));
+        check(|core| core.resize(8, 3));
     }
 
     #[test]

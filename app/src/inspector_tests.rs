@@ -2703,6 +2703,16 @@ async fn large_json_uses_one_retained_unified_view_with_real_source_coordinates(
             .is_some_and(|d| d.patch.contains(r#"+{"ready": null}"#))
     })
     .await;
+    // A new listing can move an unchanged file to a different slot.
+    fixture.view.update(cx, |app, cx| {
+        app.files_panel
+            .git_status
+            .get_mut(&fixture.checkout)
+            .unwrap()
+            .files
+            .reverse();
+        cx.notify();
+    });
     cx.update_window(fixture.handle, |_, window, cx| window.render_frame(cx))
         .unwrap();
     fixture.view.read_with(cx, |app, _| {
@@ -2749,6 +2759,59 @@ async fn large_json_uses_one_retained_unified_view_with_real_source_coordinates(
                 .contains_key("package.json"));
         });
     }
+    close(&fixture, cx);
+}
+
+#[gpui_kit::test]
+fn diff_refresh_preserves_only_matching_syntax_and_starts_at_the_viewport(cx: &mut TestAppContext) {
+    use gpui_kit::component::diff::{DiffFile, DiffLinePosition, DiffSide, DiffState};
+    use gpui_kit::component::Theme;
+
+    let fixture = open_git(cx);
+    let file = |name: &str| {
+        DiffFile::parse(&format!(
+            "--- a/{name}.rs\n+++ b/{name}.rs\n@@ -1 +1 @@\n-old_{name}\n+new_{name}\n"
+        ))
+        .unwrap()
+        .remove(0)
+        .with_language("rust")
+    };
+    let (a, b) = (file("a"), file("b"));
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = calls.clone();
+    let state = cx.new(|cx| {
+        DiffState::new([], cx).with_syntax_highlighter(move |_, text| {
+            recorded.lock().unwrap().push(text.to_owned());
+            vec![(0..3, gpui_kit::HighlightStyle::default())]
+        })
+    });
+    let position = |path| DiffLinePosition::new(path, DiffSide::Modified, 1);
+    state.update(cx, |state, cx| {
+        state.set_files([a.clone(), b.clone()], cx);
+        state.scroll_to_line(position("b.rs"), cx);
+    });
+    cx.run_until_parked();
+    let initial = std::mem::take(&mut *calls.lock().unwrap());
+    assert!(initial[0].contains("old_b"), "{initial:?}");
+    state.update(cx, |state, cx| {
+        let theme = Theme::global(cx).highlight_theme.clone();
+        let both = state.presentation_bytes();
+        let changed = b.with_syntax_source(DiffSide::Modified, "new_b\n// context\n");
+        state.set_files([changed, a], cx);
+        assert!(state.presentation_bytes() < both);
+        let ready = |path| {
+            state
+                .syntax_highlights_for_test(&position(path), theme.as_ref())
+                .is_some_and(|styles| !styles.is_empty())
+        };
+        assert!(ready("a.rs"));
+        assert!(!ready("b.rs"));
+    });
+    cx.run_until_parked();
+    let refreshed = calls.lock().unwrap();
+    assert_eq!(refreshed.len(), 2);
+    assert!(refreshed.iter().all(|text| text.contains("_b")));
+    drop(refreshed);
     close(&fixture, cx);
 }
 

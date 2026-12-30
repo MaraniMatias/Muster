@@ -2,7 +2,7 @@
 mod comment_lane;
 mod images;
 mod viewed;
-pub(crate) use images::ImageComparison;
+pub(crate) use images::{ImageComparison, ImageUpdate};
 
 use crate::review::range::{Edge, CHANGED};
 use crate::{
@@ -64,7 +64,7 @@ pub(crate) struct ParkedDiff {
 }
 
 impl DiffPane {
-    pub(crate) fn park_diff(&mut self, cx: &gpui_kit::App) {
+    pub(crate) fn park_diff(&mut self, cx: &mut gpui_kit::App) {
         self.note_target = None;
         self.pending_note = None;
         let Some(mut view) = self.diff_view.take() else {
@@ -77,6 +77,7 @@ impl DiffPane {
         view.comment_keys = None;
         view.drag = None;
         view.geometry = Default::default();
+        view.state.update(cx, |state, _| state.pause_presentation());
         let state = view.state.read(cx);
         let top = state
             .top_visible_line(DiffSide::Modified)
@@ -98,10 +99,13 @@ impl DiffPane {
         let mut remaining = MAX_RETAINED_PATCH_BYTES;
         for (i, parked) in self.parked.iter_mut().rev().enumerate() {
             if let Some(view) = &parked.viewer {
-                if i >= 6 || view.source_bytes > remaining {
+                let retained = view
+                    .source_bytes
+                    .saturating_add(view.state.read(cx).presentation_bytes());
+                if i >= 6 || retained > remaining {
                     parked.viewer = None;
                 } else {
-                    remaining -= view.source_bytes;
+                    remaining -= retained;
                 }
             }
         }
@@ -2487,12 +2491,14 @@ impl TerminalWindow {
                 .diff_pane
                 .diff_view
                 .as_ref()
-                .filter(|view| view.owner == *owner);
-            for (index, slot @ (path, _)) in revisions.iter().enumerate() {
-                if let Some(view) = previous
-                    && view.revisions.get(index) == Some(slot)
+                .filter(|view| view.owner == *owner)
+                .map(|view| (view, view.state.read(cx)));
+            for slot @ (path, _) in &revisions {
+                if let Some((view, state)) = previous
                     && view.ready.contains(path)
-                    && let Some(file) = view.state.read(cx).files().get(index)
+                    && let Some(index) = state.file_ix(path)
+                    && view.revisions.get(index) == Some(slot)
+                    && let Some(file) = state.files().get(index)
                 {
                     ready.insert(path.clone());
                     lane_rows.push(view.lane_rows[index].clone());

@@ -2564,6 +2564,31 @@ fn an_added_image_opens_in_the_diff_and_releases_on_collapse(cx: &mut TestAppCon
     cx.update_window(fixture.handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(!window.has_active_dialog(cx));
+    })
+    .unwrap();
+    let key = (fixture.checkout.clone(), "logo.png".to_owned());
+    let image_id = |cx: &mut TestAppContext| {
+        fixture
+            .view
+            .read_with(cx, |app, _| app.files_panel.diff_images[&key].entity_id())
+    };
+    let original = image_id(cx);
+    fixture.view.update(cx, |app, cx| {
+        app.request_git_status(&fixture.checkout, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(image_id(cx), original);
+    image::RgbaImage::new(9, 6)
+        .save(fixture.root.join("logo.png"))
+        .unwrap();
+    fixture.view.update(cx, |app, cx| {
+        app.request_git_status(&fixture.checkout, cx);
+    });
+    cx.run_until_parked();
+    assert_ne!(image_id(cx), original);
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
         window.click("image-fit", cx);
         window.render_frame(cx);
         window.click("diff-file-logo.png", cx);

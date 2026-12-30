@@ -48,6 +48,11 @@ use crate::tooltip::RestingTooltip;
 pub(crate) const SIDEBAR_DRAG_THRESHOLD: f32 = 5.0;
 pub(crate) const SIDEBAR_SCROLL_EDGE: f32 = 36.0;
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SESSION_PRESENTATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Never clip a shortcut or take space from the action it describes.
 pub(crate) fn shortcut_hint(
     window: &Window,
@@ -106,9 +111,31 @@ fn session_button(id: String) -> BaseButton {
         })
 }
 
-/// Keep hit areas, focus, menus and drag geometry in the normal tree.
-/// Only the noninteractive content is lazy. Use this frame's clip instead
-/// of the previous scroll offset so even a full-page jump paints at once.
+// The scroll owner resolves the clip and clamps its offset in prepaint.
+// Use those bounds even on a first frame, resize or full-page jump.
+fn session_layer(
+    width: Length,
+    height: Pixels,
+    render: impl FnOnce(bool, &mut Window, &mut App) -> Option<AnyElement> + 'static,
+) -> AnyElement {
+    canvas(
+        move |bounds, window, cx| {
+            let visible = bounds.intersects(&window.content_mask().bounds);
+            let mut element = render(visible, window, cx)?;
+            element.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+            Some(element)
+        },
+        |_, element, window, cx| {
+            if let Some(mut element) = element {
+                element.paint(window, cx);
+            }
+        },
+    )
+    .w(width)
+    .h(height)
+    .into_any_element()
+}
+
 /// Accessibility traversal requires real descendants for offscreen rows.
 fn session_visual(
     window: &Window,
@@ -119,24 +146,9 @@ fn session_visual(
     if window.is_a11y_active() {
         render(window)
     } else {
-        canvas(
-            move |bounds, window, cx| {
-                if !bounds.intersects(&window.content_mask().bounds) {
-                    return None;
-                }
-                let mut row = render(window);
-                row.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
-                Some(row)
-            },
-            |_, row, window, cx| {
-                if let Some(mut row) = row {
-                    row.paint(window, cx);
-                }
-            },
-        )
-        .w(width)
-        .h(height)
-        .into_any_element()
+        session_layer(width, height, move |visible, window, _| {
+            visible.then(|| render(window))
+        })
     }
 }
 
@@ -1103,14 +1115,14 @@ impl TerminalWindow {
         let mut visible = Vec::new();
         for (repo_index, repo) in self.navigation.repos.iter().enumerate() {
             visible.clear();
-            for checkout in &repo.checkouts {
+            for (index, checkout) in repo.checkouts.iter().enumerate() {
                 if self.navigation.archived.contains(&checkout.id) {
                     continue;
                 }
                 let n = self.open_count(checkout);
                 count += n;
                 if !open || n > 0 {
-                    visible.push(checkout);
+                    visible.push((index, checkout));
                 }
             }
             if open && visible.is_empty() {
@@ -1129,7 +1141,7 @@ impl TerminalWindow {
                     continue;
                 }
             }
-            for (position, &checkout) in visible.iter().enumerate() {
+            for (position, &(checkout_index, checkout)) in visible.iter().enumerate() {
                 let id = checkout.id.clone();
                 let title = checkout_title(repo, checkout);
                 let folded = self.workdir_folded(repo, checkout);
@@ -1236,16 +1248,15 @@ impl TerminalWindow {
                         }
                         continue;
                     };
-                    let Some(session_row) = self.session_row(
-                        window,
+                    if !self.terminals_state.terminals.contains_key(&session.id) {
+                        continue;
+                    }
+                    let session_row = Self::session_slot(
                         cx,
-                        checkout,
-                        (session, session_index),
+                        (repo_index, checkout_index, session_index),
                         drag_rows.clone(),
                         state,
-                    ) else {
-                        continue;
-                    };
+                    );
                     if checkout.is_missing {
                         checkout_children.push(session_row);
                         continue;
@@ -2264,6 +2275,8 @@ impl TerminalWindow {
         roles: Roles,
     ) -> Option<(String, String, AnyElement)> {
         let terminal = self.terminals_state.terminals.get(&session.id)?;
+        #[cfg(test)]
+        SESSION_PRESENTATIONS.set(SESSION_PRESENTATIONS.get() + 1);
         let status = terminal.shell.session.status();
         let busy = status.foreground.running;
         let unknown = status.poll_error.is_some() || status.shell == ShellState::Unknown;
@@ -2449,49 +2462,122 @@ impl TerminalWindow {
         }
     }
 
+    // Indices only address this frame's model; controls keep their session IDs.
+    fn session_slot(
+        cx: &Context<Self>,
+        (repo, checkout, index): (usize, usize, usize),
+        drag_rows: Rc<RefCell<Vec<SidebarRowBounds>>>,
+        state: SidebarRowState,
+    ) -> AnyElement {
+        let render = cx.processor(move |app, visible, window, cx| {
+            let checkout = app.navigation.repos.get(repo)?.checkouts.get(checkout)?;
+            let session = checkout.sessions.get(index)?;
+            app.session_row(
+                window,
+                cx,
+                checkout,
+                (session, index, visible),
+                drag_rows.clone(),
+                state,
+            )
+        });
+        session_layer(gpui_kit::relative(1.).into(), px(ROW_HEIGHT), render)
+    }
+
     fn session_row(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
         checkout: &Checkout,
-        session: (&Session, usize),
+        (session, session_index, visible): (&Session, usize, bool),
         drag_rows: Rc<RefCell<Vec<SidebarRowBounds>>>,
         state: SidebarRowState,
     ) -> Option<AnyElement> {
-        let (session, session_index) = session;
-        let roles = Roles::of(cx);
-        let weak = cx.weak_entity();
         let SidebarRowState {
             dragging,
             dragging_terminal,
             pane_selected,
             ..
         } = state;
-        let (title, state_label, content) = self.session_content(session, window, roles)?;
         // A file or a change set is what the pane is showing, so a
         // terminal does not wear the selection with it: one open
         // item leaves one row reading as open, and the session that
         // still holds its shell is not what this window is looking at.
         let selected =
             self.navigation.active_session.as_deref() == Some(&session.id) && !pane_selected;
-        let id = session.id.clone();
-        let click_id = id.clone();
-        let drag_id = id.clone();
-        let close_id = id.clone();
-        let row_click_id = id.clone();
-        let closing = self.interaction.closing_sessions.contains(&id);
+        let id = &session.id;
+        let closing = self.interaction.closing_sessions.contains(id);
         let renaming = self
             .interaction
             .editing
             .as_ref()
-            .is_some_and(|edit| edit.id == id);
+            .is_some_and(|edit| edit.id == *id);
         let row_clickable = !closing && !renaming;
         let directory_available = !checkout.is_missing;
         let row_group = SharedString::from(format!("session-row-{id}"));
-        let (row_focus, row_focused) = sidebar_row_focus(window, cx, &id);
+        // Keep the two tab stops stable across clipping. Once either is
+        // focused it gets the full button, including its keyboard actions.
+        let controls = window.use_keyed_state(row_group.clone(), cx, |_, cx| {
+            (
+                cx.focus_handle().tab_stop(true),
+                cx.focus_handle().tab_stop(true),
+            )
+        });
+        let (select, close) = controls.read(cx).clone();
+        if !visible
+            && !window.is_a11y_active()
+            && !dragging_terminal
+            && row_clickable
+            && !select.is_focused(window)
+            && !close.is_focused(window)
+        {
+            let row = div()
+                .id(row_group)
+                .relative()
+                .w_full()
+                .h(px(ROW_HEIGHT))
+                .child(
+                    div()
+                        .id(format!("select-session-{id}"))
+                        .test_support()
+                        .track_focus(&select)
+                        .aria_selected(selected)
+                        .absolute()
+                        .inset_0(),
+                )
+                .child(
+                    div()
+                        .id(format!("close-session-{id}"))
+                        .test_support()
+                        .track_focus(&close)
+                        .absolute()
+                        .right(px(INSET))
+                        .top(px((ROW_HEIGHT - CLOSE_SLOT) / 2.))
+                        .size(px(CLOSE_SLOT)),
+                );
+            return Some(if checkout.is_missing {
+                row.into_any_element()
+            } else {
+                row.context_menu(Self::terminal_menu(
+                    id.clone(),
+                    checkout.id.clone(),
+                    cx.weak_entity(),
+                ))
+                .into_any_element()
+            });
+        }
+        let roles = Roles::of(cx);
+        let (title, state_label, content) = self.session_content(session, window, roles)?;
+        let (row_focus, row_focused) = sidebar_row_focus(window, cx, id);
+        let id = id.clone();
+        let click_id = id.clone();
+        let drag_id = id.clone();
+        let close_id = id.clone();
+        let row_click_id = id.clone();
         let row = div()
             .id(row_group.clone())
             .track_focus(&row_focus)
+            .w_full()
             .group(row_group.clone())
             .flex()
             .items_center()
@@ -2519,6 +2605,7 @@ impl TerminalWindow {
             .when(!renaming, |row| {
                 row.child(
                     session_button(format!("select-session-{id}"))
+                        .track_focus(&select)
                         .inset_0()
                         .focus_visible(|style| style.border_1().border_color(roles.focus))
                         .aria_selected(selected)
@@ -2553,6 +2640,7 @@ impl TerminalWindow {
             .child(content)
             .child(
                 session_button(format!("close-session-{id}"))
+                    .track_focus(&close)
                     .right(px(INSET))
                     .top(px((ROW_HEIGHT - CLOSE_SLOT) / 2.))
                     .size(px(CLOSE_SLOT))
@@ -2603,7 +2691,11 @@ impl TerminalWindow {
                     ))
                 },
             )
-            .context_menu(Self::terminal_menu(id, checkout.id.clone(), weak.clone()))
+            .context_menu(Self::terminal_menu(
+                id,
+                checkout.id.clone(),
+                cx.weak_entity(),
+            ))
             .into_any_element(),
         )
     }

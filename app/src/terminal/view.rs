@@ -655,6 +655,8 @@ impl gpui_kit::EventEmitter<ShellFailed> for TerminalView {}
 // preview's.
 impl gpui_kit::EventEmitter<LinkTarget> for TerminalView {}
 
+type BlinkCache = Cell<Option<(u64, Rc<TerminalSnapshot>)>>;
+
 /// One terminal view retaining its session, but never its workers.
 pub struct TerminalView {
     session: Arc<TerminalSession>,
@@ -690,6 +692,7 @@ pub struct TerminalView {
     selection_scroll_task: Option<(i32, Task<()>)>,
     blink_visible: bool,
     blink_enabled: bool,
+    blink_pending: bool,
     blink_deadline: std::time::Instant,
     reported_focus: Option<(bool, bool)>,
     marked_text: String,
@@ -844,6 +847,7 @@ impl TerminalView {
             selection_scroll_task: None,
             blink_visible: true,
             blink_enabled: false,
+            blink_pending: false,
             blink_deadline: std::time::Instant::now() + Duration::from_millis(500),
             reported_focus: None,
             marked_text: String::new(),
@@ -1193,6 +1197,7 @@ impl TerminalView {
     }
 
     fn reset_blink(&mut self) {
+        self.blink_pending = false;
         self.blink_visible = true;
         self.blink_deadline = std::time::Instant::now() + Duration::from_millis(500);
     }
@@ -2252,10 +2257,22 @@ impl Render for TerminalView {
         }
 
         let focus = self.focus_state(window);
-        // One snapshot for the frame, read here rather than in the paint pass:
-        // it is one lock, and reading it inside the closure would be one lock
-        // per element the closure happened to be painted into.
-        let mut snapshot = self.session.painting_snapshot();
+        // Keyed state lives only across consecutive frames of this view. A hidden
+        // terminal can keep its session and view without retaining a second grid.
+        let cache = (focus.accepts_input() && self.marked_text.is_empty() && window.is_visible())
+            .then(|| {
+                window.use_keyed_state(("terminal-blink", cx.entity_id()), cx, |_, _| {
+                    BlinkCache::default()
+                })
+            });
+        let blink = std::mem::take(&mut self.blink_pending);
+        // Never clone the rows if a previous paint or accessibility pass still owns them.
+        let previous = cache
+            .as_ref()
+            .and_then(|cache| cache.read(cx).take())
+            .filter(|_| blink)
+            .and_then(|(revision, frame)| Rc::into_inner(frame).map(|frame| (revision, frame)));
+        let (revision, mut snapshot) = self.session.painting_frame(previous);
         let mut images = Vec::new();
         for graphic in &snapshot.graphics {
             if !images
@@ -2317,6 +2334,7 @@ impl Render for TerminalView {
                         && view.blink_deadline == deadline
                     {
                         view.blink_visible = !view.blink_visible;
+                        view.blink_pending = true;
                         view.blink_deadline =
                             std::time::Instant::now() + Duration::from_millis(500);
                         cx.notify();
@@ -2342,6 +2360,9 @@ impl Render for TerminalView {
         // the same screen. Do not materialize the text or the offset map
         // unless GPUI actually requests the subtree.
         let snapshot = Rc::new(snapshot);
+        if blink_enabled && let Some(cache) = cache {
+            cache.read(cx).set(Some((revision, Rc::clone(&snapshot))));
+        }
         let accessible_snapshot = Rc::clone(&snapshot);
         let terminal = div().id("muster-terminal");
         #[cfg(test)]
@@ -3670,6 +3691,48 @@ mod tests {
             heard.borrow()
         );
         let _ = session.close().wait();
+    }
+
+    #[gpui_kit::test]
+    fn cursor_blink_reuses_cells_and_refreshes_selection_until_blur(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let captured = Rc::new(Cell::new(None));
+        let sink = Rc::clone(&captured);
+        let _observer = cx.update(|cx| {
+            cx.observe_new::<BlinkCache>(move |_, _, cx| sink.set(Some(cx.weak_entity())))
+        });
+        let session = echo_session();
+        // Isolate the timer from unrelated status wakes on the real PTY.
+        let _wake = session.take_wake().unwrap();
+        assert!(wait_for_char(&session, 'x'));
+        let (view, cx, _) = watched_view(cx, session.clone());
+        focus_grid(cx, &view);
+        cx.run_until_parked();
+
+        let cache = captured.take().expect("focused terminal can blink");
+        let inspect = |cx: &gpui_kit::VisualTestContext| {
+            cache
+                .read_with(cx, |cache, _| {
+                    let (revision, frame) = cache.take().unwrap();
+                    let cells = frame.rows[0].cells.as_ptr();
+                    let state = (cells, frame.cursor.visible, frame.selection_range);
+                    cache.set(Some((revision, frame)));
+                    state
+                })
+                .unwrap()
+        };
+        let (cells, visible, _) = inspect(cx);
+        assert!(visible);
+        session.select((0, 0), (0, 4));
+        for visible in [false, true] {
+            cx.executor().advance_clock(Duration::from_millis(500));
+            cx.run_until_parked();
+            assert_eq!(inspect(cx), (cells, visible, Some(((0, 0), (0, 4)))));
+        }
+        cx.update(|window, cx| window.blur(cx));
+        assert!(cache.upgrade().is_none());
+        session.close().wait().unwrap();
     }
 
     #[gpui_kit::test]

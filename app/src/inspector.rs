@@ -14,7 +14,7 @@ use gpui_kit::{
     div, point, px, AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, TestSupportExt,
 };
-use muster_core::navigation::PanelLayout;
+use muster_core::navigation::{PanelLayout, StatusDiff};
 use muster_core::workspace::{Checkout, Repo, RepoKind};
 
 use crate::{
@@ -984,6 +984,7 @@ struct DiffWork {
     /// The origin the read was asked for, so a read that is on its way when the
     /// origin changes answers about the change set it was asked about.
     origin: muster_core::navigation::DiffOrigin,
+    status_diff: Option<StatusDiff>,
 }
 
 /// The diff reads this window wants, and how many are running.
@@ -1474,11 +1475,26 @@ impl TerminalWindow {
         // about now, so a read that is on its way for another one is answered
         // by another read.
         let origin = self.diff_pane.diff_origin.clone();
+        // Request metadata only for rows the bounded queue could accept.
+        // A click after this snapshot still takes the independent read path.
+        let requested = match &self.diff_pane.open_diff {
+            Some((owner, Some(path))) if owner == id => HashSet::from([path.clone()]),
+            Some((owner, None)) if owner == id => self
+                .diff_pane
+                .expanded_diffs
+                .iter()
+                .filter(|(owner, _)| owner == id)
+                .take(DIFF_QUEUE_LIMIT + DIFF_CONCURRENCY)
+                .map(|(_, path)| path.clone())
+                .collect(),
+            _ => HashSet::new(),
+        };
         let worker = cx.background_executor().spawn(async move {
-            muster_core::navigation::status(
+            muster_core::navigation::status_with_diffs(
                 &repo,
                 &checkout,
                 origin,
+                &requested,
                 muster_core::navigation::GitReadBudget::new(Duration::from_secs(20)),
             )
         });
@@ -1491,7 +1507,11 @@ impl TerminalWindow {
                     return;
                 }
                 match result {
-                    Ok(status) => {
+                    Ok((status, mut diffs)) => {
+                        if status.requested_origin != app.diff_pane.diff_origin {
+                            app.request_git_status(&key, cx);
+                            return;
+                        }
                         let paths: std::collections::HashSet<_> =
                             status.files.iter().map(|f| f.path.as_str()).collect();
                         app.diff_pane
@@ -1504,7 +1524,8 @@ impl TerminalWindow {
                         if let Some((owner, Some(path))) = app.diff_pane.open_diff.clone()
                             && owner == key
                         {
-                            app.queue_file_diff(&owner, &path, true, cx);
+                            app.enqueue_file_diff(&owner, &path, true, diffs.remove(&path));
+                            app.pump_diff_reads(cx);
                         }
                         // An expanded row only draws inside the central change
                         // set, so its diff is only worth reading there. Asking
@@ -1525,7 +1546,8 @@ impl TerminalWindow {
                                 .cloned()
                                 .collect();
                             for (owner, path) in expanded {
-                                app.queue_file_diff(&owner, &path, true, cx);
+                                app.enqueue_file_diff(&owner, &path, true, diffs.remove(&path));
+                                app.pump_diff_reads(cx);
                             }
                             app.refresh_viewed(&key);
                             app.pump_diff_reads(cx);
@@ -1564,7 +1586,8 @@ impl TerminalWindow {
     }
 
     pub(crate) fn request_file_diff(&mut self, id: &str, path: &str, cx: &mut Context<Self>) {
-        self.queue_file_diff(id, path, false, cx);
+        self.enqueue_file_diff(id, path, false, None);
+        self.pump_diff_reads(cx);
     }
 
     /// Close a folder from the tree row or from a stacked row: the same gesture.
@@ -1665,12 +1688,13 @@ impl TerminalWindow {
         .detach();
     }
 
-    fn queue_file_diff(&mut self, id: &str, path: &str, refresh: bool, cx: &mut Context<Self>) {
-        self.enqueue_file_diff(id, path, refresh);
-        self.pump_diff_reads(cx);
-    }
-
-    fn enqueue_file_diff(&mut self, id: &str, path: &str, refresh: bool) {
+    fn enqueue_file_diff(
+        &mut self,
+        id: &str,
+        path: &str,
+        refresh: bool,
+        status_diff: Option<StatusDiff>,
+    ) {
         let key = (id.to_owned(), path.to_owned());
         if (!refresh
             && self.files_panel.git_diff.contains_key(&key)
@@ -1695,6 +1719,7 @@ impl TerminalWindow {
             repo,
             checkout,
             origin: self.diff_pane.diff_origin.clone(),
+            status_diff,
         });
         if !wanted {
             self.files_panel.git_diff_errors.insert(
@@ -1724,7 +1749,7 @@ impl TerminalWindow {
                 && self.viewed_index(&key).is_some()
                 && !self.diff_pane.expanded_diffs.contains(&key)
             {
-                self.enqueue_file_diff(&key.0, &key.1, false);
+                self.enqueue_file_diff(&key.0, &key.1, false, None);
             }
         }
     }
@@ -1769,7 +1794,7 @@ impl TerminalWindow {
                                 cx,
                             ) {
                                 // The reader opened this row during the lightweight check.
-                                app.enqueue_file_diff(&key.0, &key.1, false);
+                                app.enqueue_file_diff(&key.0, &key.1, false, None);
                             }
                             cx.notify();
                         }
@@ -1779,15 +1804,25 @@ impl TerminalWindow {
                 .detach();
                 continue;
             }
+            let previous = self
+                .files_panel
+                .diff_images
+                .get(&key)
+                .map(|images| images.read(cx).source_ids());
             let worker = cx.background_executor().spawn(async move {
-                muster_core::navigation::file_diff_with_images(
-                    &work.repo,
-                    &work.checkout,
-                    &work.path,
-                    work.origin,
-                    muster_core::navigation::GitReadBudget::new(Duration::from_secs(20)),
-                )
-                .map(|(diff, sources)| (diff, crate::diff::ImageComparison::decode(sources)))
+                let within = muster_core::navigation::GitReadBudget::new(Duration::from_secs(20));
+                let (diff, sources) = match work.status_diff {
+                    Some(row) => row.read_with_images(&work.repo, &work.checkout, within),
+                    None => muster_core::navigation::file_diff_with_images(
+                        &work.repo,
+                        &work.checkout,
+                        &work.path,
+                        work.origin,
+                        within,
+                    ),
+                }?;
+                let images = crate::diff::ImageComparison::refresh(sources, previous);
+                Ok::<_, String>((diff, images))
             });
             cx.spawn(async move |view, cx| {
                 let result = worker.await;
@@ -1817,11 +1852,13 @@ impl TerminalWindow {
                                     cx.notify();
                                     return;
                                 }
-                                app.files_panel.diff_images.remove(&key);
-                                if let Some(images) = images {
-                                    let retained = app.files_panel.diff_images.values().map(|entry| entry.read(cx).bytes()).sum::<usize>();
-                                    if images.fits_with(retained) {
-                                        app.files_panel.diff_images.insert(key.clone(), images.retain(cx));
+                                if let crate::diff::ImageUpdate::Replace(images) = images {
+                                    app.files_panel.diff_images.remove(&key);
+                                    if let Some(images) = images {
+                                        let retained = app.files_panel.diff_images.values().map(|entry| entry.read(cx).bytes()).sum::<usize>();
+                                        if images.fits_with(retained) {
+                                            app.files_panel.diff_images.insert(key.clone(), images.retain(cx));
+                                        }
                                     }
                                 }
                                 app.files_panel.git_diff.insert(key.clone(), diff);
@@ -3223,6 +3260,7 @@ mod tests {
             repo: repo.clone(),
             checkout: checkout.clone(),
             origin: muster_core::navigation::DiffOrigin::DefaultBranch,
+            status_diff: None,
         };
         let mut queue = DiffQueue::default();
         let mut wanted = HashMap::new();

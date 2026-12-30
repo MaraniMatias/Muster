@@ -68,7 +68,15 @@ impl Picture {
     }
 }
 
+type SourceIds = [Option<[u8; 32]>; 2];
+
+pub(crate) enum ImageUpdate {
+    Unchanged,
+    Replace(Option<ImageComparison>),
+}
+
 pub(crate) struct ImageComparison {
+    source_ids: SourceIds,
     pictures: Vec<Picture>,
     // None fits both sides. 1.0 maps one source pixel to one display pixel.
     zoom: Option<f32>,
@@ -77,7 +85,19 @@ pub(crate) struct ImageComparison {
 }
 
 impl ImageComparison {
-    pub(crate) fn decode(sources: ImageSources) -> Option<Self> {
+    pub(crate) fn source_ids(&self) -> SourceIds {
+        self.source_ids
+    }
+
+    pub(crate) fn refresh(sources: ImageSources, previous: Option<SourceIds>) -> ImageUpdate {
+        let ids = muster_core::navigation::image_source_ids(&sources);
+        if previous == Some(ids) {
+            return ImageUpdate::Unchanged;
+        }
+        ImageUpdate::Replace(Self::decode(sources, ids))
+    }
+
+    fn decode(sources: ImageSources, source_ids: SourceIds) -> Option<Self> {
         let pictures = match sources {
             [None, None] => return None,
             [None, Some(new)] => vec![Picture::decode("Added", new)?],
@@ -88,6 +108,7 @@ impl ImageComparison {
             ],
         };
         Some(Self {
+            source_ids,
             pictures,
             zoom: None,
             pan: Point::default(),
@@ -398,7 +419,11 @@ mod tests {
             .write_to(&mut png, image::ImageFormat::Png)
             .unwrap();
         let png = png.into_inner();
-        let comparison = ImageComparison::decode([Some(png.clone()), Some(png.clone())]).unwrap();
+        let decode = |sources| match ImageComparison::refresh(sources, None) {
+            ImageUpdate::Replace(images) => images,
+            ImageUpdate::Unchanged => panic!("no previous images"),
+        };
+        let comparison = decode([Some(png.clone()), Some(png.clone())]).unwrap();
         assert!(comparison.pictures[0]
             .label
             .starts_with("Before · PNG · 3 × 2 · "));
@@ -407,16 +432,12 @@ mod tests {
             .starts_with("After · PNG · 3 × 2 · "));
         assert_eq!(comparison.bytes(), 48);
         assert!(!comparison.fits_with(MAX_RETAINED_BYTES - 47));
-        assert!(ImageComparison::decode([Some(png.clone()), Some(vec![0])]).is_none());
-        assert!(ImageComparison::decode([None, Some(png.clone())])
-            .unwrap()
-            .pictures[0]
+        assert!(decode([Some(png.clone()), Some(vec![0])]).is_none());
+        assert!(decode([None, Some(png.clone())]).unwrap().pictures[0]
             .label
             .starts_with("Added"));
-        assert!(
-            ImageComparison::decode([Some(png), None]).unwrap().pictures[0]
-                .label
-                .starts_with("Deleted")
-        );
+        assert!(decode([Some(png), None]).unwrap().pictures[0]
+            .label
+            .starts_with("Deleted"));
     }
 }

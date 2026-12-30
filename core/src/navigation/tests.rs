@@ -2441,6 +2441,47 @@ fn a_present_file_is_named_by_its_bytes_and_never_by_its_extension() {
 }
 
 #[test]
+fn status_diff_rows_share_membership_but_read_fresh_snapshots_only_in_their_checkout() {
+    let temp = tempdir().unwrap();
+    let repo = main_repo(temp.path());
+    let root = Path::new(&repo.root);
+    write_and_commit(root, "tracked.txt", "old\n");
+    fs::write(root.join("tracked.txt"), "before\n").unwrap();
+    fs::write(root.join("new.txt"), "new\n").unwrap();
+    let checkout = &repo.checkouts[0];
+    let paths = HashSet::from([
+        "tracked.txt".to_owned(),
+        "new.txt".to_owned(),
+        "../elsewhere".to_owned(),
+    ]);
+    let (status, mut rows) = status_with_diffs(
+        &repo,
+        checkout,
+        DiffOrigin::WorkingTree,
+        &paths,
+        GitReadBudget::default(),
+    )
+    .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(status.files.iter().any(|file| file.path == "tracked.txt"));
+    fs::write(root.join("tracked.txt"), "after\n").unwrap();
+    let (diff, _) = rows
+        .remove("tracked.txt")
+        .unwrap()
+        .read_with_images(&repo, checkout, GitReadBudget::default())
+        .unwrap();
+    assert!(diff.patch.contains("+after"));
+    let other = tempdir().unwrap();
+    let other_repo = main_repo(other.path());
+    let result = rows.remove("new.txt").unwrap().read_with_images(
+        &other_repo,
+        &other_repo.checkouts[0],
+        GitReadBudget::default(),
+    );
+    assert!(result.is_err());
+}
+
+#[test]
 fn a_diff_is_the_merge_base_change_and_refuses_a_path_outside_the_checkout() {
     let temp = tempdir().unwrap();
     let repo = main_repo(temp.path());

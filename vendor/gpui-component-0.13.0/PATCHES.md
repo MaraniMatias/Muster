@@ -20,13 +20,35 @@ line-length limits still apply.
 `SyntaxHighlighter::capture_names` now leaves the injection query enabled and
 uses `update`'s existing bounded injection parser, including its range and work
 limits. The 0.13 layer reset and capture-cache invalidation remain in place.
-No grammar or editor update behavior was changed. `DiffState::syntax_highlights_for_test`
+Grammar definitions and editor update behavior are unchanged. `DiffState::syntax_highlights_for_test`
 is available only with `test-support` to inspect the prepared painter spans.
 
 App integration coverage includes
 `diff_injections_use_full_sources_without_moving_review_anchors` and
 `diff_full_source_spans_keep_crlf_tabs_and_unicode_coordinates` in
 `app/src/inspector_tests.rs`.
+
+## Shared syntax queries
+
+Diff jobs and editors reuse up to four sets of immutable Tree-sitter queries.
+A hit requires the same registered grammar and full language configuration.
+A different grammar supplied by a parser factory bypasses the cache. Compilation
+happens outside its lock. Parsers, document text, trees, captures, theme styles
+and injection layers remain local to each highlighter.
+
+## Incremental diff presentation
+
+`DiffState::set_files` retains completed emphasis only for the same parsed
+document, language and syntax sources. The viewer uses the existing path
+index via `file_ix` to reuse parsed files even after reordering.
+Each background job starts near the
+current viewport, skipping empty placeholders. Option changes invalidate all
+presentations. `pause_presentation` stops hidden work until the next render;
+`presentation_bytes` accounts for retained span buffers. Built-in syntax
+spans no longer reserve space for an application-supplied highlight style.
+
+See `diff_refresh_preserves_only_matching_syntax_and_starts_at_the_viewport`
+in `app/src/inspector_tests.rs` and `perf_diff_syntax_ready` in `app/src/perf.rs`.
 
 ## Reader place when files change
 

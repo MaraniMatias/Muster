@@ -2349,7 +2349,13 @@ fn scrolling_a_long_checkout_preserves_terminal_identity_and_selection(cx: &mut 
             (px(0.), bottom, top, top_entity),
         ] {
             scroll.set_offset(gpui_kit::point(px(0.), offset));
+            crate::sidebar::SESSION_PRESENTATIONS.set(0);
             window.render_frame(cx);
+            // Count live status reads and row construction, not just the labels
+            // that survive clipping. A partial row can straddle either edge.
+            let built = crate::sidebar::SESSION_PRESENTATIONS.get();
+            let capacity = (scroll.bounds().size.height.as_f32() / 26.).ceil() as usize + 1;
+            assert!((1..=capacity).contains(&built), "built {built} rows");
             let button = format!("select-session-{target}");
             let row = window.find(button.clone());
             assert!(row.visible());
@@ -2390,6 +2396,30 @@ fn scrolling_a_long_checkout_preserves_terminal_identity_and_selection(cx: &mut 
             assert_eq!(terminal.read(cx).session().id(), target);
             assert!(terminal.read(cx).focus_handle(cx).is_focused(window));
         }
+
+        // A clipped control is still a tab stop. Bringing its full row back
+        // must not replace the handle that owns keyboard focus.
+        scroll.set_offset(gpui_kit::point(px(0.), -scroll.max_offset().y));
+        window.blur(cx);
+        window.render_frame(cx);
+        let select = format!("select-session-{top}");
+        let close = format!("close-session-{top}");
+        assert!(!window.find(select.clone()).visible());
+        for _ in 0..20 {
+            window.focus_next(cx);
+            window.render_frame(cx);
+            if window.find(select.clone()).focused() == Some(true) {
+                break;
+            }
+        }
+        assert_eq!(window.find(select).focused(), Some(true));
+        window.press("tab", cx);
+        assert_eq!(window.find(close.clone()).focused(), Some(true));
+        scroll.set_offset(gpui_kit::point(px(0.), px(0.)));
+        window.render_frame(cx);
+        let close = window.find(close);
+        assert!(close.visible());
+        assert_eq!(close.focused(), Some(true));
     })
     .unwrap();
 

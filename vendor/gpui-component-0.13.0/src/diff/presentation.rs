@@ -48,14 +48,15 @@ pub(crate) type DiffSyntaxHighlighter =
 enum SyntaxPaint {
     /// A highlight name, resolved against the theme when the line paints.
     Name(u16),
-    /// A style the application's highlighter returned.
-    Style(HighlightStyle),
+    /// Index into the custom styles. Built-in spans never store a full style.
+    Style(u32),
 }
 
 /// Prepared presentation for one file.
 #[derive(Default)]
 pub(crate) struct FilePresentation {
     names: Vec<SharedString>,
+    styles: Vec<HighlightStyle>,
     syntax: [LineSpans<SyntaxPaint>; 2],
     inline: [LineSpans<()>; 2],
 }
@@ -88,6 +89,11 @@ impl<T> LineSpans<T> {
         spans
     }
 
+    fn heap_bytes(&self) -> usize {
+        self.starts.capacity() * size_of::<u32>()
+            + self.spans.capacity() * size_of::<(Range<u32>, T)>()
+    }
+
     fn line(&self, ix: usize) -> &[(Range<u32>, T)] {
         match (self.starts.get(ix), self.starts.get(ix + 1)) {
             (Some(start), Some(end)) => &self.spans[*start as usize..*end as usize],
@@ -97,6 +103,15 @@ impl<T> LineSpans<T> {
 }
 
 impl FilePresentation {
+    pub(crate) fn retained_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.names.capacity() * size_of::<SharedString>()
+            + self.names.iter().map(|name| name.len()).sum::<usize>()
+            + self.styles.capacity() * size_of::<HighlightStyle>()
+            + self.syntax.iter().map(LineSpans::heap_bytes).sum::<usize>()
+            + self.inline.iter().map(LineSpans::heap_bytes).sum::<usize>()
+    }
+
     /// Blocking; run it on a background thread. `custom` replaces the
     /// built-in highlighters when the application set one.
     pub(crate) fn prepare(
@@ -120,7 +135,11 @@ impl FilePresentation {
                         .filter(|(range, _)| {
                             text.is_char_boundary(range.start) && text.is_char_boundary(range.end)
                         })
-                        .map(|(range, style)| (range, SyntaxPaint::Style(style)))
+                        .map(|(range, style)| {
+                            let ix = presentation.styles.len() as u32;
+                            presentation.styles.push(style);
+                            (range, SyntaxPaint::Style(ix))
+                        })
                         .collect(),
                     None => highlighters
                         .entry(language.clone())
@@ -160,7 +179,7 @@ impl FilePresentation {
             .filter_map(|(range, paint)| {
                 let style = match paint {
                     SyntaxPaint::Name(name) => theme.style(&self.names[*name as usize])?,
-                    SyntaxPaint::Style(style) => *style,
+                    SyntaxPaint::Style(ix) => self.styles[*ix as usize],
                 };
                 Some((
                     line.display_range(range.start as usize..range.end as usize),

@@ -251,6 +251,7 @@ enum StringScan {
 /// terms. The window never holds one.
 pub struct TerminalCore {
     term: Term<ParkedEvents>,
+    grid_revision: u64,
     events: Arc<Mutex<Vec<Event>>>,
     /// One parser for the whole session.
     ///
@@ -319,6 +320,7 @@ impl TerminalCore {
 
         Self {
             term: Term::new(config, &size, listener),
+            grid_revision: 0,
             events,
             parser: Processor::new(),
             string_scan: StringScan::Ground,
@@ -387,6 +389,8 @@ impl TerminalCore {
     }
 
     fn feed_inner(&mut self, bytes: &[u8]) {
+        // This also covers synchronized output flushed later by the status worker.
+        self.grid_revision = self.grid_revision.wrapping_add(1);
         let mut offset = 0;
         let mut state = self.string_scan;
         for (index, &byte) in bytes.iter().enumerate() {
@@ -715,6 +719,7 @@ impl TerminalCore {
     /// Resize the grid. The scrollback survives; the scroll offset does too,
     /// clamped by the grid to whatever the shorter history can still show.
     pub fn resize(&mut self, cols: u16, rows: u16) {
+        self.grid_revision = self.grid_revision.wrapping_add(1);
         self.prompt_anchor = None;
         self.graphics.resize(rows as usize);
         self.term
@@ -932,6 +937,12 @@ impl TerminalCore {
     /// about a foreground program.
     pub fn command_exit(&self) -> Option<i32> {
         self.command_exit
+    }
+
+    /// Parsed cells, colours and image placements. Scrolling changes the viewport
+    /// independently, so a reader must also check the display offset.
+    pub(super) fn grid_revision(&self) -> u64 {
+        self.grid_revision
     }
 
     /// Only the rows a view of this size can show, honouring the scroll offset.
