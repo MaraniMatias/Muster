@@ -7537,7 +7537,7 @@ fn only_the_workspaces_header_opens_directories_in_the_sidebar(cx: &mut TestAppC
         let open = window.find("add-workspace");
         assert_eq!(open.label(), Some("Open directory"));
         assert!(open.bounds().right() <= panel.bounds().right());
-        assert_eq!(heading.size.height, px(32.));
+        assert_eq!(heading.size.height, px(33.)); // 32 px row plus its bottom border.
         assert!(heading.contains(&open.bounds().center()));
         assert!(open.visible());
         assert!(window.try_find("open-directory").is_none());

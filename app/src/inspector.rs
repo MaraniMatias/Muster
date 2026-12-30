@@ -303,6 +303,31 @@ fn fold_control(
         .into_any_element()
 }
 
+pub(crate) fn panel_header(roles: Roles, row: gpui_kit::Div) -> gpui_kit::Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .border_b_1()
+        .border_color(roles.border)
+        .child(row)
+}
+
+pub(crate) fn panel_header_row(tabs: gpui_kit::Div) -> gpui_kit::Div {
+    div()
+        .flex()
+        .flex_none()
+        .h(px(HEADER_HEIGHT))
+        .items_center()
+        .px(px(6.))
+        .gap(px(2.))
+        .child(tabs)
+}
+
+pub(crate) fn panel_action(id: &'static str) -> Button {
+    Button::new(id).ghost().xsmall().compact()
+}
+
 pub(crate) fn panel_tabs(roles: Roles) -> gpui_kit::Div {
     div()
         .flex()
@@ -1875,61 +1900,38 @@ impl TerminalWindow {
         let can_find = files_tab && PaletteAction::FindFiles.target(self).is_some();
         // The narrow and stacked layouts keep all actions on the strip.
         let labeled = width >= 260. && layout == PanelLayout::Side;
-        let header = div()
-            .flex()
-            .flex_none()
-            .h(px(HEADER_HEIGHT))
-            .items_center()
-            .px(px(6.))
-            .gap(px(2.))
-            .child(tabs)
+        let header = panel_header_row(tabs)
             .when(can_find && !labeled, |row| {
                 row.child(Self::find_files_button(false, cx))
             })
             .child(
-                Button::new("inspector-layout")
-                    .ghost()
-                    .xsmall()
-                    .compact()
+                panel_action("inspector-layout")
                     .icon(move_icon)
                     .accessibility_label(move_label)
                     .resting_tooltip(move_label)
                     .on_click(cx.listener(|app, _, _, cx| app.toggle_panel_layout(cx))),
             )
             .child(
-                Button::new("inspector-hide")
-                    .ghost()
-                    .xsmall()
-                    .compact()
+                panel_action("inspector-hide")
                     .icon(hide_icon)
                     .accessibility_label(hide_label)
                     .resting_tooltip(hide_label)
                     .on_click(cx.listener(|app, _, window, cx| app.hide_files_panel(window, cx))),
             );
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .border_b_1()
-            .border_color(roles.border)
-            .child(header)
-            .when(can_find && labeled, |strip| {
-                strip.child(
-                    div()
-                        .flex()
-                        .px(px(INSET))
-                        .pt(px(2.))
-                        .pb(px(6.))
-                        .child(Self::find_files_button(true, cx)),
-                )
-            })
+        panel_header(roles, header).when(can_find && labeled, |strip| {
+            strip.child(
+                div()
+                    .flex()
+                    .px(px(INSET))
+                    .pt(px(2.))
+                    .pb(px(6.))
+                    .child(Self::find_files_button(true, cx)),
+            )
+        })
     }
 
     fn find_files_button(labeled: bool, cx: &mut Context<Self>) -> Button {
-        Button::new("inspector-find-files")
-            .ghost()
-            .xsmall()
-            .compact()
+        panel_action("inspector-find-files")
             .when(!labeled, |button| button.icon(IconName::Search))
             .when(labeled, |button| {
                 let roles = Roles::of(cx);

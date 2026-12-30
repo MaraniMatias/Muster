@@ -36,10 +36,11 @@ use crate::app::{
     UI_FONT_FAMILY,
 };
 use crate::file_icons;
+use crate::inspector::{panel_action, panel_header, panel_header_row};
 use crate::navigation::{checkout_title, session_title, DropEdge, ForegroundProgram, Navigation};
 use crate::terminal::{PiTaskState, ShellState};
 use crate::theme::{
-    compact::{CONTROL_RADIUS, HEADER_HEIGHT, ICON, INSET, ROW_HEIGHT, ROW_TEXT_PX},
+    compact::{CONTROL_RADIUS, ICON, INSET, ROW_HEIGHT, ROW_TEXT_PX},
     Roles,
 };
 use crate::tooltip::RestingTooltip;
@@ -3054,6 +3055,19 @@ impl TerminalWindow {
                 roles,
                 cx.listener(|app, _, window, cx| app.set_open_items(true, window, cx)),
             ));
+        let header = panel_header_row(tabs).child(
+            panel_action("add-workspace")
+                .icon(IconName::Plus)
+                .accessibility_label("Open directory")
+                .resting_tooltip(format!(
+                    "Open directory — {}",
+                    crate::app::OPEN_DIRECTORY_HINT
+                ))
+                .disabled(self.interaction.opening || self.interaction.closing || dragging)
+                .on_click(cx.listener(|app, _, window, cx| {
+                    app.choose_directory(window, cx);
+                })),
+        );
         div()
             .id("navigation-panel")
             .test_support()
@@ -3073,38 +3087,9 @@ impl TerminalWindow {
             })
             .bg(self.frame.material.panel(&roles))
             .child(
-                div()
+                panel_header(roles, header)
                     .id("workspaces-heading")
-                    .test_support()
-                    .h(px(HEADER_HEIGHT))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .pl(px(INSET))
-                    .pr(px(6.))
-                    .text_size(px(ROW_TEXT_PX))
-                    .text_color(roles.text)
-                    .gap_1()
-                    .child(tabs)
-                    .child(
-                        Button::new("add-workspace")
-                            .text()
-                            .small()
-                            .compact()
-                            .icon(IconName::Plus)
-                            .accessibility_label("Open directory")
-                            .resting_tooltip(format!(
-                                "Open directory — {}",
-                                crate::app::OPEN_DIRECTORY_HINT
-                            ))
-                            .disabled(
-                                self.interaction.opening || self.interaction.closing || dragging,
-                            )
-                            .on_click(cx.listener(|app, _, window, cx| {
-                                app.choose_directory(window, cx);
-                            })),
-                    ),
+                    .test_support(),
             )
             .child(
                 div()

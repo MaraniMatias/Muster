@@ -10491,7 +10491,20 @@ fn compact_switcher_keeps_search_and_panel_actions_reachable(cx: &mut TestAppCon
                     assert!(find.top() >= files.bottom());
                     assert!(find.size.width >= panel.size.width - px(20.));
                 }
-                if !stacked {
+                if stacked {
+                    let heading = window.find("workspaces-heading").bounds();
+                    let workspaces = window.find("sidebar-workspaces").bounds();
+                    let open = window.find("sidebar-open").bounds();
+                    let add = window.find("add-workspace").bounds();
+                    assert_eq!(
+                        workspaces.origin - heading.origin,
+                        files.origin - panel.origin
+                    );
+                    assert_eq!(workspaces.size.height, files.size.height);
+                    assert_eq!(add.size, hide.size);
+                    assert_eq!(heading.right() - add.right(), panel.right() - hide.right());
+                    assert_eq!(add.left() - open.right(), find.left() - changes.right());
+                } else {
                     window.click("inspector-layout", cx);
                 }
             }
