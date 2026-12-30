@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.14.3
+
+In the compact **Open** view, click a worktree’s chevron, icon, name or branch to expand or collapse it. Press the Git stats on the right to open the diff without toggling the tree. When line totals are unavailable, an icon marks the same action.
+
 ## 1.14.2
 
 Updated `zbus` and `zvariant` to fix D-Bus denial-of-service vulnerabilities (RUSTSEC-2026-0740 and RUSTSEC-2026-0741). Improved diff and terminal responsiveness by avoiding redundant work when refreshing and rendering content. Sidebar and inspector headers now share consistent layout and action styling.
